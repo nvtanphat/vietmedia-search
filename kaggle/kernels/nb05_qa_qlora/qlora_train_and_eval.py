@@ -25,11 +25,19 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
-MODEL_ID = "Qwen/Qwen3-VL-8B-Instruct"
+from src.vietmedia.configuration import QAConfig
+from src.vietmedia.eval.qa_metrics import compute_anls, compute_token_f1, normalize_answer_vi
+from src.vietmedia.qa.qlora_config import QLoRAConfig, is_vision_parameter, mask_prompt_labels
+from src.vietmedia.training import (
+    collect_per_device_vram,
+    load_jsonl,
+    resize_image_max_side,
+    save_resumable_checkpoint,
+)
+
+MODEL_ID = QAConfig().model_id
 _JSON_BLOCK_RE = re.compile(r"\{.*\}", re.DOTALL)
-_PUNCT_RE = re.compile(r"[^\w\s]", re.UNICODE)
-_WS_RE = re.compile(r"\s+")
-TARGET_MODULES = ("q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj")
+TARGET_MODULES = QLoRAConfig().target_modules
 
 
 def _sha256_file(path: Path) -> str:
@@ -43,73 +51,27 @@ def _write_json(path: Path, data: Any) -> None:
 
 
 def _load_jsonl(path: Path) -> list[dict[str, Any]]:
-    rows = []
-    with path.open("r", encoding="utf-8") as f:
-        for line in f:
-            line = line.strip()
-            if line:
-                rows.append(json.loads(line))
-    return rows
+    return load_jsonl(path)
 
 
 def _norm_vi(text: str) -> str:
-    nfc = unicodedata.normalize("NFC", text).lower()
-    return _WS_RE.sub(" ", _PUNCT_RE.sub(" ", nfc)).strip()
-
-
-def _lev(a: str, b: str) -> int:
-    if a == b:
-        return 0
-    if not a or not b:
-        return max(len(a), len(b))
-    prev = list(range(len(b) + 1))
-    for i, ca in enumerate(a, start=1):
-        curr = [i] + [0] * len(b)
-        for j, cb in enumerate(b, start=1):
-            curr[j] = min(prev[j] + 1, curr[j - 1] + 1, prev[j - 1] + (0 if ca == cb else 1))
-        prev = curr
-    return prev[-1]
+    return normalize_answer_vi(text)
 
 
 def _anls(pred: str, gt: str, thr: float = 0.5) -> float:
-    p, g = _norm_vi(pred), _norm_vi(gt)
-    if not p and not g:
-        return 1.0
-    if not p or not g:
-        return 0.0
-    sim = 1.0 - _lev(p, g) / max(len(p), len(g))
-    return round(sim if sim >= thr else 0.0, 6)
+    return compute_anls(pred, gt, threshold=thr)
 
 
 def _f1(pred: str, gt: str) -> float:
-    pt, gt_t = _norm_vi(pred).split(), _norm_vi(gt).split()
-    if not pt and not gt_t:
-        return 1.0
-    if not pt or not gt_t:
-        return 0.0
-    common = sum((Counter(pt) & Counter(gt_t)).values())
-    if common == 0:
-        return 0.0
-    return round(2 * common / (len(pt) + len(gt_t)), 6)
+    return compute_token_f1(pred, gt)
 
 
 def _resize_image(img, max_side: int = 768):
-    w, h = img.size
-    if max(w, h) <= max_side:
-        return img
-    scale = max_side / max(w, h)
-    return img.resize((max(1, int(w * scale)), max(1, int(h * scale))))
+    return resize_image_max_side(img, max_side=max_side)
 
 
 def _per_device_vram(torch_mod) -> dict[str, Any]:
-    devices = {}
-    for idx in range(torch_mod.cuda.device_count()):
-        devices[f"cuda:{idx}"] = {
-            "name": torch_mod.cuda.get_device_name(idx),
-            "max_allocated_mb": round(torch_mod.cuda.max_memory_allocated(idx) / (1024 * 1024), 1),
-            "max_reserved_mb": round(torch_mod.cuda.max_memory_reserved(idx) / (1024 * 1024), 1),
-        }
-    return devices
+    return collect_per_device_vram(torch_mod)
 
 
 def _find_corpus_root() -> Path:
