@@ -75,6 +75,12 @@ class QLoRACorpusAndMaskingTests(unittest.TestCase):
             self.assertEqual(manifest["counts"]["train_test_image_overlap"], 0)
             self.assertEqual(manifest["counts"].get("excluded_test_qid", 0), 0)
             self.assertEqual(manifest["counts"]["dev_total"], 2)
+            # Verify honest answer-level supervision representation is emitted.
+            first_row = json.loads((out / "train_eligible.jsonl").read_text(encoding="utf-8").splitlines()[0])
+            self.assertEqual(first_row["supervision_type"], "answer_level_vi_qa")
+            self.assertEqual(first_row["images"], first_row["image_paths"])
+            self.assertEqual(len(first_row["messages"]), 2)
+            self.assertEqual(first_row["messages"][1]["role"], "assistant")
 
 
 if __name__ == "__main__":

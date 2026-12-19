@@ -17,7 +17,7 @@ from src.vietmedia.retrieval import (
     validate_and_normalize_embeddings,
     validate_unique_ids,
 )
-from src.vietmedia.training import CheckpointMetadata, validate_resumable_checkpoint
+from src.vietmedia.training import CheckpointMetadata, restore_resumable_checkpoint, validate_resumable_checkpoint
 
 
 class CoreRefactorTests(unittest.TestCase):
@@ -135,6 +135,48 @@ class CoreRefactorTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "cannot resume"):
             validate_resumable_checkpoint(bad)
 
+        # Verify restore_resumable_checkpoint restores optimizer/scheduler/RNG and rejects mismatched hashes.
+        class _FakeStateObj:
+            def __init__(self):
+                self.state = None
+            def load_state_dict(self, s):
+                self.state = s
+
+        class _FakeCuda:
+            @staticmethod
+            def is_available():
+                return False
+            @staticmethod
+            def set_rng_state_all(s):
+                pass
+
+        class _FakeTorch:
+            cuda = _FakeCuda()
+            def __init__(self):
+                self.rng = None
+            def load(self, path, map_location="cpu"):
+                name = Path(path).name
+                if name == "optimizer.pt":
+                    return {"opt_step": 10}
+                if name == "scheduler.pt":
+                    return {"last_epoch": 10}
+                return {"torch_cpu": "cpu-rng-10"}
+            def set_rng_state(self, s):
+                self.rng = s
+
+        opt, sched, ft = _FakeStateObj(), _FakeStateObj(), _FakeTorch()
+        restored = restore_resumable_checkpoint(
+            ckpt, opt, sched, ft, expected_dataset_hash="abc", expected_config_hash="def"
+        )
+        self.assertEqual(restored.global_step, 10)
+        self.assertEqual(opt.state, {"opt_step": 10})
+        self.assertEqual(sched.state, {"last_epoch": 10})
+        self.assertEqual(ft.rng, "cpu-rng-10")
+        with self.assertRaisesRegex(ValueError, "dataset_hash mismatch"):
+            restore_resumable_checkpoint(ckpt, opt, sched, ft, expected_dataset_hash="WRONG")
+        with self.assertRaisesRegex(ValueError, "config_hash mismatch"):
+            restore_resumable_checkpoint(ckpt, opt, sched, ft, expected_config_hash="WRONG")
+
     def test_package_core_bundle_is_deterministic(self):
         b1 = build_core_bundle(self.root / "b1")
         b2 = build_core_bundle(self.root / "b2")
@@ -190,7 +232,7 @@ class CoreRefactorTests(unittest.TestCase):
             "kaggle/kernels/nb06/frozen_retrieval_eval.py",
             "kaggle/kernels/nb06_qa/frozen_qa_eval.py",
         ]
-        forbidden = ("def _to_tensor(", "def _lev(", "def _evaluate(", "def _sample_frames(")
+        forbidden = ("def _to_tensor(", "def _lev(", "def _evaluate(", "def _sample_frames(", "def _build_sft_batch(", "def _eval_subset(")
         for rel in migrated:
             text = Path(rel).read_text(encoding="utf-8")
             self.assertIn("from src.vietmedia.", text, f"{rel} does not import shared AI core")

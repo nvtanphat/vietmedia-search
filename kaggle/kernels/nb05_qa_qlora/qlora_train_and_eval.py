@@ -26,17 +26,16 @@ from pathlib import Path
 from typing import Any
 
 from src.vietmedia.configuration import QAConfig
-from src.vietmedia.eval.qa_metrics import compute_anls, compute_token_f1, normalize_answer_vi
-from src.vietmedia.qa.qlora_config import QLoRAConfig, is_vision_parameter, mask_prompt_labels
+from src.vietmedia.qa.qlora_config import QLoRAConfig
 from src.vietmedia.training import (
+    build_multimodal_sft_batch,
     collect_per_device_vram,
+    evaluate_qa_subset,
     load_jsonl,
-    resize_image_max_side,
     save_resumable_checkpoint,
 )
 
 MODEL_ID = QAConfig().model_id
-_JSON_BLOCK_RE = re.compile(r"\{.*\}", re.DOTALL)
 TARGET_MODULES = QLoRAConfig().target_modules
 
 
@@ -48,30 +47,6 @@ def _sha256_file(path: Path) -> str:
 def _write_json(path: Path, data: Any) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-
-
-def _load_jsonl(path: Path) -> list[dict[str, Any]]:
-    return load_jsonl(path)
-
-
-def _norm_vi(text: str) -> str:
-    return normalize_answer_vi(text)
-
-
-def _anls(pred: str, gt: str, thr: float = 0.5) -> float:
-    return compute_anls(pred, gt, threshold=thr)
-
-
-def _f1(pred: str, gt: str) -> float:
-    return compute_token_f1(pred, gt)
-
-
-def _resize_image(img, max_side: int = 768):
-    return resize_image_max_side(img, max_side=max_side)
-
-
-def _per_device_vram(torch_mod) -> dict[str, Any]:
-    return collect_per_device_vram(torch_mod)
 
 
 def _find_corpus_root() -> Path:
@@ -93,147 +68,6 @@ def _install_deps() -> None:
         "qwen-vl-utils",
     ]
     subprocess.run([sys.executable, "-m", "pip", "install", "-q", *pkgs], check=True)
-
-
-def _resolve_img(data_root: Path, ref: str) -> Path:
-    p = data_root / ref
-    if p.is_file():
-        return p
-    # Kaggle zip extraction may nest folder name (e.g. images/images/foo.jpg).
-    alt = data_root / "images" / ref
-    if alt.is_file():
-        return alt
-    raise FileNotFoundError(f"Image not found for ref={ref!r} under {data_root}")
-
-
-def _build_sft_batch(processor, data_root: Path, item: dict[str, Any], max_side: int, device):
-    """Build single-example multimodal batch with assistant-answer-only label masking."""
-    import torch
-    from PIL import Image
-
-    images = [_resize_image(Image.open(_resolve_img(data_root, ref)).convert("RGB"), max_side=max_side) for ref in item["image_paths"]]
-    user_content: list[dict[str, Any]] = [{"type": "image", "image": im} for im in images]
-    user_content.append({"type": "text", "text": item["sft_prompt"]})
-
-    prompt_msgs = [{"role": "user", "content": user_content}]
-    full_msgs = [
-        {"role": "user", "content": user_content},
-        {"role": "assistant", "content": [{"type": "text", "text": item["sft_target_json"]}]},
-    ]
-
-    prompt_inputs = processor.apply_chat_template(
-        prompt_msgs, tokenize=True, add_generation_prompt=True, return_dict=True, return_tensors="pt"
-    )
-    full_inputs = processor.apply_chat_template(
-        full_msgs, tokenize=True, add_generation_prompt=False, return_dict=True, return_tensors="pt"
-    )
-    prompt_len = int(prompt_inputs["input_ids"].shape[-1])
-    full_len = int(full_inputs["input_ids"].shape[-1])
-    labels = full_inputs["input_ids"].clone()
-    labels[:, :prompt_len] = -100
-    full_inputs["labels"] = labels
-
-    batch = {k: v.to(device) if hasattr(v, "to") else v for k, v in full_inputs.items()}
-    return batch, prompt_len, full_len
-
-
-def _eval_subset(
-    model,
-    processor,
-    data_root: Path,
-    items: list[dict[str, Any]],
-    mode_name: str,
-    grounded_json: bool,
-    max_side: int = 768,
-    max_new_tokens: int = 256,
-) -> dict[str, Any]:
-    import torch
-    from PIL import Image
-
-    model.eval()
-    preds = []
-    for item in items:
-        img_refs = item["image_paths"]
-        allowed = [f"ev_{i}" for i in range(len(img_refs))]
-        images = [_resize_image(Image.open(_resolve_img(data_root, ref)).convert("RGB"), max_side=max_side) for ref in img_refs]
-        prompt = item["sft_prompt"] if grounded_json else item["sft_direct_prompt"]
-        content: list[dict[str, Any]] = [{"type": "image", "image": im} for im in images]
-        content.append({"type": "text", "text": prompt})
-        messages = [{"role": "user", "content": content}]
-
-        t0 = time.perf_counter()
-        inputs = processor.apply_chat_template(
-            messages, tokenize=True, add_generation_prompt=True, return_dict=True, return_tensors="pt"
-        )
-        inputs = {k: v.to(model.device) if hasattr(v, "to") else v for k, v in inputs.items()}
-        with torch.inference_mode():
-            gen = model.generate(**inputs, max_new_tokens=max_new_tokens, do_sample=False)
-        trimmed = [o[len(i):] for i, o in zip(inputs["input_ids"], gen)]
-        raw_text = processor.batch_decode(trimmed, skip_special_tokens=True)[0].strip()
-        latency_ms = (time.perf_counter() - t0) * 1000.0
-
-        if grounded_json:
-            m = _JSON_BLOCK_RE.search(raw_text)
-            json_valid = False
-            pred_ans = ""
-            cited_ok = False
-            if m:
-                try:
-                    payload = json.loads(m.group(0))
-                    json_valid = True
-                    pred_ans = str(payload.get("answer_vi", "")).strip()
-                    cids = [eid for c in payload.get("claims", []) if isinstance(c, dict) for eid in c.get("evidence_ids", [])]
-                    cited_ok = bool(cids) and all(eid in set(allowed) for eid in cids)
-                except json.JSONDecodeError:
-                    pass
-        else:
-            json_valid = True
-            pred_ans = raw_text
-            cited_ok = False
-
-        gt = str(item["answer"]).strip()
-        em = 1.0 if _norm_vi(pred_ans) == _norm_vi(gt) else 0.0
-        preds.append(
-            {
-                "question_id": item["question_id"],
-                "kind": item["kind"],
-                "ground_truth": gt,
-                "pred_answer": pred_ans,
-                "anls": _anls(pred_ans, gt),
-                "token_f1": _f1(pred_ans, gt),
-                "exact_match": em,
-                "json_valid": json_valid,
-                "citation_grounded": cited_ok,
-                "latency_ms": round(latency_ms, 2),
-                "raw_text": raw_text[:600],
-            }
-        )
-
-    def _agg(sub):
-        n = max(len(sub), 1)
-        lats = sorted(r["latency_ms"] for r in sub)
-        p50 = lats[len(lats) // 2] if lats else 0.0
-        p95 = lats[min(len(lats) - 1, int(0.95 * len(lats)))] if lats else 0.0
-        return {
-            "count": len(sub),
-            "ANLS": round(sum(r["anls"] for r in sub) / n, 4),
-            "Token_F1": round(sum(r["token_f1"] for r in sub) / n, 4),
-            "Exact_Match": round(sum(r["exact_match"] for r in sub) / n, 4),
-            "json_valid_rate": round(sum(r["json_valid"] for r in sub) / n, 4),
-            "citation_grounded_rate": round(sum(r["citation_grounded"] for r in sub) / n, 4),
-            "avg_latency_ms": round(sum(lats) / n, 1),
-            "p50_latency_ms": round(p50, 1),
-            "p95_latency_ms": round(p95, 1),
-        }
-
-    return {
-        "config": mode_name,
-        "grounded_json": grounded_json,
-        "overall": _agg(preds),
-        "single": _agg([r for r in preds if r["kind"] == "single"]),
-        "multi": _agg([r for r in preds if r["kind"] == "multi"]),
-        "predictions": preds,
-    }
 
 
 def main() -> None:
@@ -259,8 +93,8 @@ def main() -> None:
         raise RuntimeError("NB05-QA-QLORA requires CUDA GPU")
 
     data_root = _find_corpus_root()
-    pilot_rows = _load_jsonl(data_root / "train_pilot_1600.jsonl")
-    dev_rows = _load_jsonl(data_root / "dev_60.jsonl")
+    pilot_rows = load_jsonl(data_root / "train_pilot_1600.jsonl")
+    dev_rows = load_jsonl(data_root / "dev_60.jsonl")
     max_side = 768
     grad_accum = 16
     lr = 1e-4
@@ -352,7 +186,7 @@ def main() -> None:
     opt_steps_done = 0
 
     for step, row in enumerate(train_slice, start=1):
-        batch, prompt_len, full_len = _build_sft_batch(processor, data_root, row, max_side, model.device)
+        batch, prompt_len, full_len = build_multimodal_sft_batch(processor, data_root, row, max_side, model.device)
         seq_lens.append(full_len)
         outputs = model(**batch)
         loss = outputs.loss / grad_accum
@@ -374,8 +208,21 @@ def main() -> None:
             print(f"[{mode}] step={step}/{max_steps} opt_step={opt_steps_done} recent_loss={avg_l:.4f} elapsed_s={time.perf_counter()-t_train0:.1f}", flush=True)
         if mode == "pilot" and step % 400 == 0 and step < max_steps:
             ckpt_dir = out / f"checkpoint_step_{step}"
-            model.save_pretrained(ckpt_dir)
-            print(f"[{mode}] saved checkpoint -> {ckpt_dir}", flush=True)
+            save_resumable_checkpoint(
+                ckpt_dir,
+                model,
+                optimizer,
+                scheduler,
+                torch,
+                base_model_id=MODEL_ID,
+                base_model_revision="main",
+                global_step=opt_steps_done,
+                epoch=1,
+                dataset_hash=run_id,
+                config_hash=source_sha,
+                data_cursor=step,
+            )
+            print(f"[{mode}] saved resumable checkpoint -> {ckpt_dir}", flush=True)
         if step >= max_steps:
             break
 
@@ -387,24 +234,24 @@ def main() -> None:
     adapter_dir = out / "lora_adapter"
     model.save_pretrained(adapter_dir)
     processor.save_pretrained(adapter_dir)
-    vram_train = _per_device_vram(torch)
+    vram_train = collect_per_device_vram(torch)
     torch.cuda.empty_cache()
 
     # Eval C & D (with LoRA adapter enabled)
     eval_results: dict[str, Any] = {}
     if mode in ("smoke", "pilot"):
-        eval_results["D_qlora_grounded_json"] = _eval_subset(
+        eval_results["D_qlora_grounded_json"] = evaluate_qa_subset(
             model, processor, data_root, eval_items, "D_qlora_grounded_json", grounded_json=True, max_side=max_side
         )
-        eval_results["C_qlora_direct_vqa"] = _eval_subset(
+        eval_results["C_qlora_direct_vqa"] = evaluate_qa_subset(
             model, processor, data_root, eval_items, "C_qlora_direct_vqa", grounded_json=False, max_side=max_side
         )
         # Disable LoRA adapter to evaluate matched Base A & B with zero extra weight download.
         with model.disable_adapter():
-            eval_results["B_base_grounded_json"] = _eval_subset(
+            eval_results["B_base_grounded_json"] = evaluate_qa_subset(
                 model, processor, data_root, eval_items, "B_base_grounded_json", grounded_json=True, max_side=max_side
             )
-            eval_results["A_base_direct_vqa"] = _eval_subset(
+            eval_results["A_base_direct_vqa"] = evaluate_qa_subset(
                 model, processor, data_root, eval_items, "A_base_direct_vqa", grounded_json=False, max_side=max_side
             )
 
@@ -452,13 +299,13 @@ def main() -> None:
     _write_json(preds_path, eval_results)
 
     # Export flat comparison table qa_before_after.csv
-    csv_lines = ["config,subset,count,ANLS,Token_F1,Exact_Match,json_valid_rate,citation_grounded_rate,avg_latency_ms,p50_latency_ms,p95_latency_ms"]
+    csv_lines = ["config,subset,count,ANLS,Token_F1,Exact_Match,json_valid_rate,citation_reference_validity,avg_latency_ms,p50_latency_ms,p95_latency_ms"]
     for cfg_name, cfg_res in eval_results.items():
         for subset_name in ("overall", "single", "multi"):
             m = cfg_res[subset_name]
             csv_lines.append(
                 f"{cfg_name},{subset_name},{m['count']},{m['ANLS']},{m['Token_F1']},{m['Exact_Match']},"
-                f"{m['json_valid_rate']},{m['citation_grounded_rate']},{m['avg_latency_ms']},{m['p50_latency_ms']},{m['p95_latency_ms']}"
+                f"{m['json_valid_rate']},{m['citation_reference_validity']},{m['avg_latency_ms']},{m['p50_latency_ms']},{m['p95_latency_ms']}"
             )
     csv_path = out / "qa_before_after.csv"
     csv_path.write_text("\n".join(csv_lines) + "\n", encoding="utf-8")
