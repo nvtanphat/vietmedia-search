@@ -73,6 +73,8 @@ def prepare(stage, owner, device, workdir, entrypoint=None, internet=False, data
     core_bootstrap = ""
     if stage != "smoke":
         # Embed the deterministic src/vietmedia bundle so Kaggle executes the exact local AI core.
+        if str(ROOT) not in sys.path:
+            sys.path.insert(0, str(ROOT))
         from scripts.package_core import build_core_bundle
 
         with tempfile.TemporaryDirectory() as td:
