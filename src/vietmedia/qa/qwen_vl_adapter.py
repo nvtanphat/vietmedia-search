@@ -1,16 +1,16 @@
-"""Reusable Qwen/Qwen3-VL-8B-Instruct adapter (4-bit NF4, FP16 on NVIDIA T4).
+"""Canonical Qwen/Qwen3-VL-8B-Instruct adapter consuming unified QAConfig (4-bit NF4, FP16 on T4).
 
-Supports explicit 'base' and 'qlora' modes with strict checksum verification
+Zero duplicate configuration class: uses src.vietmedia.configuration.QAConfig directly.
+Supports explicit 'base' and 'qlora' modes with strict SHA-256 verification
 and zero silent fallback from a required LoRA adapter to the base model.
 """
 from __future__ import annotations
 
 import time
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from src.vietmedia.configuration.schemas import LoRAAdapterSpec
+from src.vietmedia.configuration.schemas import QAConfig
 from src.vietmedia.grounding.validation import EvidenceItem
 
 from .contracts import (
@@ -26,29 +26,11 @@ class AdapterVerificationError(RuntimeError):
     """Raised when a required LoRA adapter is missing, incompatible, or fails checksum."""
 
 
-@dataclass(frozen=True)
-class QwenVLConfig:
-    model_id: str = DEFAULT_MODEL_ID
-    model_revision: str = "main"
-    processor_revision: str = "main"
-    mode: str = "base"  # "base" | "qlora"
-    adapter: LoRAAdapterSpec | None = None
-    load_in_4bit: bool = True
-    bnb_4bit_quant_type: str = "nf4"
-    bnb_4bit_compute_dtype: str = "float16"
-    bnb_4bit_use_double_quant: bool = True
-    attn_implementation: str = "sdpa"
-    max_new_tokens: int = 256
-    temperature: float = 0.0
-    max_image_side: int = 768
-    prompt_version: str = "vi_grounded_v2"
-
-
 class Qwen3VLAdapter:
     """Lazy-loaded Transformers adapter compatible with Kaggle NVIDIA T4 (no BF16/FA2)."""
 
-    def __init__(self, config: QwenVLConfig | None = None) -> None:
-        self.config = config or QwenVLConfig()
+    def __init__(self, config: QAConfig | None = None) -> None:
+        self.config = config or QAConfig()
         self.model: Any = None
         self.processor: Any = None
         self.load_time_s: float = 0.0
@@ -71,6 +53,7 @@ class Qwen3VLAdapter:
             raise AdapterVerificationError(str(exc)) from exc
 
     def load(self, base_dir: Path | None = None) -> None:
+        self.config.validate(verify_adapter_files=False)
         adapter_path = self._validate_adapter_if_required(base_dir)
 
         import torch
@@ -78,8 +61,8 @@ class Qwen3VLAdapter:
 
         compute_dtype = getattr(torch, self.config.bnb_4bit_compute_dtype, torch.float16)
         bnb_config = BitsAndBytesConfig(
-            load_in_4bit=self.config.load_in_4bit,
-            bnb_4bit_quant_type=self.config.bnb_4bit_quant_type,
+            load_in_4bit=True,
+            bnb_4bit_quant_type="nf4",
             bnb_4bit_compute_dtype=compute_dtype,
             bnb_4bit_use_double_quant=self.config.bnb_4bit_use_double_quant,
         )

@@ -10,7 +10,7 @@ from scripts.package_core import build_core_bundle
 from src.vietmedia.configuration import LoRAAdapterSpec, QAConfig, ReleaseLock
 from src.vietmedia.eval.qa_metrics import compute_exact_match, normalize_answer_vi
 from src.vietmedia.grounding import EvidenceItem, QAClaim, validate_claims
-from src.vietmedia.qa import AdapterVerificationError, Qwen3VLAdapter, QwenVLConfig, parse_structured_qa_output
+from src.vietmedia.qa import AdapterVerificationError, Qwen3VLAdapter, parse_structured_qa_output, run_qa_c0, run_qa_c1, run_qa_s
 from src.vietmedia.retrieval import (
     chunked_exact_topk,
     normalize_query_vi,
@@ -39,7 +39,7 @@ class CoreRefactorTests(unittest.TestCase):
             sha256="0" * 64,
             base_model_id="Qwen/Qwen3-VL-8B-Instruct",
         )
-        cfg = QwenVLConfig(mode="qlora", adapter=bad_spec)
+        cfg = QAConfig(mode="qlora", adapter=bad_spec)
         with self.assertRaises(AdapterVerificationError):
             Qwen3VLAdapter(cfg).load()
 
@@ -51,7 +51,7 @@ class CoreRefactorTests(unittest.TestCase):
             base_model_id="Qwen/Qwen3-VL-8B-Instruct",
         )
         with self.assertRaisesRegex(AdapterVerificationError, "checksum mismatch"):
-            Qwen3VLAdapter(QwenVLConfig(mode="qlora", adapter=wrong_sha)).load()
+            Qwen3VLAdapter(QAConfig(mode="qlora", adapter=wrong_sha)).load()
 
     def test_qa_config_rejects_fa2_and_non_qwen(self):
         with self.assertRaisesRegex(ValueError, "FlashAttention-2"):
@@ -140,6 +140,61 @@ class CoreRefactorTests(unittest.TestCase):
         b2 = build_core_bundle(self.root / "b2")
         self.assertEqual(b1["bundle_sha256"], b2["bundle_sha256"])
         self.assertGreaterEqual(b1["file_count"], 10)
+
+    def test_multimodal_rag_pipelines_retrieve_without_gt_ids(self):
+        class _FakeReader:
+            def __init__(self):
+                self.last_evidence = []
+                self.last_mode = None
+
+            def answer(self, question_vi, images, evidence, qa_mode="QA-S", annotated_relevant_sources=None):
+                self.last_evidence = evidence
+                self.last_mode = qa_mode
+                return parse_structured_qa_output(
+                    '{"status":"answered","answer_vi":"10,5%","claims":[{"text_vi":"10,5%","evidence_ids":["ev_0"]}]}',
+                    evidence,
+                    qa_mode=qa_mode,
+                    annotated_relevant_sources=annotated_relevant_sources,
+                )
+
+        reader = _FakeReader()
+        q_emb = np.array([1.0, 0.0], dtype=np.float32)
+        c_embs = np.array([[0.0, 1.0], [1.0, 0.0]], dtype=np.float32)
+        c_ids = ["wrong.jpg", "right.jpg"]
+        resp_c0, ret_ids, _ = run_qa_c0(
+            reader, "Tỷ lệ?", q_emb, c_embs, c_ids, image_loader=lambda x: f"IMG({x})", top_k=1
+        )
+        self.assertEqual(ret_ids, ["right.jpg"])
+        self.assertEqual(resp_c0.qa_mode, "QA-C0")
+        self.assertEqual(reader.last_evidence[0].source_image_id, "right.jpg")
+
+        resp_c1, _, _ = run_qa_c1(
+            reader, "Tỷ lệ?", q_emb, c_embs, c_ids,
+            image_loader=lambda x: f"IMG({x})", ocr_by_id={"right.jpg": "Tỷ lệ 10,5%"}, top_k=1
+        )
+        self.assertEqual(resp_c1.qa_mode, "QA-C1")
+        self.assertEqual(reader.last_evidence[0].ocr_text, "Tỷ lệ 10,5%")
+
+        resp_s = run_qa_s(reader, "Tỷ lệ?", ["IMG"], ["supplied.jpg"])
+        self.assertEqual(resp_s.qa_mode, "QA-S")
+
+    def test_migrated_kernels_import_shared_core_and_have_no_legacy_duplicates(self):
+        migrated = [
+            "kaggle/kernels/nb01/retrieval_smoke.py",
+            "kaggle/kernels/nb01_qa/qwen_qa_smoke.py",
+            "kaggle/kernels/nb02/image_retrieval_baseline.py",
+            "kaggle/kernels/nb03/video_retrieval_baseline.py",
+            "kaggle/kernels/nb05/dev_ablation.py",
+            "kaggle/kernels/nb05_qa/viinfographic_dev_qa.py",
+            "kaggle/kernels/nb06/frozen_retrieval_eval.py",
+            "kaggle/kernels/nb06_qa/frozen_qa_eval.py",
+        ]
+        forbidden = ("def _to_tensor(", "def _anls(", "def _f1(", "def _evaluate(", "def _sample_frames(")
+        for rel in migrated:
+            text = Path(rel).read_text(encoding="utf-8")
+            self.assertIn("from src.vietmedia.", text, f"{rel} does not import shared AI core")
+            for pat in forbidden:
+                self.assertNotIn(pat, text, f"{rel} still contains duplicate helper {pat}")
 
 
 if __name__ == "__main__":
