@@ -76,22 +76,33 @@ class QLoRACorpusAndMaskingTests(unittest.TestCase):
             self.assertEqual(manifest["counts"]["train_test_image_overlap"], 0)
             self.assertEqual(manifest["counts"].get("excluded_test_qid", 0), 0)
             self.assertEqual(manifest["counts"]["dev_total"], 2)
-            # Verify canonical answer-level supervision and removal of obsolete citation targets.
+            # Verify single canonical internal schema (no redundant messages/images or fabricated citation keys).
             first_row = json.loads((out / "train_eligible.jsonl").read_text(encoding="utf-8").splitlines()[0])
+            self.assertEqual(first_row["schema_version"], 1)
+            self.assertEqual(first_row["dataset"], "viinfographicvqa")
+            self.assertEqual(first_row["split"], "train")
             self.assertEqual(first_row["supervision_type"], "answer_level_vi_qa")
-            self.assertEqual(first_row["images"], first_row["image_paths"])
-            self.assertEqual(len(first_row["messages"]), 2)
-            self.assertEqual(first_row["messages"][1]["role"], "assistant")
-            for obsolete_key in ("sft_prompt", "sft_target_json", "sft_direct_prompt", "sft_direct_target"):
-                self.assertNotIn(obsolete_key, first_row)
+            for removed_key in (
+                "images",
+                "messages",
+                "sft_prompt",
+                "sft_target_json",
+                "sft_direct_prompt",
+                "sft_direct_target",
+            ):
+                self.assertNotIn(removed_key, first_row)
 
             img_refs, q_vi, a_vi = extract_canonical_qa_pair(first_row)
             self.assertEqual(img_refs, first_row["image_paths"])
             self.assertEqual(q_vi, first_row["question"])
             self.assertEqual(a_vi, first_row["answer"])
 
+            # compute_dataset_hash verifies actual JSONL file checksums against manifest!
             ds_hash = compute_dataset_hash(out / "training_manifest.json")
             self.assertEqual(len(ds_hash), 64)
+            (out / "train_eligible.jsonl").write_text("corrupted\n", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "integrity mismatch"):
+                compute_dataset_hash(out / "training_manifest.json")
             self.assertEqual(compute_config_hash({"a": 1, "b": 2}), compute_config_hash({"b": 2, "a": 1}))
 
 

@@ -30,10 +30,21 @@ def load_jsonl(path: Path) -> list[dict[str, Any]]:
 
 
 def compute_dataset_hash(manifest_path: Path) -> str:
-    """Compute canonical dataset hash from a verified corpus manifest file."""
+    """Compute canonical dataset fingerprint from manifest AND verified JSONL split checksums."""
     if not manifest_path.is_file():
         raise FileNotFoundError(f"Corpus manifest required for dataset_hash not found: {manifest_path}")
-    return file_sha256(manifest_path)
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    base_dir = manifest_path.parent
+    verified: dict[str, str] = {}
+    for rel, expected_sha in sorted(manifest.get("sha256", {}).items()):
+        fp = base_dir / rel
+        if not fp.is_file():
+            raise FileNotFoundError(f"Dataset split listed in manifest missing: {fp}")
+        actual_sha = file_sha256(fp)
+        if actual_sha != expected_sha:
+            raise ValueError(f"Dataset integrity mismatch for {rel}: expected {expected_sha}, got {actual_sha}")
+        verified[rel] = actual_sha
+    return canonical_json_sha256({"manifest_sha256": file_sha256(manifest_path), "files": verified})
 
 
 def compute_config_hash(effective_config: dict[str, Any]) -> str:
@@ -61,18 +72,12 @@ def resize_image_max_side(img: Any, max_side: int = 768) -> Any:
 
 
 def extract_canonical_qa_pair(item: dict[str, Any]) -> tuple[list[str], str, str]:
-    """Extract (image_refs, user_question_vi, assistant_answer_vi) from canonical corpus record."""
-    img_refs = list(item.get("images") or item.get("image_paths") or [])
+    """Extract (image_paths, question_vi, answer_vi) from single canonical corpus record."""
+    img_refs = list(item.get("image_paths") or [])
     if not img_refs:
-        raise ValueError(f"Sample {item.get('question_id')} has no image references")
-    msgs = item.get("messages")
-    if isinstance(msgs, list) and len(msgs) == 2:
-        user_raw = str(msgs[0].get("content", ""))
-        user_q = user_raw.replace("<image>", "").strip()
-        assistant_a = str(msgs[1].get("content", "")).strip()
-    else:
-        user_q = str(item.get("question", "")).strip()
-        assistant_a = str(item.get("answer", "")).strip()
+        raise ValueError(f"Sample {item.get('question_id')} has no image_paths")
+    user_q = str(item.get("question", "")).strip()
+    assistant_a = str(item.get("answer", "")).strip()
     if not user_q or not assistant_a:
         raise ValueError(f"Sample {item.get('question_id')} has empty question or answer")
     return img_refs, user_q, assistant_a

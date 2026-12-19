@@ -79,25 +79,22 @@ def _normalize_record(row: dict[str, Any], kind: str) -> dict[str, Any]:
     }
 
 
-def _to_sft_record(rec: dict[str, Any]) -> dict[str, Any]:
-    """Convert to canonical answer-level Vietnamese multimodal QA SFT format.
+def _to_sft_record(rec: dict[str, Any], split: str) -> dict[str, Any]:
+    """Single canonical internal training record schema (answer-level Vietnamese QA).
 
-    Only uses verified question-answer supervision and associated source images.
+    Model-specific chat templates are generated at the collator boundary.
     Never fabricates claim-level citations, bounding boxes, or reasoning traces.
     """
-    user_text = "<image>\n" * len(rec["image_paths"]) + rec["question"]
     return {
+        "schema_version": SCHEMA_VERSION,
+        "dataset": "viinfographicvqa",
+        "split": split,
         "question_id": rec["question_id"],
         "kind": rec["kind"],
         "image_paths": rec["image_paths"],
-        "images": rec["image_paths"],
         "question": rec["question"],
         "answer": rec["answer"],
         "supervision_type": "answer_level_vi_qa",
-        "messages": [
-            {"role": "user", "content": user_text},
-            {"role": "assistant", "content": rec["answer"]},
-        ],
     }
 
 
@@ -240,8 +237,8 @@ def build_corpus(
             continue
         eligible_train.append(r)
 
-    train_sft = [_to_sft_record(r) for r in eligible_train]
-    dev_sft = [_to_sft_record(r) for r in dev_selected]
+    train_sft = [_to_sft_record(r, split="train") for r in eligible_train]
+    dev_sft = [_to_sft_record(r, split="dev") for r in dev_selected]
 
     # Deterministic balanced pilot split
     single_elig = [r for r in train_sft if r["kind"] == "single"]
@@ -282,8 +279,8 @@ def build_corpus(
             "pilot_multi": sum(1 for r in pilot if r["kind"] == "multi"),
             "unique_eligible_train_images": len(elig_imgs),
             "unique_dev_images": len(dev_imgs),
-            "train_dev_image_overlap": 0,
-            "train_test_image_overlap": 0,
+            "train_dev_image_overlap": len(elig_imgs & dev_imgs),
+            "train_test_image_overlap": len(elig_imgs & test_imgs),
         },
         "sha256": {
             "train_eligible.jsonl": _sha256_file(out_dir / "train_eligible.jsonl"),

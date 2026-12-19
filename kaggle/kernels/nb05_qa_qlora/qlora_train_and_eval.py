@@ -107,16 +107,19 @@ def main() -> None:
         pilot_rows = load_jsonl(data_root / "train_pilot_1600.jsonl")
         train_slice = pilot_rows[:8]
         eval_items = dev_rows[:6]
+        grad_accum = 2
         ckpt_every = 4
     elif mode == "pilot":
         train_slice = load_jsonl(data_root / "train_pilot_1600.jsonl")
         eval_items = dev_rows
+        grad_accum = qlora_cfg.gradient_accumulation_steps
         ckpt_every = 400
     elif mode == "extended":
         elig_rows = load_jsonl(data_root / "train_eligible.jsonl")
         limit = int(max_samples_env) if max_samples_env else len(elig_rows)
         train_slice = elig_rows[: max(1, min(limit, len(elig_rows)))]
         eval_items = dev_rows
+        grad_accum = qlora_cfg.gradient_accumulation_steps
         ckpt_every = 800
     else:
         raise ValueError(f"Unsupported VMS_QLORA_MODE={mode!r} (expected smoke|pilot|extended)")
@@ -133,7 +136,7 @@ def main() -> None:
         "target_modules": list(TARGET_MODULES),
         "learning_rate": qlora_cfg.learning_rate,
         "warmup_ratio": qlora_cfg.warmup_ratio,
-        "grad_accum": qlora_cfg.gradient_accumulation_steps,
+        "grad_accum": grad_accum,
         "max_image_side": qlora_cfg.max_image_side,
         "train_samples_planned": len(train_slice),
     }
@@ -193,7 +196,6 @@ def main() -> None:
     probe_name, probe_param = next((n, p) for n, p in model.named_parameters() if p.requires_grad and "lora_B" in n)
     probe_before = probe_param.detach().float().clone()
 
-    grad_accum = qlora_cfg.gradient_accumulation_steps
     max_steps = len(train_slice)
     total_opt_steps = max(1, math.ceil(max_steps / grad_accum))
     warmup_steps = max(1, int(qlora_cfg.warmup_ratio * total_opt_steps))
@@ -267,8 +269,9 @@ def main() -> None:
             print(f"[{mode}] step={step}/{max_steps} opt_step={opt_steps_done} recent_loss={avg_l:.4f} elapsed_s={time.perf_counter()-t_train0:.1f}", flush=True)
 
         if is_boundary and step % ckpt_every == 0 and step < max_steps:
-            save_resumable_checkpoint(
-                out / f"checkpoint_step_{step}",
+            ckpt_path = out / f"checkpoint_step_{step}"
+            saved_meta = save_resumable_checkpoint(
+                ckpt_path,
                 model,
                 optimizer,
                 scheduler,
@@ -281,6 +284,19 @@ def main() -> None:
                 config_hash=config_hash,
                 data_cursor=step,
             )
+            if mode == "smoke":
+                # Verify real in-process restore of optimizer/scheduler/RNG before continuing.
+                restored_meta = restore_resumable_checkpoint(
+                    ckpt_path,
+                    optimizer,
+                    scheduler,
+                    torch,
+                    expected_dataset_hash=dataset_hash,
+                    expected_config_hash=config_hash,
+                )
+                assert restored_meta.data_cursor == saved_meta.data_cursor
+                assert restored_meta.global_step == saved_meta.global_step
+                print(f"[smoke] verified save+restore at step={step} opt_step={opt_steps_done}", flush=True)
 
     train_time_s = time.perf_counter() - t_train0
     delta_norm = float((probe_param.detach().float() - probe_before).norm().item())
