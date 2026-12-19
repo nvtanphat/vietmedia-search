@@ -1,12 +1,21 @@
-"""Reusable QLoRA utilities and checkpoint/VRAM helpers for Qwen3-VL-8B-Instruct on T4."""
+"""Canonical QLoRA training, multimodal collation, checkpointing, and dev evaluation.
+
+Uses verified answer-level Vietnamese QA supervision (item['images'] / item['messages'])
+instead of fabricated claim-level citation targets.
+"""
 from __future__ import annotations
 
 import json
+import random
+import re
+import time
 from pathlib import Path
 from typing import Any
 
-from src.vietmedia.configuration.schemas import file_sha256
+from src.vietmedia.configuration.schemas import canonical_json_sha256, file_sha256
 from src.vietmedia.eval.qa_metrics import compute_anls, compute_exact_match, compute_token_f1
+from src.vietmedia.grounding.validation import EvidenceItem
+from src.vietmedia.qa.contracts import build_grounded_qa_prompt, parse_structured_qa_output
 from src.vietmedia.training.checkpoint import CheckpointMetadata, validate_resumable_checkpoint
 
 
@@ -18,6 +27,18 @@ def load_jsonl(path: Path) -> list[dict[str, Any]]:
             if line:
                 rows.append(json.loads(line))
     return rows
+
+
+def compute_dataset_hash(manifest_path: Path) -> str:
+    """Compute canonical dataset hash from a verified corpus manifest file."""
+    if not manifest_path.is_file():
+        raise FileNotFoundError(f"Corpus manifest required for dataset_hash not found: {manifest_path}")
+    return file_sha256(manifest_path)
+
+
+def compute_config_hash(effective_config: dict[str, Any]) -> str:
+    """Compute deterministic SHA-256 hash of the effective validated training configuration."""
+    return canonical_json_sha256(effective_config)
 
 
 def resolve_image_path(data_root: Path, ref: str) -> Path:
@@ -39,33 +60,50 @@ def resize_image_max_side(img: Any, max_side: int = 768) -> Any:
     return img.resize((max(1, int(w * scale)), max(1, int(h * scale))))
 
 
+def extract_canonical_qa_pair(item: dict[str, Any]) -> tuple[list[str], str, str]:
+    """Extract (image_refs, user_question_vi, assistant_answer_vi) from canonical corpus record."""
+    img_refs = list(item.get("images") or item.get("image_paths") or [])
+    if not img_refs:
+        raise ValueError(f"Sample {item.get('question_id')} has no image references")
+    msgs = item.get("messages")
+    if isinstance(msgs, list) and len(msgs) == 2:
+        user_raw = str(msgs[0].get("content", ""))
+        user_q = user_raw.replace("<image>", "").strip()
+        assistant_a = str(msgs[1].get("content", "")).strip()
+    else:
+        user_q = str(item.get("question", "")).strip()
+        assistant_a = str(item.get("answer", "")).strip()
+    if not user_q or not assistant_a:
+        raise ValueError(f"Sample {item.get('question_id')} has empty question or answer")
+    return img_refs, user_q, assistant_a
+
+
 def build_multimodal_sft_batch(
     processor: Any,
     data_root: Path,
     item: dict[str, Any],
     max_side: int,
     device: Any,
-    *,
-    prompt_key: str = "sft_prompt",
-    target_key: str = "sft_target_json",
 ) -> tuple[dict[str, Any], int, int]:
-    """Build single-example Qwen3-VL multimodal batch with assistant-answer-only loss masking.
+    """Build single-example Qwen3-VL batch from canonical answer-level QA supervision.
 
+    Masks system/user prompt tokens to -100 so loss applies ONLY to assistant answer tokens.
     Rejects samples with zero valid supervised tokens.
     """
     from PIL import Image
 
+    img_refs, question_vi, answer_vi = extract_canonical_qa_pair(item)
     images = [
         resize_image_max_side(Image.open(resolve_image_path(data_root, ref)).convert("RGB"), max_side=max_side)
-        for ref in item["image_paths"]
+        for ref in img_refs
     ]
     user_content: list[dict[str, Any]] = [{"type": "image", "image": im} for im in images]
-    user_content.append({"type": "text", "text": item[prompt_key]})
+    user_content.append({"type": "text", "text": question_vi})
 
     prompt_msgs = [{"role": "user", "content": user_content}]
     full_msgs = [
         {"role": "user", "content": user_content},
-        {"role": "assistant", "content": [{"type": "text", "text": item[target_key]}]},
+        {"role": "assistant", "content": [{"type": "text", "text": answer_vi}]},
     ]
 
     prompt_inputs = processor.apply_chat_template(
@@ -78,7 +116,8 @@ def build_multimodal_sft_batch(
     full_len = int(full_inputs["input_ids"].shape[-1])
     if full_len <= prompt_len:
         raise ValueError(
-            f"Sample {item.get('question_id')} produced zero supervised tokens (prompt_len={prompt_len}, full_len={full_len})"
+            f"Sample {item.get('question_id')} produced zero supervised tokens "
+            f"(prompt_len={prompt_len}, full_len={full_len})"
         )
     labels = full_inputs["input_ids"].clone()
     labels[:, :prompt_len] = -100
@@ -86,6 +125,17 @@ def build_multimodal_sft_batch(
 
     batch = {k: v.to(device) if hasattr(v, "to") else v for k, v in full_inputs.items()}
     return batch, prompt_len, full_len
+
+
+def collect_per_device_vram(torch_mod: Any) -> dict[str, dict[str, Any]]:
+    devices: dict[str, dict[str, Any]] = {}
+    for idx in range(torch_mod.cuda.device_count()):
+        devices[f"cuda:{idx}"] = {
+            "name": torch_mod.cuda.get_device_name(idx),
+            "max_allocated_mb": round(torch_mod.cuda.max_memory_allocated(idx) / (1024 * 1024), 1),
+            "max_reserved_mb": round(torch_mod.cuda.max_memory_reserved(idx) / (1024 * 1024), 1),
+        }
+    return devices
 
 
 def evaluate_qa_subset(
@@ -98,24 +148,27 @@ def evaluate_qa_subset(
     max_side: int = 768,
     max_new_tokens: int = 256,
 ) -> dict[str, Any]:
-    """Canonical dev evaluator returning ANLS, Token-F1, EM, JSON validity, citation-ref validity, and latencies."""
-    import re
-    import time
-
+    """Evaluate supplied-image QA using canonical prompt builder, response parser, and metrics."""
     import torch
     from PIL import Image
 
-    json_re = re.compile(r"\{.*\}", re.DOTALL)
     model.eval()
     preds: list[dict[str, Any]] = []
     for item in items:
-        img_refs = item["image_paths"]
-        allowed = {f"ev_{i}" for i in range(len(img_refs))}
+        img_refs, question_vi, gt = extract_canonical_qa_pair(item)
         images = [
             resize_image_max_side(Image.open(resolve_image_path(data_root, ref)).convert("RGB"), max_side=max_side)
             for ref in img_refs
         ]
-        prompt = item["sft_prompt"] if grounded_json else item["sft_direct_prompt"]
+        evidence = [
+            EvidenceItem(evidence_id=f"ev_{i}", source_image_id=ref, media_type="image")
+            for i, ref in enumerate(img_refs)
+        ]
+        prompt = (
+            build_grounded_qa_prompt(question_vi, evidence)
+            if grounded_json
+            else f"Trả lời ngắn gọn bằng tiếng Việt dựa trên hình ảnh.\nCâu hỏi: {question_vi}"
+        )
         content: list[dict[str, Any]] = [{"type": "image", "image": im} for im in images]
         content.append({"type": "text", "text": prompt})
         messages = [{"role": "user", "content": content}]
@@ -132,42 +185,48 @@ def evaluate_qa_subset(
         latency_ms = (time.perf_counter() - t0) * 1000.0
 
         if grounded_json:
-            m = json_re.search(raw_text)
-            json_valid = False
-            pred_ans = ""
-            cited_ref_valid = False
-            if m:
-                try:
-                    payload = json.loads(m.group(0))
-                    json_valid = isinstance(payload, dict)
-                    pred_ans = str(payload.get("answer_vi", "")).strip() if json_valid else ""
-                    cids = [
-                        eid
-                        for c in (payload.get("claims", []) if json_valid else [])
-                        if isinstance(c, dict)
-                        for eid in c.get("evidence_ids", [])
-                    ]
-                    cited_ref_valid = bool(cids) and all(eid in allowed for eid in cids)
-                except json.JSONDecodeError:
-                    pass
+            resp = parse_structured_qa_output(
+                raw_text,
+                evidence,
+                latency_ms=latency_ms,
+                qa_mode="QA-S",
+                annotated_relevant_sources=set(img_refs),
+            )
+            pred_ans = resp.answer_vi
+            status = resp.status
+            json_valid = resp.validation_error not in ("missing_json_object", "payload_not_object") and not (
+                (resp.validation_error or "").startswith("json_decode_error")
+            )
+            audit = resp.grounding_audit
+            ref_valid = bool(audit.citation_reference_valid) if audit else False
+            complete = bool(audit.citation_complete) if audit else False
+            source_ok = audit.source_correct if audit else None
+            val_err = resp.validation_error
         else:
-            json_valid = True
             pred_ans = raw_text
-            cited_ref_valid = False
+            status = "answered" if pred_ans else "invalid_output"
+            json_valid = True
+            ref_valid = False
+            complete = False
+            source_ok = None
+            val_err = None
 
-        gt = str(item["answer"]).strip()
         preds.append(
             {
                 "question_id": item["question_id"],
                 "kind": item["kind"],
+                "status": status,
                 "ground_truth": gt,
                 "pred_answer": pred_ans,
                 "anls": compute_anls(pred_ans, gt),
                 "token_f1": compute_token_f1(pred_ans, gt),
                 "exact_match": compute_exact_match(pred_ans, gt),
                 "json_valid": json_valid,
-                "citation_reference_valid": cited_ref_valid,
+                "citation_reference_valid": ref_valid,
+                "citation_complete": complete,
+                "source_correct": source_ok,
                 "semantic_claim_support_status": "unannotated_not_evaluated",
+                "validation_error": val_err,
                 "latency_ms": round(latency_ms, 2),
                 "raw_text": raw_text[:600],
             }
@@ -185,6 +244,7 @@ def evaluate_qa_subset(
             "Exact_Match": round(sum(r["exact_match"] for r in sub) / n, 4),
             "json_valid_rate": round(sum(r["json_valid"] for r in sub) / n, 4),
             "citation_reference_validity": round(sum(r["citation_reference_valid"] for r in sub) / n, 4),
+            "invalid_output_count": sum(r["status"] == "invalid_output" for r in sub),
             "avg_latency_ms": round(sum(lats) / n, 1),
             "p50_latency_ms": round(p50, 1),
             "p95_latency_ms": round(p95, 1),
@@ -192,52 +252,13 @@ def evaluate_qa_subset(
 
     return {
         "config": mode_name,
+        "qa_mode": "QA-S",
         "grounded_json": grounded_json,
         "overall": _agg(preds),
         "single": _agg([r for r in preds if r["kind"] == "single"]),
         "multi": _agg([r for r in preds if r["kind"] == "multi"]),
         "predictions": preds,
     }
-
-
-def restore_resumable_checkpoint(
-    ckpt_dir: Path,
-    optimizer: Any,
-    scheduler: Any,
-    torch_mod: Any,
-    *,
-    expected_dataset_hash: str | None = None,
-    expected_config_hash: str | None = None,
-) -> CheckpointMetadata:
-    """Validate and restore optimizer, scheduler, and RNG states from a resumable checkpoint."""
-    meta = validate_resumable_checkpoint(ckpt_dir)
-    if expected_dataset_hash and meta.dataset_hash != expected_dataset_hash:
-        raise ValueError(
-            f"Checkpoint dataset_hash mismatch: expected {expected_dataset_hash}, got {meta.dataset_hash}"
-        )
-    if expected_config_hash and meta.config_hash != expected_config_hash:
-        raise ValueError(
-            f"Checkpoint config_hash mismatch: expected {expected_config_hash}, got {meta.config_hash}"
-        )
-    optimizer.load_state_dict(torch_mod.load(ckpt_dir / str(meta.optimizer_state_file), map_location="cpu"))
-    scheduler.load_state_dict(torch_mod.load(ckpt_dir / str(meta.scheduler_state_file), map_location="cpu"))
-    rng_state = torch_mod.load(ckpt_dir / str(meta.rng_state_file), map_location="cpu")
-    if "torch_cpu" in rng_state:
-        torch_mod.set_rng_state(rng_state["torch_cpu"])
-    if torch_mod.cuda.is_available() and rng_state.get("torch_cuda"):
-        torch_mod.cuda.set_rng_state_all(rng_state["torch_cuda"])
-    return meta
-
-
-def collect_per_device_vram(torch_mod: Any) -> dict[str, dict[str, Any]]:
-    devices: dict[str, dict[str, Any]] = {}
-    for idx in range(torch_mod.cuda.device_count()):
-        devices[f"cuda:{idx}"] = {
-            "name": torch_mod.cuda.get_device_name(idx),
-            "max_allocated_mb": round(torch_mod.cuda.max_memory_allocated(idx) / (1024 * 1024), 1),
-            "max_reserved_mb": round(torch_mod.cuda.max_memory_reserved(idx) / (1024 * 1024), 1),
-        }
-    return devices
 
 
 def save_resumable_checkpoint(
@@ -255,11 +276,10 @@ def save_resumable_checkpoint(
     config_hash: str,
     data_cursor: int = 0,
 ) -> CheckpointMetadata:
-    """Save a truly resumable QLoRA checkpoint (adapter + optimizer + scheduler + RNG state)."""
+    """Save a truly resumable QLoRA checkpoint (adapter + optimizer + scheduler + RNG + cursor)."""
     ckpt_dir.mkdir(parents=True, exist_ok=True)
     model.save_pretrained(str(ckpt_dir))
 
-    # Locate primary saved adapter weights file
     weights_file = "adapter_model.safetensors"
     if not (ckpt_dir / weights_file).is_file():
         weights_file = "adapter_model.bin"
@@ -272,10 +292,17 @@ def save_resumable_checkpoint(
     rng_file = "rng.pt"
     torch_mod.save(optimizer.state_dict(), ckpt_dir / opt_file)
     torch_mod.save(scheduler.state_dict(), ckpt_dir / sched_file)
-    rng_state = {
+    rng_state: dict[str, Any] = {
+        "python_random": random.getstate(),
         "torch_cpu": torch_mod.get_rng_state(),
         "torch_cuda": torch_mod.cuda.get_rng_state_all() if torch_mod.cuda.is_available() else [],
     }
+    try:
+        import numpy as np
+
+        rng_state["numpy"] = np.random.get_state()
+    except ImportError:
+        pass
     torch_mod.save(rng_state, ckpt_dir / rng_file)
 
     meta = CheckpointMetadata(
@@ -294,4 +321,42 @@ def save_resumable_checkpoint(
         data_cursor=data_cursor,
     )
     meta.save(ckpt_dir)
+    return meta
+
+
+def restore_resumable_checkpoint(
+    ckpt_dir: Path,
+    optimizer: Any,
+    scheduler: Any,
+    torch_mod: Any,
+    *,
+    expected_dataset_hash: str | None = None,
+    expected_config_hash: str | None = None,
+) -> CheckpointMetadata:
+    """Validate and restore optimizer, scheduler, Python/NumPy/Torch/CUDA RNG states."""
+    meta = validate_resumable_checkpoint(ckpt_dir)
+    if expected_dataset_hash and meta.dataset_hash != expected_dataset_hash:
+        raise ValueError(
+            f"Checkpoint dataset_hash mismatch: expected {expected_dataset_hash}, got {meta.dataset_hash}"
+        )
+    if expected_config_hash and meta.config_hash != expected_config_hash:
+        raise ValueError(
+            f"Checkpoint config_hash mismatch: expected {expected_config_hash}, got {meta.config_hash}"
+        )
+    optimizer.load_state_dict(torch_mod.load(ckpt_dir / str(meta.optimizer_state_file), map_location="cpu"))
+    scheduler.load_state_dict(torch_mod.load(ckpt_dir / str(meta.scheduler_state_file), map_location="cpu"))
+    rng_state = torch_mod.load(ckpt_dir / str(meta.rng_state_file), map_location="cpu", weights_only=False)
+    if "python_random" in rng_state:
+        random.setstate(rng_state["python_random"])
+    if "numpy" in rng_state:
+        try:
+            import numpy as np
+
+            np.random.set_state(rng_state["numpy"])
+        except ImportError:
+            pass
+    if "torch_cpu" in rng_state:
+        torch_mod.set_rng_state(rng_state["torch_cpu"])
+    if torch_mod.cuda.is_available() and rng_state.get("torch_cuda"):
+        torch_mod.cuda.set_rng_state_all(rng_state["torch_cuda"])
     return meta

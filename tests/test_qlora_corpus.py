@@ -5,6 +5,7 @@ from pathlib import Path
 
 from scripts.data import prepare_qlora_corpus as prep
 from src.vietmedia.qa.qlora_config import is_vision_parameter, mask_prompt_labels
+from src.vietmedia.training import compute_config_hash, compute_dataset_hash, extract_canonical_qa_pair
 
 
 def _write_json(path: Path, data) -> None:
@@ -75,12 +76,23 @@ class QLoRACorpusAndMaskingTests(unittest.TestCase):
             self.assertEqual(manifest["counts"]["train_test_image_overlap"], 0)
             self.assertEqual(manifest["counts"].get("excluded_test_qid", 0), 0)
             self.assertEqual(manifest["counts"]["dev_total"], 2)
-            # Verify honest answer-level supervision representation is emitted.
+            # Verify canonical answer-level supervision and removal of obsolete citation targets.
             first_row = json.loads((out / "train_eligible.jsonl").read_text(encoding="utf-8").splitlines()[0])
             self.assertEqual(first_row["supervision_type"], "answer_level_vi_qa")
             self.assertEqual(first_row["images"], first_row["image_paths"])
             self.assertEqual(len(first_row["messages"]), 2)
             self.assertEqual(first_row["messages"][1]["role"], "assistant")
+            for obsolete_key in ("sft_prompt", "sft_target_json", "sft_direct_prompt", "sft_direct_target"):
+                self.assertNotIn(obsolete_key, first_row)
+
+            img_refs, q_vi, a_vi = extract_canonical_qa_pair(first_row)
+            self.assertEqual(img_refs, first_row["image_paths"])
+            self.assertEqual(q_vi, first_row["question"])
+            self.assertEqual(a_vi, first_row["answer"])
+
+            ds_hash = compute_dataset_hash(out / "training_manifest.json")
+            self.assertEqual(len(ds_hash), 64)
+            self.assertEqual(compute_config_hash({"a": 1, "b": 2}), compute_config_hash({"b": 2, "a": 1}))
 
 
 if __name__ == "__main__":

@@ -80,21 +80,12 @@ def _normalize_record(row: dict[str, Any], kind: str) -> dict[str, Any]:
 
 
 def _to_sft_record(rec: dict[str, Any]) -> dict[str, Any]:
-    """Convert to official Qwen3-VL multimodal SFT format without fabricating evidence."""
-    allowed = [f"ev_{i}" for i in range(len(rec["image_paths"]))]
-    # Ground-truth supplied image IDs only; no fabricated bboxes or reasoning traces.
-    user_prompt = (
-        "Chỉ trả về JSON: {\"status\":\"answered\","
-        "\"answer_vi\":\"câu trả lời ngắn gọn\","
-        "\"claims\":[{\"text_vi\":\"...\",\"evidence_ids\":[\"ev_0\"]}]}.\n"
-        f"Bằng chứng hợp lệ: {', '.join(allowed)}.\n"
-        f"Câu hỏi: {rec['question']}"
-    )
-    target_payload = {
-        "status": "answered",
-        "answer_vi": rec["answer"],
-        "claims": [{"text_vi": rec["answer"], "evidence_ids": allowed}],
-    }
+    """Convert to canonical answer-level Vietnamese multimodal QA SFT format.
+
+    Only uses verified question-answer supervision and associated source images.
+    Never fabricates claim-level citations, bounding boxes, or reasoning traces.
+    """
+    user_text = "<image>\n" * len(rec["image_paths"]) + rec["question"]
     return {
         "question_id": rec["question_id"],
         "kind": rec["kind"],
@@ -104,13 +95,9 @@ def _to_sft_record(rec: dict[str, Any]) -> dict[str, Any]:
         "answer": rec["answer"],
         "supervision_type": "answer_level_vi_qa",
         "messages": [
-            {"role": "user", "content": "<image>\n" * len(rec["image_paths"]) + rec["question"]},
+            {"role": "user", "content": user_text},
             {"role": "assistant", "content": rec["answer"]},
         ],
-        "sft_prompt": user_prompt,
-        "sft_target_json": json.dumps(target_payload, ensure_ascii=False),
-        "sft_direct_prompt": f"Trả lời ngắn gọn bằng tiếng Việt dựa trên hình ảnh.\nCâu hỏi: {rec['question']}",
-        "sft_direct_target": rec["answer"],
     }
 
 

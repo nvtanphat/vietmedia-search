@@ -154,7 +154,7 @@ class CoreRefactorTests(unittest.TestCase):
             cuda = _FakeCuda()
             def __init__(self):
                 self.rng = None
-            def load(self, path, map_location="cpu"):
+            def load(self, path, map_location="cpu", weights_only=True):
                 name = Path(path).name
                 if name == "optimizer.pt":
                     return {"opt_step": 10}
