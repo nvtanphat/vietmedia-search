@@ -1,4 +1,4 @@
-"""Shared retrieval engine and canonical SigLIP encoder exports."""
+"""Shared retrieval engine, SigLIP encoder, BM25, RRF fusion, and query routing exports."""
 from .engine import (
     chunked_exact_topk,
     normalize_query_vi,
@@ -7,13 +7,18 @@ from .engine import (
     validate_and_normalize_embeddings,
     validate_unique_ids,
 )
+from .hybrid import VietnameseBM25Index, route_query, rrf_fuse_rankings, tokenize_vi
 from .siglip_runner import SiglipRetrievalEncoder
 
 __all__ = [
     "SiglipRetrievalEncoder",
+    "VietnameseBM25Index",
     "chunked_exact_topk",
     "normalize_query_vi",
+    "route_query",
+    "rrf_fuse_rankings",
     "sample_uniform_frames",
+    "tokenize_vi",
     "unwrap_feature_tensor",
     "validate_and_normalize_embeddings",
     "validate_unique_ids",

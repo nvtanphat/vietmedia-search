@@ -41,8 +41,15 @@ class ControllerTests(unittest.TestCase):
         cli.validate_run(a)
 
     def test_planned_stage_rejected(self):
-        with self.assertRaisesRegex(ValueError, "PLANNED"):
-            cli.prepare("nb04", "test-owner", "t4", self.root)
+        orig_load = cli.load
+        def _fake_load(path):
+            data = orig_load(path)
+            if path == cli.CATALOG:
+                data = {"schema_version": 1, "stages": {**data["stages"], "nb02": {**data["stages"]["nb02"], "state": "planned"}}}
+            return data
+        with patch.object(cli, "load", side_effect=_fake_load):
+            with self.assertRaisesRegex(ValueError, "PLANNED"):
+                cli.prepare("nb02", "test-owner", "t4", self.root)
 
     def test_smoke_no_internet(self):
         with self.assertRaises(ValueError):
