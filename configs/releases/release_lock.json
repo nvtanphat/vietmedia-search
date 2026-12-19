@@ -1,0 +1,58 @@
+{
+  "schema_version": 1,
+  "release_id": "vms-v1.5-draft-pre-qlora-lock",
+  "status": "draft",
+  "dataset_revisions": {
+    "openviic": "official-gdrive-json-v1",
+    "msvd_vi": "aebe0f58168ce426ead23bb41c87dee3e6e1dd37",
+    "viinfographicvqa": "db06072eb8a65c0fd1ab37e8f1c7a30307baa9c2"
+  },
+  "split_hashes": {
+    "openviic_dedup_note": "49 duplicate entries (46 exact SHA-256) removed from train/dev; official test=2001 untouched",
+    "msvd_vi_split_seed": "42_source_url_grouped_15pct_dev_15pct_test"
+  },
+  "retrieval": {
+    "model_id": "google/siglip2-so400m-patch14-384",
+    "model_revision": "main",
+    "processor_revision": "main",
+    "padding": "max_length",
+    "max_length": 64,
+    "lowercase": true,
+    "precision": "float16",
+    "batch_size": 32,
+    "embedding_dim": 1152,
+    "num_video_frames": 4,
+    "video_pooling": "mean",
+    "similarity": "cosine_exact"
+  },
+  "qa": {
+    "model_id": "Qwen/Qwen3-VL-8B-Instruct",
+    "model_revision": "main",
+    "processor_revision": "main",
+    "mode": "base",
+    "quantization": "bitsandbytes_nf4_4bit",
+    "bnb_4bit_compute_dtype": "float16",
+    "bnb_4bit_use_double_quant": true,
+    "attn_implementation": "sdpa",
+    "batch_size": 1,
+    "max_image_side": 768,
+    "max_new_tokens": 256,
+    "temperature": 0.0,
+    "prompt_version": "vi_grounded_v2",
+    "response_schema_version": "qa_v2",
+    "adapter": null
+  },
+  "metric_version": "v2_numeric_safe_vi",
+  "grounding_policy_version": "v2_separated_ref_vs_semantic",
+  "dependencies_lock": {
+    "python": "3.13.16",
+    "torch": "2.11.0+cu130",
+    "transformers": "5.20.2",
+    "bitsandbytes": "0.51.0"
+  },
+  "selection_evidence": {
+    "nb05_run_id": "10c4e9c7bb4f490e",
+    "nb05_qa_base_run_id": "a8ba7ecf09424e89",
+    "note": "Draft lock — transition to status='locked' only after matched Base vs QLoRA dev evaluation completes."
+  }
+}

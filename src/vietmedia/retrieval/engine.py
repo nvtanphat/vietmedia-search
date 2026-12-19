@@ -1,0 +1,106 @@
+"""Shared retrieval engine: normalization, embedding validation, frame sampling, exact search."""
+from __future__ import annotations
+
+import re
+import unicodedata
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+_WS_RE = re.compile(r"\s+")
+
+
+def normalize_query_vi(text: str, lowercase: bool = True) -> str:
+    """Canonical Vietnamese query normalization (NFC, whitespace collapse, optional lowercase)."""
+    out = _WS_RE.sub(" ", unicodedata.normalize("NFC", text)).strip()
+    return out.lower() if lowercase else out
+
+
+def validate_and_normalize_embeddings(vectors: np.ndarray, expected_dim: int | None = None) -> np.ndarray:
+    """Validate finiteness, shape, and non-zero norms, then L2-normalize to float32."""
+    arr = np.asarray(vectors, dtype=np.float32)
+    if arr.ndim != 2 or arr.shape[0] == 0:
+        raise ValueError(f"Expected non-empty 2D embedding array, got shape={arr.shape}")
+    if expected_dim is not None and arr.shape[1] != expected_dim:
+        raise ValueError(f"Embedding dim mismatch: expected {expected_dim}, got {arr.shape[1]}")
+    if not np.isfinite(arr).all():
+        raise ValueError("Embeddings contain NaN or Inf values")
+    norms = np.linalg.norm(arr, axis=-1, keepdims=True)
+    if (norms == 0.0).any():
+        bad = int((norms == 0.0).sum())
+        raise ValueError(f"Found {bad} zero-norm embedding vector(s); cannot safely normalize")
+    return arr / norms
+
+
+def validate_unique_ids(ids: list[str], label: str = "ids") -> None:
+    """Reject empty or duplicate media/query identifiers."""
+    seen: set[str] = set()
+    dups: list[str] = []
+    for item in ids:
+        if not item:
+            raise ValueError(f"Empty identifier in {label}")
+        if item in seen:
+            dups.append(item)
+        seen.add(item)
+    if dups:
+        raise ValueError(f"Duplicate {label} detected ({len(dups)}): {dups[:5]}")
+
+
+def chunked_exact_topk(
+    queries: np.ndarray,
+    docs: np.ndarray,
+    doc_ids: list[str],
+    top_k: int = 10,
+    query_chunk_size: int = 256,
+) -> tuple[list[list[str]], list[list[float]]]:
+    """Memory-bounded exact cosine top-K search with deterministic tie-breaking."""
+    validate_unique_ids(doc_ids, label="doc_ids")
+    q = validate_and_normalize_embeddings(queries)
+    d = validate_and_normalize_embeddings(docs, expected_dim=q.shape[1])
+    if d.shape[0] != len(doc_ids):
+        raise ValueError("docs row count does not match doc_ids length")
+    k = max(1, min(top_k, len(doc_ids)))
+    all_ids: list[list[str]] = []
+    all_scores: list[list[float]] = []
+
+    for start in range(0, q.shape[0], query_chunk_size):
+        sim_chunk = q[start : start + query_chunk_size] @ d.T
+        for row in sim_chunk:
+            order = np.argsort(-row, kind="mergesort")[:k]
+            all_ids.append([doc_ids[i] for i in order])
+            all_scores.append([round(float(row[i]), 6) for i in order])
+    return all_ids, all_scores
+
+
+def sample_uniform_frames(video_path: Path, num_frames: int = 4) -> list[Any]:
+    """Deterministic uniform frame sampler using OpenCV (shared across NB03/NB05/NB06/prod)."""
+    import cv2
+    from PIL import Image
+
+    if not video_path.is_file():
+        raise FileNotFoundError(f"Video file not found: {video_path}")
+    cap = cv2.VideoCapture(str(video_path))
+    total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+    idxs = [min(max(total - 1, 0), int((i + 0.5) * max(total, 1) / num_frames)) for i in range(num_frames)]
+    out: list[Any] = []
+    for idx in idxs:
+        cap.set(cv2.CAP_PROP_POS_FRAMES, idx)
+        ok, bgr = cap.read()
+        if ok:
+            out.append(Image.fromarray(cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)))
+    cap.release()
+    if not out:
+        raise RuntimeError(f"No readable frames decoded from {video_path}")
+    while len(out) < num_frames:
+        out.append(out[-1])
+    return out[:num_frames]
+
+
+def unwrap_feature_tensor(model_output: Any) -> Any:
+    """Unwrap Transformers v5 BaseModelOutputWithPooling into a raw feature Tensor."""
+    if hasattr(model_output, "pooler_output") and model_output.pooler_output is not None:
+        return model_output.pooler_output
+    if hasattr(model_output, "last_hidden_state") and model_output.last_hidden_state is not None:
+        return model_output.last_hidden_state[:, 0]
+    return model_output

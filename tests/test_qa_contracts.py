@@ -24,11 +24,12 @@ class QAContractTests(unittest.TestCase):
         self.assertEqual(invalid, ["ev_fake"])
         self.assertFalse(ok)
 
-    def test_parse_structured_qa_downgrades_on_invalid_citation(self):
+    def test_parse_structured_qa_rejects_invalid_citation_as_invalid_output(self):
         raw = '{"status":"answered","answer_vi":"120 tỷ","claims":[{"text_vi":"120 tỷ","evidence_ids":["ev_999"]}]}'
         resp = parse_structured_qa_output(raw, self.evidence, latency_ms=100.0)
-        self.assertEqual(resp.status, "insufficient_evidence")
+        self.assertEqual(resp.status, "invalid_output")
         self.assertEqual(resp.invalid_evidence_ids, ["ev_999"])
+        self.assertEqual(resp.validation_error, "invalid_or_incomplete_citations")
 
     def test_parse_structured_qa_accepts_grounded_answer(self):
         raw = '{"status":"answered","answer_vi":"120 tỷ","claims":[{"text_vi":"120 tỷ","evidence_ids":["ev_1"]}]}'
@@ -39,7 +40,8 @@ class QAContractTests(unittest.TestCase):
 
     def test_parse_structured_qa_handles_malformed_json(self):
         resp = parse_structured_qa_output("not json at all", self.evidence)
-        self.assertEqual(resp.status, "insufficient_evidence")
+        self.assertEqual(resp.status, "invalid_output")
+        self.assertEqual(resp.validation_error, "missing_json_object")
 
     def test_prompt_contains_evidence_ids(self):
         prompt = build_grounded_qa_prompt("Doanh thu là bao nhiêu?", self.evidence)

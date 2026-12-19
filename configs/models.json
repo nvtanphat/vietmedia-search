@@ -11,7 +11,7 @@
     "bf16_assumed": false,
     "flash_attention_2_assumed": false,
     "initial_batch_size": 1,
-    "fine_tuning": false,
+    "qlora_supported": true,
     "paid_api_dependency": false
   },
   "retrieval_candidates": {
