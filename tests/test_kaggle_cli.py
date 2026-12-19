@@ -1,0 +1,105 @@
+import contextlib
+import io
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from scripts import kaggle_cli as cli
+
+class ControllerTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp.name)
+        self.addCleanup(self.temp.cleanup)
+
+    def run_dir(self, device="cpu"):
+        return cli.prepare("smoke", "test-owner", device, self.root)
+
+    def smoke_output(self, run):
+        _, spec = cli.validate_run(run)
+        output = self.root / "output"
+        env = dict(os.environ, VMS_RUN_ID=spec["run_id"], VMS_DEVICE="cpu",
+                   VMS_SOURCE_SHA256=spec["source_sha256"], VMS_OUTPUT_DIR=str(output))
+        subprocess.run([sys.executable, str(cli.ROOT / "kaggle/kernels/smoke/smoke.py")],
+                       env=env, check=True, capture_output=True)
+        return output, spec
+
+    def test_private_metadata_unique_runs(self):
+        a, b = self.run_dir(), self.run_dir()
+        self.assertNotEqual(a, b)
+        metadata = cli.load(a / "kernel-metadata.json")
+        self.assertTrue(metadata["is_private"])
+        self.assertFalse(metadata["enable_gpu"])
+        self.assertFalse(metadata["enable_internet"])
+        self.assertEqual(metadata["dataset_sources"], [])
+        compile((a / "entrypoint.py").read_text(), "entrypoint.py", "exec")
+        cli.validate_run(a)
+
+    def test_planned_stage_rejected(self):
+        with self.assertRaisesRegex(ValueError, "PLANNED"):
+            cli.prepare("nb04", "test-owner", "t4", self.root)
+
+    def test_smoke_no_internet(self):
+        with self.assertRaises(ValueError):
+            cli.prepare("smoke", "test-owner", "cpu", self.root, internet=True)
+
+    def test_dry_run_t4(self):
+        run = self.run_dir("t4")
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            cli.submit(run, 600, dry=True)
+        command = json.loads(buf.getvalue())
+        self.assertIn("NvidiaTeslaT4", command)
+        self.assertFalse((run / "submission.json").exists())
+
+    def test_duplicate_submission_blocked(self):
+        run = self.run_dir()
+        with patch.object(cli.shutil, "which", return_value="kaggle"), patch.object(cli, "command") as command:
+            cli.submit(run, 600)
+            with self.assertRaisesRegex(ValueError, "already attempted"):
+                cli.submit(run, 600)
+            command.assert_called_once()
+
+    def test_tamper_detected(self):
+        run = self.run_dir()
+        (run / "entrypoint.py").write_text("# changed")
+        with self.assertRaisesRegex(ValueError, "modified"):
+            cli.validate_run(run)
+
+    def test_local_smoke_and_digest(self):
+        run = self.run_dir()
+        out, spec = self.smoke_output(run)
+        self.assertEqual(cli.validate_output(out, spec)["kind"], "infrastructure_smoke")
+        (out / "smoke_report.json").write_text("{}")
+        with self.assertRaisesRegex(ValueError, "corrupted"):
+            cli.validate_output(out, spec)
+
+    def test_wrong_run_or_version(self):
+        run = self.run_dir()
+        out, spec = self.smoke_output(run)
+        with self.assertRaisesRegex(ValueError, "Wrong run"):
+            cli.validate_output(out, dict(spec, run_id="another-run"))
+        with self.assertRaises(ValueError):
+            cli.ref(run, 0)
+
+    def test_collect_offline_with_mock_cli(self):
+        run = self.run_dir()
+        out, spec = self.smoke_output(run)
+        def fake_command(argv, dry=False):
+            self.assertEqual(argv[:3], ["kernels", "output", spec["kernel"] + "/1"])
+            for file in out.iterdir():
+                (Path(argv[-1]) / file.name).write_bytes(file.read_bytes())
+        dest = self.root / "verified"
+        with patch.object(cli, "command", side_effect=fake_command):
+            cli.collect(run, 1, dest)
+        cli.validate_output(dest, spec)
+        with self.assertRaisesRegex(ValueError, "no overwrite"):
+            cli.collect(run, 1, dest)
+
+if __name__ == "__main__":
+    unittest.main()

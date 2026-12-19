@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "stages": {
+    "smoke": {"state": "implemented", "gate": "infra", "device": "cpu", "internet": false, "entrypoint": "kaggle/kernels/smoke/smoke.py", "description": "Only Kaggle runtime connectivity and artifact round-trip"},
+    "nb00": {"state": "implemented", "gate": "G0", "device": "cpu", "internet": true, "entrypoint": "scripts/data/audit.py", "description": "Data audit and rights"},
+    "nb01": {"state": "implemented", "gate": "G1", "device": "t4", "internet": true, "entrypoint": "kaggle/kernels/nb01/retrieval_smoke.py", "description": "Retrieval model smoke on Kaggle T4"},
+    "nb01-qa": {"state": "implemented", "gate": "G1", "device": "t4", "internet": true, "entrypoint": "kaggle/kernels/nb01_qa/qwen_qa_smoke.py", "description": "Qwen3-VL-8B-Instruct 4-bit NF4 FP16 smoke on Kaggle T4"},
+    "nb02": {"state": "implemented", "gate": "G2", "device": "t4", "internet": true, "entrypoint": "kaggle/kernels/nb02/image_retrieval_baseline.py", "description": "Image retrieval baseline"},
+    "nb03": {"state": "implemented", "gate": "G2", "device": "t4", "internet": true, "entrypoint": "kaggle/kernels/nb03/video_retrieval_baseline.py", "description": "Clip retrieval baseline"},
+    "nb04": {"state": "planned", "gate": "G3", "device": "t4", "internet": true, "description": "Derived features"},
+    "nb05": {"state": "implemented", "gate": "G3", "device": "t4", "internet": true, "entrypoint": "kaggle/kernels/nb05/dev_ablation.py", "description": "Dev ablations"},
+    "nb05-qa": {"state": "implemented", "gate": "G3", "device": "t4", "internet": true, "entrypoint": "kaggle/kernels/nb05_qa/viinfographic_dev_qa.py", "description": "ViInfographicVQA dev (Qwen3-VL-8B-Instruct)"},
+    "nb05-qa-qlora": {"state": "implemented", "gate": "G3", "device": "t4", "internet": true, "entrypoint": "kaggle/kernels/nb05_qa_qlora/qlora_train_and_eval.py", "description": "ViInfographicVQA QLoRA fine-tuning & 4-config dev evaluation (Qwen3-VL-8B-Instruct)"},
+    "nb06": {"state": "implemented", "gate": "G4", "device": "t4", "internet": true, "entrypoint": "kaggle/kernels/nb06/frozen_retrieval_eval.py", "description": "Frozen retrieval evaluation and QA gallery"},
+    "nb06-qa": {"state": "implemented", "gate": "G4", "device": "t4", "internet": true, "entrypoint": "kaggle/kernels/nb06_qa/frozen_qa_eval.py", "description": "Frozen QA evaluation (Qwen3-VL-8B-Instruct)"}
+  }
+}

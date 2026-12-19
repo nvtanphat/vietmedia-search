@@ -1,0 +1,5 @@
+# Local controller only; not Kaggle runtime ML requirements.
+# Exact CLI release checked against PyPI 19/12/2026.
+kaggle==2.2.5
+# Explicit compatibility dependency: CLI imports six in clean environments.
+six==1.17.0

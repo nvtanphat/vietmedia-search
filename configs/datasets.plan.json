@@ -1,0 +1,8 @@
+{
+  "status": "planned_not_downloaded",
+  "datasets": [
+    {"id": "openviic", "source": "https://github.com/nghiangh/UIT-OpenViIC-dataset", "task": "image retrieval", "rights_status": "approved", "download_method": "gdown", "kaggle_source": null},
+    {"id": "msvd_vi", "source": "https://huggingface.co/datasets/NTQAI/MSVD-Video-Captioning-Vi", "revision": "aebe0f58168ce426ead23bb41c87dee3e6e1dd37", "task": "clip retrieval", "rights_status": "approved", "download_method": "hf_snapshot_download", "kaggle_source": null},
+    {"id": "viinfographicvqa", "source": "https://huggingface.co/datasets/duytranus/ViInfographicVQA", "revision": "db06072eb8a65c0fd1ab37e8f1c7a30307baa9c2", "task": "Qwen3-VL-8B-Instruct QA", "rights_status": "approved", "external_api_rights": "not_required_local_model", "download_method": "hf_snapshot_download", "kaggle_source": null}
+  ]
+}

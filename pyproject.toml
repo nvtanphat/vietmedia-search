@@ -1,0 +1,9 @@
+[project]
+name = "vietmedia-search"
+version = "0.0.1"
+description = "VietMedia Search repository skeleton and Kaggle CLI tooling (AI not implemented)"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.optional-dependencies]
+kaggle = ["kaggle==2.2.5", "six==1.17.0"]

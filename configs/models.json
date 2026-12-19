@@ -1,0 +1,48 @@
+{
+  "schema_version": 1,
+  "runtime_target": "kaggle_nvidia_t4_16gb",
+  "qa_model": {
+    "provider": "transformers_local",
+    "model_id": "Qwen/Qwen3-VL-8B-Instruct",
+    "quantization": "bitsandbytes_nf4_4bit",
+    "bnb_4bit_compute_dtype": "float16",
+    "bnb_4bit_use_double_quant": true,
+    "attn_implementation": "sdpa",
+    "bf16_assumed": false,
+    "flash_attention_2_assumed": false,
+    "initial_batch_size": 1,
+    "fine_tuning": false,
+    "paid_api_dependency": false
+  },
+  "retrieval_candidates": {
+    "image": [
+      {
+        "id": "siglip_so400m_multilingual",
+        "model_id": "google/siglip2-so400m-patch14-384",
+        "type": "image_text_dual_encoder",
+        "precision": "float16"
+      },
+      {
+        "id": "jina_clip_v2",
+        "model_id": "jinaai/jina-clip-v2",
+        "type": "image_text_dual_encoder",
+        "precision": "float16",
+        "trust_remote_code": true
+      }
+    ],
+    "video": [
+      {
+        "id": "siglip_video_mean_4f",
+        "base_image_model": "google/siglip2-so400m-patch14-384",
+        "num_frames": 4,
+        "pooling": "mean"
+      },
+      {
+        "id": "siglip_video_mean_8f",
+        "base_image_model": "google/siglip2-so400m-patch14-384",
+        "num_frames": 8,
+        "pooling": "mean"
+      }
+    ]
+  }
+}
