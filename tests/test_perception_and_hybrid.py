@@ -10,6 +10,7 @@ from src.vietmedia.perception import (
 )
 from src.vietmedia.retrieval import (
     VietnameseBM25Index,
+    deduplicate_by_parent_asset,
     route_query,
     rrf_fuse_rankings,
     tokenize_vi,
@@ -42,7 +43,14 @@ class PerceptionAndHybridTests(unittest.TestCase):
         )
         hits = idx.search("phở bò", top_k=2)
         self.assertEqual(hits[0][0], "d_pho")
-        self.assertGreater(hits[0][1], hits[1][1])
+        # Inverted index returns only matching documents with positive scores.
+        self.assertEqual(len(hits), 1)
+
+    def test_parent_asset_deduplication(self):
+        ranked = [("clip1::seg0", 0.9), ("clip1::seg1", 0.7), ("clip2::seg0", 0.85)]
+        parent_map = {"clip1::seg0": "clip1", "clip1::seg1": "clip1", "clip2::seg0": "clip2"}
+        dedup = deduplicate_by_parent_asset(ranked, parent_map, top_k=2)
+        self.assertEqual(dedup, [("clip1", 0.9), ("clip2", 0.85)])
 
     def test_rrf_fusion_and_query_routing(self):
         fused = rrf_fuse_rankings([["a", "b", "c"], ["b", "a", "d"]], k=60, top_n=2)

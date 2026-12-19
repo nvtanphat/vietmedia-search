@@ -1,10 +1,10 @@
-"""Vietnamese-aware Okapi BM25, Reciprocal Rank Fusion, and deterministic query routing."""
+"""Vietnamese-aware inverted-index Okapi BM25, RRF fusion, parent-asset dedup, and query routing."""
 from __future__ import annotations
 
 import math
 import re
 import unicodedata
-from collections import Counter
+from collections import Counter, defaultdict
 
 _TOKEN_RE = re.compile(r"\w+", re.UNICODE)
 _QA_PREFIXES = ("bao nhiêu", "khi nào", "ai ", "ở đâu", "tại sao", "như thế nào", "có phải", "so sánh", "tăng hay giảm")
@@ -18,7 +18,7 @@ def tokenize_vi(text: str) -> list[str]:
 
 
 class VietnameseBM25Index:
-    """Exact in-memory Okapi BM25 index preserving Vietnamese diacritics."""
+    """Exact Okapi BM25 with an inverted postings index preserving Vietnamese diacritics."""
 
     def __init__(self, doc_ids: list[str], texts: list[str], k1: float = 1.5, b: float = 0.75) -> None:
         if len(doc_ids) != len(texts):
@@ -26,39 +26,51 @@ class VietnameseBM25Index:
         self.doc_ids = doc_ids
         self.k1 = k1
         self.b = b
-        self._tfs: list[Counter[str]] = []
         self._doc_lens: list[int] = []
-        df: Counter[str] = Counter()
+        self._postings: dict[str, list[tuple[int, int]]] = defaultdict(list)
 
-        for text in texts:
+        for doc_idx, text in enumerate(texts):
             toks = tokenize_vi(text)
-            tf = Counter(toks)
-            self._tfs.append(tf)
             self._doc_lens.append(len(toks))
-            for tok in tf:
-                df[tok] += 1
+            tf = Counter(toks)
+            for tok, freq in tf.items():
+                self._postings[tok].append((doc_idx, freq))
 
         n = len(doc_ids)
         self._avgdl = sum(self._doc_lens) / max(n, 1)
-        self._idf = {tok: math.log((n - freq + 0.5) / (freq + 0.5) + 1.0) for tok, freq in df.items()}
+        self._idf = {
+            tok: math.log((n - len(postings) + 0.5) / (len(postings) + 0.5) + 1.0)
+            for tok, postings in self._postings.items()
+        }
 
     def search(self, query: str, top_k: int = 10) -> list[tuple[str, float]]:
-        q_toks = tokenize_vi(query)
-        scores: list[tuple[str, float]] = []
-        for idx, doc_id in enumerate(self.doc_ids):
-            tf = self._tfs[idx]
-            dl = self._doc_lens[idx]
-            score = 0.0
-            for tok in q_toks:
-                if tok not in tf:
-                    continue
-                freq = tf[tok]
-                idf = self._idf.get(tok, 0.0)
+        scores: dict[int, float] = defaultdict(float)
+        for tok in tokenize_vi(query):
+            postings = self._postings.get(tok)
+            if not postings:
+                continue
+            idf = self._idf[tok]
+            for doc_idx, freq in postings:
+                dl = self._doc_lens[doc_idx]
                 denom = freq + self.k1 * (1.0 - self.b + self.b * dl / max(self._avgdl, 1e-6))
-                score += idf * (freq * (self.k1 + 1.0)) / max(denom, 1e-6)
-            scores.append((doc_id, round(score, 6)))
-        scores.sort(key=lambda x: (-x[1], x[0]))
-        return scores[: max(1, min(top_k, len(self.doc_ids)))]
+                scores[doc_idx] += idf * (freq * (self.k1 + 1.0)) / max(denom, 1e-6)
+        ranked = sorted(((self.doc_ids[i], round(s, 6)) for i, s in scores.items()), key=lambda x: (-x[1], x[0]))
+        return ranked[: max(1, min(top_k, len(self.doc_ids)))]
+
+
+def deduplicate_by_parent_asset(
+    ranked_items: list[tuple[str, float]],
+    parent_map: dict[str, str],
+    top_k: int = 10,
+) -> list[tuple[str, float]]:
+    """Aggregate segment/keyframe hits to unique parent media IDs keeping highest score."""
+    best: dict[str, float] = {}
+    for item_id, score in ranked_items:
+        parent_id = parent_map.get(item_id, item_id)
+        if parent_id not in best or score > best[parent_id]:
+            best[parent_id] = score
+    out = sorted(best.items(), key=lambda x: (-x[1], x[0]))
+    return out[:top_k]
 
 
 def rrf_fuse_rankings(rankings: list[list[str]], k: int = 60, top_n: int = 10) -> list[tuple[str, float]]:
