@@ -45,7 +45,7 @@ def ref_slug(value):
         raise ValueError("Invalid source path")
     return value
 
-def prepare(stage, owner, device, workdir, entrypoint=None, internet=False, dataset_sources=(), extra_env=None):
+def prepare(stage, owner, device, workdir, entrypoint=None, internet=False, dataset_sources=(), kernel_sources=(), extra_env=None):
     owner = valid_owner(owner)
     spec = load(CATALOG)["stages"][stage]
     if entrypoint is None:
@@ -117,7 +117,8 @@ def prepare(stage, owner, device, workdir, entrypoint=None, internet=False, data
     meta = load(TEMPLATE)
     meta.update(id=f"{owner}/{slug}", title=f"VMS {stage.upper()} {run_id}",
                 enable_gpu=device == "t4", enable_internet=bool(internet),
-                dataset_sources=[ref_slug(x) for x in dataset_sources])
+                dataset_sources=[ref_slug(x) for x in dataset_sources],
+                kernel_sources=[ref_slug(x) for x in kernel_sources])
     dump(run / "kernel-metadata.json", meta)
     dump(run / "run.json", {"schema_version": 1, "run_id": run_id, "stage": stage,
                             "kernel": meta["id"], "device": device,
@@ -242,6 +243,7 @@ def main(argv=None):
     q.add_argument("--device", choices=["cpu", "t4"])
     q.add_argument("--internet", action="store_true")
     q.add_argument("--dataset-source", action="append", default=[])
+    q.add_argument("--kernel-source", action="append", default=[])
     q.add_argument("--env", action="append", default=[], metavar="VMS_KEY=VALUE", help="Explicit VMS_* runtime config propagated into Kaggle entrypoint")
     q.add_argument("--entrypoint", type=Path)
     q.add_argument("--workdir", type=Path, default=ROOT / "runs")
@@ -273,7 +275,7 @@ def main(argv=None):
                     raise ValueError(f"Expected KEY=VALUE for --env, got {pair!r}")
                 k, v = pair.split("=", 1)
                 extra_env[k.strip()] = v.strip()
-            print(prepare(a.stage, a.owner, device, a.workdir, a.entrypoint, a.internet, a.dataset_source, extra_env=extra_env))
+            print(prepare(a.stage, a.owner, device, a.workdir, a.entrypoint, a.internet, a.dataset_source, a.kernel_source, extra_env=extra_env))
         elif a.cmd == "push":
             if a.timeout <= 0:
                 raise ValueError("timeout must be positive")
