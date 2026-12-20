@@ -1,6 +1,7 @@
 """Training utilities and checkpoint contracts."""
-from .checkpoint import CheckpointMetadata, validate_resumable_checkpoint
+from .checkpoint import CheckpointMetadata, atomic_write_text, validate_resumable_checkpoint
 from .qlora_trainer import (
+    SessionTimeBudget,
     build_multimodal_sft_batch,
     collect_per_device_vram,
     compute_config_hash,
@@ -16,6 +17,8 @@ from .qlora_trainer import (
 
 __all__ = [
     "CheckpointMetadata",
+    "SessionTimeBudget",
+    "atomic_write_text",
     "build_multimodal_sft_batch",
     "collect_per_device_vram",
     "compute_config_hash",

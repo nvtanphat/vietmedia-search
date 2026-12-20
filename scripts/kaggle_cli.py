@@ -120,8 +120,15 @@ def prepare(stage, owner, device, workdir, entrypoint=None, internet=False, data
                 dataset_sources=[ref_slug(x) for x in dataset_sources],
                 kernel_sources=[ref_slug(x) for x in kernel_sources])
     dump(run / "kernel-metadata.json", meta)
+    ep_resolved = entrypoint.resolve()
+    try:
+        ep_record = ep_resolved.relative_to(ROOT.resolve()).as_posix()
+    except ValueError:
+        ep_record = str(ep_resolved)
     run_meta = {"schema_version": 1, "run_id": run_id, "stage": stage,
                 "kernel": meta["id"], "device": device,
+                "entrypoint_path": ep_record,
+                "extra_env": dict(sorted((extra_env or {}).items())),
                 "source_sha256": source_sha,
                 "core_bundle_sha256": core_bundle_sha,
                 "entrypoint_sha256": sha((run / "entrypoint.py").read_bytes()),
@@ -133,7 +140,7 @@ def prepare(stage, owner, device, workdir, entrypoint=None, internet=False, data
 
 
 def resume(prev_run, checkpoint, owner=None, mode=None, max_samples=None, entrypoint=None, workdir=None, extra_env=None):
-    """Prepare a new resumable Kaggle run mounting a previous run's checkpoint via kernel_sources."""
+    """Prepare a new resumable Kaggle run inheriting entrypoint, datasets, and effective VMS_* env."""
     prev_run, prev_spec = validate_run(prev_run)
     prev_meta = load(prev_run / "kernel-metadata.json")
     ckpt = checkpoint.strip().strip("/")
@@ -143,7 +150,19 @@ def resume(prev_run, checkpoint, owner=None, mode=None, max_samples=None, entryp
     target_owner = owner or prev_owner
     kernel_sources = list(dict.fromkeys([*prev_meta.get("kernel_sources", []), prev_spec["kernel"]]))
     dataset_sources = list(prev_meta.get("dataset_sources", []))
-    env_map = dict(extra_env or {})
+
+    resolved_entrypoint = entrypoint
+    if resolved_entrypoint is None and prev_spec.get("entrypoint_path"):
+        cand = Path(prev_spec["entrypoint_path"])
+        if not cand.is_absolute():
+            cand = ROOT / cand
+        if not cand.is_file():
+            raise FileNotFoundError(f"Inherited entrypoint not found: {cand}")
+        resolved_entrypoint = cand
+
+    # Inherit previous effective VMS_* env; explicit overrides win.
+    env_map = dict(prev_spec.get("extra_env") or {})
+    env_map.update(extra_env or {})
     env_map["VMS_RESUME_CKPT"] = f"/kaggle/input/notebooks/{prev_owner}/{prev_slug}/vms-output/{ckpt}"
     if mode is not None:
         env_map["VMS_QLORA_MODE"] = mode
@@ -155,7 +174,7 @@ def resume(prev_run, checkpoint, owner=None, mode=None, max_samples=None, entryp
         owner=target_owner,
         device=prev_spec["device"],
         workdir=out_workdir,
-        entrypoint=entrypoint,
+        entrypoint=resolved_entrypoint,
         internet=True,
         dataset_sources=dataset_sources,
         kernel_sources=kernel_sources,
