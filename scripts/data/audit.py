@@ -49,7 +49,7 @@ PINNED_DATASETS: dict[str, dict[str, Any]] = {
     "viinfographicvqa": {
         "source": "https://huggingface.co/datasets/duytranus/ViInfographicVQA",
         "revision": "db06072eb8a65c0fd1ab37e8f1c7a30307baa9c2",
-        "task": "gemini_qa",
+        "task": "grounded_qa",
         "rights_status": "unreviewed",
         "external_api_rights": "unreviewed",
     },
@@ -628,7 +628,7 @@ def run_audit(raw_root: Path, out_dir: Path, dataset_plan_path: Path | None = No
         if rights == "unreviewed":
             blockers.append(f"{ds_id}: rights_status is unreviewed")
         if ds_id == "viinfographicvqa" and ext_rights == "unreviewed":
-            blockers.append(f"{ds_id}: external_api_rights (Gemini) is unreviewed")
+            blockers.append(f"{ds_id}: external_api_rights is unreviewed")
 
     leakage = detect_cross_split_leakage(all_manifest)
     if leakage["exact_sha256_cross_split_count"] > 0:
