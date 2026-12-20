@@ -214,6 +214,8 @@ def evaluate_qa_subset(
     grounded_json: bool,
     max_side: int = 768,
     max_new_tokens: int = 256,
+    dynamic_resolution: bool = False,
+    total_pixel_budget: int = 1_200_000,
 ) -> dict[str, Any]:
     """Evaluate supplied-image QA using canonical prompt builder, response parser, and metrics."""
     import torch
@@ -223,10 +225,11 @@ def evaluate_qa_subset(
     preds: list[dict[str, Any]] = []
     for item in items:
         img_refs, question_vi, gt = extract_canonical_qa_pair(item)
-        images = [
-            resize_image_max_side(Image.open(resolve_image_path(data_root, ref)).convert("RGB"), max_side=max_side)
-            for ref in img_refs
-        ]
+        raw_images = [Image.open(resolve_image_path(data_root, ref)).convert("RGB") for ref in img_refs]
+        if dynamic_resolution:
+            images = resize_images_dynamic(raw_images, total_pixel_budget=total_pixel_budget)
+        else:
+            images = [resize_image_max_side(im, max_side=max_side) for im in raw_images]
         evidence = [
             EvidenceItem(evidence_id=f"ev_{i}", source_image_id=ref, media_type="image")
             for i, ref in enumerate(img_refs)

@@ -81,6 +81,8 @@ def main() -> None:
     mode = os.environ.get("VMS_QLORA_MODE", "pilot").strip().lower()
     resume_ckpt_env = os.environ.get("VMS_RESUME_CKPT", "").strip()
     max_samples_env = os.environ.get("VMS_MAX_TRAIN_SAMPLES", "").strip()
+    dynamic_resolution = os.environ.get("VMS_DYNAMIC_RESOLUTION", "0").strip().lower() in ("1", "true", "yes")
+    total_pixel_budget = int(os.environ.get("VMS_TOTAL_PIXEL_BUDGET", "1200000"))
     out.mkdir(parents=True, exist_ok=True)
 
     _install_deps()
@@ -138,6 +140,8 @@ def main() -> None:
         "warmup_ratio": qlora_cfg.warmup_ratio,
         "grad_accum": grad_accum,
         "max_image_side": qlora_cfg.max_image_side,
+        "dynamic_resolution": dynamic_resolution,
+        "total_pixel_budget": total_pixel_budget if dynamic_resolution else None,
         "train_samples_planned": len(train_slice),
     }
     config_hash = compute_config_hash(effective_config)
@@ -244,7 +248,13 @@ def main() -> None:
         win_size = min(grad_accum, max_steps - win_start)
 
         batch, prompt_len, full_len = build_multimodal_sft_batch(
-            processor, data_root, row, qlora_cfg.max_image_side, model.device
+            processor,
+            data_root,
+            row,
+            qlora_cfg.max_image_side,
+            model.device,
+            dynamic_resolution=dynamic_resolution,
+            total_pixel_budget=total_pixel_budget,
         )
         seq_lens.append(full_len)
         outputs = model(**batch)
@@ -311,17 +321,49 @@ def main() -> None:
 
     eval_results: dict[str, Any] = {}
     eval_results["D_qlora_grounded_json"] = evaluate_qa_subset(
-        model, processor, data_root, eval_items, "D_qlora_grounded_json", grounded_json=True, max_side=qlora_cfg.max_image_side
+        model,
+        processor,
+        data_root,
+        eval_items,
+        "D_qlora_grounded_json",
+        grounded_json=True,
+        max_side=qlora_cfg.max_image_side,
+        dynamic_resolution=dynamic_resolution,
+        total_pixel_budget=total_pixel_budget,
     )
     eval_results["C_qlora_direct_vqa"] = evaluate_qa_subset(
-        model, processor, data_root, eval_items, "C_qlora_direct_vqa", grounded_json=False, max_side=qlora_cfg.max_image_side
+        model,
+        processor,
+        data_root,
+        eval_items,
+        "C_qlora_direct_vqa",
+        grounded_json=False,
+        max_side=qlora_cfg.max_image_side,
+        dynamic_resolution=dynamic_resolution,
+        total_pixel_budget=total_pixel_budget,
     )
     with model.disable_adapter():
         eval_results["B_base_grounded_json"] = evaluate_qa_subset(
-            model, processor, data_root, eval_items, "B_base_grounded_json", grounded_json=True, max_side=qlora_cfg.max_image_side
+            model,
+            processor,
+            data_root,
+            eval_items,
+            "B_base_grounded_json",
+            grounded_json=True,
+            max_side=qlora_cfg.max_image_side,
+            dynamic_resolution=dynamic_resolution,
+            total_pixel_budget=total_pixel_budget,
         )
         eval_results["A_base_direct_vqa"] = evaluate_qa_subset(
-            model, processor, data_root, eval_items, "A_base_direct_vqa", grounded_json=False, max_side=qlora_cfg.max_image_side
+            model,
+            processor,
+            data_root,
+            eval_items,
+            "A_base_direct_vqa",
+            grounded_json=False,
+            max_side=qlora_cfg.max_image_side,
+            dynamic_resolution=dynamic_resolution,
+            total_pixel_budget=total_pixel_budget,
         )
 
     summary = {
