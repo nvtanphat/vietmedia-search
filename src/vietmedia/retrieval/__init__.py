@@ -15,18 +15,28 @@ from .hybrid import (
     rrf_fuse_rankings,
     tokenize_vi,
 )
+from .losses import (
+    build_positive_mask,
+    multi_positive_sigmoid_loss,
+    sigrot_unbalanced_ot_loss,
+)
 from .siglip_runner import SiglipRetrievalEncoder
+from .temporal import build_temporal_attention_pool
 
 __all__ = [
     "SiglipRetrievalEncoder",
     "VietnameseBM25Index",
+    "build_positive_mask",
+    "build_temporal_attention_pool",
     "chunked_exact_topk",
     "deduplicate_by_parent_asset",
+    "multi_positive_sigmoid_loss",
     "normalize_query_vi",
     "route_query",
     "rrf_fuse_rankings",
     "sample_uniform_frames",
     "sample_uniform_frames_with_timestamps",
+    "sigrot_unbalanced_ot_loss",
     "tokenize_vi",
     "unwrap_feature_tensor",
     "validate_and_normalize_embeddings",

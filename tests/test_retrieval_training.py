@@ -1,0 +1,94 @@
+"""Unit & gradient-flow tests for multi-positive SigLIP loss, SIGROT UOT solver, and TemporalAttentionPool."""
+from __future__ import annotations
+
+import unittest
+
+import torch
+import torch.nn.functional as F
+
+from src.vietmedia.retrieval import (
+    build_positive_mask,
+    build_temporal_attention_pool,
+    multi_positive_sigmoid_loss,
+    sigrot_unbalanced_ot_loss,
+)
+
+
+class RetrievalTrainingTests(unittest.TestCase):
+    def test_multi_positive_mask_handles_multiple_captions_and_rectangular_batch(self):
+        v_ids = ["img_1", "vid_2"]
+        t_ids = ["img_1", "img_1", "vid_2", "img_3"]
+        mask = build_positive_mask(v_ids, t_ids, torch.device("cpu"))
+        self.assertEqual(tuple(mask.shape), (2, 4))
+        expected = torch.tensor([[1.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]])
+        self.assertTrue(torch.equal(mask, expected))
+
+    def test_multi_positive_sigmoid_loss_gradients_and_zero_positives(self):
+        v = torch.randn(3, 8, requires_grad=True)
+        t = torch.randn(5, 8, requires_grad=True)
+        scale = torch.tensor(2.3, requires_grad=True)
+        bias = torch.tensor(-10.0, requires_grad=True)
+        res = multi_positive_sigmoid_loss(
+            v,
+            t,
+            ["m1", "m2", "m3"],
+            ["m1", "m1", "m2", "m4", "m5"],
+            scale,
+            bias,
+        )
+        self.assertEqual(res["pos_count"], 3)
+        self.assertEqual(res["pair_count"], 15)
+        self.assertTrue(torch.isfinite(res["loss"]))
+        res["loss"].backward()
+        self.assertIsNotNone(v.grad)
+        self.assertIsNotNone(t.grad)
+        self.assertTrue(torch.isfinite(v.grad).all())
+        self.assertGreater(float(v.grad.norm()), 0.0)
+
+        # Batch with zero valid positives must still be finite and differentiable.
+        res_zero = multi_positive_sigmoid_loss(
+            v.detach(), t.detach(), ["a", "b", "c"], ["x", "y", "z", "w", "q"], scale.detach(), bias.detach()
+        )
+        self.assertEqual(res_zero["pos_count"], 0)
+        self.assertTrue(torch.isfinite(res_zero["loss"]))
+
+    def test_sigrot_unbalanced_ot_loss_finite_and_differentiable(self):
+        torch.manual_seed(0)
+        vs = torch.randn(4, 16, requires_grad=True)
+        ts = torch.randn(4, 16, requires_grad=True)
+        vt = torch.randn(4, 16)
+        tt = torch.randn(4, 16)
+        out = sigrot_unbalanced_ot_loss(vs, ts, vt, tt, eps=0.05, reg_m=0.5, max_iter=50)
+        self.assertTrue(torch.isfinite(out["loss"]))
+        self.assertGreater(out["transport_mass"], 0.0)
+        out["loss"].backward()
+        self.assertTrue(torch.isfinite(vs.grad).all())
+        self.assertTrue(torch.isfinite(ts.grad).all())
+        self.assertGreater(float(vs.grad.norm()), 0.0)
+        self.assertGreater(float(ts.grad.norm()), 0.0)
+
+        # Rectangular misaligned pairs must raise explicitly instead of silent broadcasting.
+        with self.assertRaisesRegex(ValueError, "aligned N x N"):
+            sigrot_unbalanced_ot_loss(vs.detach(), ts[:2].detach(), vt, tt[:2])
+
+    def test_temporal_attention_pool_starts_uniform_and_masks_padding(self):
+        pool = build_temporal_attention_pool(8)
+        frames = torch.randn(2, 4, 8, requires_grad=True)
+        # No mask: at zero-init, output must match normalized mean pooling.
+        out = pool(frames)
+        ref = F.normalize(frames.mean(dim=1), p=2, dim=-1)
+        self.assertTrue(torch.allclose(out, ref, atol=1e-6))
+
+        # With mask excluding frames 2 and 3, only frames 0 and 1 contribute.
+        mask = torch.tensor([[True, True, False, False], [True, False, False, False]])
+        out_m = pool(frames, valid_mask=mask)
+        ref_0 = F.normalize(frames[0, :2].mean(dim=0), p=2, dim=-1)
+        ref_1 = F.normalize(frames[1, 0], p=2, dim=-1)
+        self.assertTrue(torch.allclose(out_m[0], ref_0, atol=1e-6))
+        self.assertTrue(torch.allclose(out_m[1], ref_1, atol=1e-6))
+        out_m.sum().backward()
+        self.assertIsNotNone(pool.score_proj.weight.grad)
+
+
+if __name__ == "__main__":
+    unittest.main()
