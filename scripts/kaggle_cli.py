@@ -45,7 +45,7 @@ def ref_slug(value):
         raise ValueError("Invalid source path")
     return value
 
-def prepare(stage, owner, device, workdir, entrypoint=None, internet=False, dataset_sources=(), kernel_sources=(), extra_env=None):
+def prepare(stage, owner, device, workdir, entrypoint=None, internet=False, dataset_sources=(), kernel_sources=(), extra_env=None, resume_from=None):
     owner = valid_owner(owner)
     spec = load(CATALOG)["stages"][stage]
     if entrypoint is None:
@@ -120,13 +120,52 @@ def prepare(stage, owner, device, workdir, entrypoint=None, internet=False, data
                 dataset_sources=[ref_slug(x) for x in dataset_sources],
                 kernel_sources=[ref_slug(x) for x in kernel_sources])
     dump(run / "kernel-metadata.json", meta)
-    dump(run / "run.json", {"schema_version": 1, "run_id": run_id, "stage": stage,
-                            "kernel": meta["id"], "device": device,
-                            "source_sha256": source_sha,
-                            "core_bundle_sha256": core_bundle_sha,
-                            "entrypoint_sha256": sha((run / "entrypoint.py").read_bytes()),
-                            "metadata_sha256": sha((run / "kernel-metadata.json").read_bytes())})
+    run_meta = {"schema_version": 1, "run_id": run_id, "stage": stage,
+                "kernel": meta["id"], "device": device,
+                "source_sha256": source_sha,
+                "core_bundle_sha256": core_bundle_sha,
+                "entrypoint_sha256": sha((run / "entrypoint.py").read_bytes()),
+                "metadata_sha256": sha((run / "kernel-metadata.json").read_bytes())}
+    if resume_from is not None:
+        run_meta.update(resume_from)
+    dump(run / "run.json", run_meta)
     return run
+
+
+def resume(prev_run, checkpoint, owner=None, mode=None, max_samples=None, entrypoint=None, workdir=None, extra_env=None):
+    """Prepare a new resumable Kaggle run mounting a previous run's checkpoint via kernel_sources."""
+    prev_run, prev_spec = validate_run(prev_run)
+    prev_meta = load(prev_run / "kernel-metadata.json")
+    ckpt = checkpoint.strip().strip("/")
+    if not ckpt or ".." in ckpt or not re.fullmatch(r"[A-Za-z0-9._-]+", ckpt):
+        raise ValueError(f"Invalid checkpoint directory name: {checkpoint!r}")
+    prev_owner, prev_slug = prev_spec["kernel"].split("/", 1)
+    target_owner = owner or prev_owner
+    kernel_sources = list(dict.fromkeys([*prev_meta.get("kernel_sources", []), prev_spec["kernel"]]))
+    dataset_sources = list(prev_meta.get("dataset_sources", []))
+    env_map = dict(extra_env or {})
+    env_map["VMS_RESUME_CKPT"] = f"/kaggle/input/notebooks/{prev_owner}/{prev_slug}/vms-output/{ckpt}"
+    if mode is not None:
+        env_map["VMS_QLORA_MODE"] = mode
+    if max_samples is not None:
+        env_map["VMS_MAX_TRAIN_SAMPLES"] = str(max_samples)
+    out_workdir = workdir or prev_run.parent
+    return prepare(
+        stage=prev_spec["stage"],
+        owner=target_owner,
+        device=prev_spec["device"],
+        workdir=out_workdir,
+        entrypoint=entrypoint,
+        internet=True,
+        dataset_sources=dataset_sources,
+        kernel_sources=kernel_sources,
+        extra_env=env_map,
+        resume_from={
+            "resumed_from_run_id": prev_spec["run_id"],
+            "resumed_from_kernel": prev_spec["kernel"],
+            "resumed_checkpoint": ckpt,
+        },
+    )
 
 def validate_run(run):
     run = Path(run).resolve()
@@ -247,6 +286,18 @@ def main(argv=None):
     q.add_argument("--env", action="append", default=[], metavar="VMS_KEY=VALUE", help="Explicit VMS_* runtime config propagated into Kaggle entrypoint")
     q.add_argument("--entrypoint", type=Path)
     q.add_argument("--workdir", type=Path, default=ROOT / "runs")
+    r = ss.add_parser("resume", help="Prepare (and optionally push) a new run resuming from a previous checkpoint")
+    r.add_argument("run", type=Path, help="Previous run directory under runs/")
+    r.add_argument("--checkpoint", required=True, help="Checkpoint dir name inside previous vms-output/ (e.g. checkpoint_step_400)")
+    r.add_argument("--owner", default=None)
+    r.add_argument("--mode", choices=["smoke", "pilot", "extended"], default=None)
+    r.add_argument("--max-samples", type=int, default=None)
+    r.add_argument("--env", action="append", default=[], metavar="VMS_KEY=VALUE")
+    r.add_argument("--entrypoint", type=Path)
+    r.add_argument("--workdir", type=Path)
+    r.add_argument("--push", action="store_true", help="Immediately submit the resumed run")
+    r.add_argument("--timeout", type=int, default=21600)
+    r.add_argument("--dry-run", action="store_true")
     for name in ("push", "status", "logs", "collect", "verify"):
         a = ss.add_parser(name)
         a.add_argument("run", type=Path)
@@ -276,6 +327,19 @@ def main(argv=None):
                 k, v = pair.split("=", 1)
                 extra_env[k.strip()] = v.strip()
             print(prepare(a.stage, a.owner, device, a.workdir, a.entrypoint, a.internet, a.dataset_source, a.kernel_source, extra_env=extra_env))
+        elif a.cmd == "resume":
+            extra_env = {}
+            for pair in a.env:
+                if "=" not in pair:
+                    raise ValueError(f"Expected KEY=VALUE for --env, got {pair!r}")
+                k, v = pair.split("=", 1)
+                extra_env[k.strip()] = v.strip()
+            new_run = resume(a.run, a.checkpoint, a.owner, a.mode, a.max_samples, a.entrypoint, a.workdir, extra_env=extra_env)
+            print(new_run)
+            if a.push:
+                if a.timeout <= 0:
+                    raise ValueError("timeout must be positive")
+                submit(new_run, a.timeout, a.dry_run)
         elif a.cmd == "push":
             if a.timeout <= 0:
                 raise ValueError("timeout must be positive")

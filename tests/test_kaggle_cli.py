@@ -108,5 +108,39 @@ class ControllerTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "no overwrite"):
             cli.collect(run, 1, dest)
 
+    def test_resume_mounts_previous_kernel_and_sets_checkpoint_env(self):
+        prev = cli.prepare(
+            "nb05-qa-qlora",
+            "demo_user",
+            "t4",
+            self.root / "runs",
+            internet=True,
+            dataset_sources=["demo_user/vms-qlora-corpus-v2"],
+            extra_env={"VMS_QLORA_MODE": "extended"},
+        )
+        prev_spec = cli.load(prev / "run.json")
+        resumed = cli.resume(
+            prev,
+            checkpoint="checkpoint_step_800",
+            mode="extended",
+            max_samples=3200,
+        )
+        resumed_meta = cli.load(resumed / "kernel-metadata.json")
+        resumed_spec = cli.load(resumed / "run.json")
+        self.assertIn(prev_spec["kernel"], resumed_meta["kernel_sources"])
+        self.assertEqual(resumed_meta["dataset_sources"], ["demo_user/vms-qlora-corpus-v2"])
+        self.assertTrue(resumed_meta["enable_internet"])
+        self.assertEqual(resumed_spec["resumed_from_run_id"], prev_spec["run_id"])
+        self.assertEqual(resumed_spec["resumed_checkpoint"], "checkpoint_step_800")
+        entry = (resumed / "entrypoint.py").read_text(encoding="utf-8")
+        prev_owner, prev_slug = prev_spec["kernel"].split("/", 1)
+        self.assertIn(f"/kaggle/input/notebooks/{prev_owner}/{prev_slug}/vms-output/checkpoint_step_800", entry)
+        self.assertIn("os.environ['VMS_MAX_TRAIN_SAMPLES'] = '3200'", entry)
+
+    def test_resume_rejects_path_traversal_checkpoint(self):
+        prev = self.run_dir()
+        with self.assertRaisesRegex(ValueError, "Invalid checkpoint"):
+            cli.resume(prev, checkpoint="../evil")
+
 if __name__ == "__main__":
     unittest.main()
