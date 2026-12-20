@@ -76,6 +76,7 @@ def _find_manifest(name: str) -> Path:
 
 def main() -> None:
     session_start = time.perf_counter()
+    os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
     run_id = os.environ["VMS_RUN_ID"]
     stage = os.environ.get("VMS_STAGE", "nb05-qa-qlora")
     source_sha = os.environ["VMS_SOURCE_SHA256"]
@@ -144,6 +145,9 @@ def main() -> None:
         bnb_4bit_compute_dtype=torch.float16,
         bnb_4bit_use_double_quant=True,
     )
+    n_gpus = torch.cuda.device_count()
+    dev_map = "balanced" if n_gpus >= 2 else "auto"
+    print(f"[train_qlora] cuda_devices={n_gpus} device_map={dev_map} train_mode={train_mode}", flush=True)
     processor = AutoProcessor.from_pretrained(qa_cfg.model_id, revision=qa_cfg.processor_revision)
     base_model = Qwen3VLForConditionalGeneration.from_pretrained(
         qa_cfg.model_id,
@@ -151,10 +155,12 @@ def main() -> None:
         quantization_config=bnb_cfg,
         dtype=torch.float16,
         attn_implementation="sdpa",
-        device_map="auto",
+        device_map=dev_map,
     )
     base_model.config.use_cache = False
     base_model = prepare_model_for_kbit_training(base_model, use_gradient_checkpointing=True)
+    if hasattr(base_model, "gradient_checkpointing_enable"):
+        base_model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
 
     resume_ckpt_dir: Path | None = None
     if train_mode == "exact_resume":
