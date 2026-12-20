@@ -112,13 +112,14 @@ class CoreRefactorTests(unittest.TestCase):
         weights = ckpt / "adapter_model.safetensors"
         weights.write_bytes(b"weights")
         sha = hashlib.sha256(b"weights").hexdigest()
+        state_sha = hashlib.sha256(b"state").hexdigest()
         for fn in ("optimizer.pt", "scheduler.pt", "rng.pt"):
             (ckpt / fn).write_bytes(b"state")
 
         meta = CheckpointMetadata(
             checkpoint_kind="resumable_training",
             base_model_id="Qwen/Qwen3-VL-8B-Instruct",
-            base_model_revision="main",
+            base_model_revision="0c351dd01ed87e9c1b53cbc748cba10e6187ff3b",
             global_step=10,
             epoch=1,
             dataset_hash="abc",
@@ -126,8 +127,11 @@ class CoreRefactorTests(unittest.TestCase):
             adapter_weights_file=weights.name,
             adapter_weights_sha256=sha,
             optimizer_state_file="optimizer.pt",
+            optimizer_state_sha256=state_sha,
             scheduler_state_file="scheduler.pt",
+            scheduler_state_sha256=state_sha,
             rng_state_file="rng.pt",
+            rng_state_sha256=state_sha,
         )
         meta.save(ckpt)
         loaded = validate_resumable_checkpoint(ckpt)
@@ -235,7 +239,7 @@ class CoreRefactorTests(unittest.TestCase):
             "kaggle/kernels/nb03/video_retrieval_baseline.py",
             "kaggle/kernels/nb05/dev_ablation.py",
             "kaggle/kernels/nb05_qa/viinfographic_dev_qa.py",
-            "kaggle/kernels/nb05_qa_qlora/qlora_train_and_eval.py",
+            "kaggle/kernels/nb05_qa_qlora/train_qlora.py",
             "kaggle/kernels/nb06/frozen_retrieval_eval.py",
             "kaggle/kernels/nb06_qa/frozen_qa_eval.py",
         ]

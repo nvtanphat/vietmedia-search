@@ -1,12 +1,13 @@
-"""Resumable QLoRA checkpoint contract vs deployable adapter export (atomic + full SHA-256)."""
+"""Atomic whole-directory resumable checkpoint transaction (v2) with full SHA-256 verification."""
 from __future__ import annotations
 
 import json
 import os
+import shutil
 import tempfile
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from src.vietmedia.configuration.schemas import file_sha256
 
@@ -18,6 +19,7 @@ REQUIRED_RESUME_FIELDS = (
     "epoch",
     "dataset_hash",
     "config_hash",
+    "adapter_weights_file",
     "adapter_weights_sha256",
     "optimizer_state_file",
     "scheduler_state_file",
@@ -53,6 +55,7 @@ class CheckpointMetadata:
     config_hash: str
     adapter_weights_file: str
     adapter_weights_sha256: str
+    schema_version: int = 2
     optimizer_state_file: str | None = None
     optimizer_state_sha256: str | None = None
     scheduler_state_file: str | None = None
@@ -62,15 +65,52 @@ class CheckpointMetadata:
     data_cursor: int = 0
     exposure_count: int = 0
     best_val_metric: float | None = None
-    sampler_state_hash: str | None = None
+    manifest_ordered_qid_sha256: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
 
     def save(self, ckpt_dir: Path) -> Path:
         ckpt_dir.mkdir(parents=True, exist_ok=True)
-        out = ckpt_dir / "checkpoint_metadata.json"
-        return atomic_write_text(out, json.dumps(self.to_dict(), indent=2, ensure_ascii=False) + "\n")
+        return atomic_write_text(
+            ckpt_dir / "checkpoint_metadata.json",
+            json.dumps(self.to_dict(), indent=2, ensure_ascii=False) + "\n",
+        )
+
+
+def commit_checkpoint_directory(
+    ckpt_dir: Path,
+    stage_writer: Callable[[Path], CheckpointMetadata],
+) -> CheckpointMetadata:
+    """Whole-directory atomic checkpoint transaction.
+
+    1. Writes all artifacts into a sibling staging directory.
+    2. Saves checkpoint_metadata.json and verifies every file + SHA-256 checksum.
+    3. Writes COMPLETE marker.
+    4. Atomically swaps staging directory into ckpt_dir (cleans staging on any failure).
+    """
+    ckpt_dir.parent.mkdir(parents=True, exist_ok=True)
+    staging = Path(tempfile.mkdtemp(prefix=f".{ckpt_dir.name}.staging-", dir=str(ckpt_dir.parent)))
+    backup: Path | None = None
+    try:
+        meta = stage_writer(staging)
+        meta.save(staging)
+        # Validate staging BEFORE exposing ckpt_dir!
+        validate_resumable_checkpoint(staging)
+        atomic_write_text(staging / "COMPLETE", f"step={meta.global_step} cursor={meta.data_cursor}\n")
+        if ckpt_dir.exists():
+            backup = Path(tempfile.mkdtemp(prefix=f".{ckpt_dir.name}.old-", dir=str(ckpt_dir.parent)))
+            backup.rmdir()
+            os.replace(ckpt_dir, backup)
+        os.replace(staging, ckpt_dir)
+        if backup is not None and backup.exists():
+            shutil.rmtree(backup, ignore_errors=True)
+        return meta
+    except BaseException:
+        shutil.rmtree(staging, ignore_errors=True)
+        if backup is not None and backup.exists() and not ckpt_dir.exists():
+            os.replace(backup, ckpt_dir)
+        raise
 
 
 def validate_resumable_checkpoint(ckpt_dir: Path) -> CheckpointMetadata:
@@ -93,6 +133,7 @@ def validate_resumable_checkpoint(ckpt_dir: Path) -> CheckpointMetadata:
     if file_sha256(adapter_path) != raw["adapter_weights_sha256"]:
         raise ValueError(f"Adapter weights checksum mismatch in {ckpt_dir}")
 
+    schema_ver = int(raw.get("schema_version", 1))
     for state_key, sha_key in (
         ("optimizer_state_file", "optimizer_state_sha256"),
         ("scheduler_state_file", "scheduler_state_sha256"),
@@ -102,6 +143,8 @@ def validate_resumable_checkpoint(ckpt_dir: Path) -> CheckpointMetadata:
         if not state_file.is_file():
             raise FileNotFoundError(f"Missing resumable state file ({state_key}): {state_file}")
         expected_sha = raw.get(sha_key)
+        if schema_ver >= 2 and not expected_sha:
+            raise ValueError(f"Schema v2 checkpoint missing required checksum field: {sha_key}")
         if expected_sha and file_sha256(state_file) != expected_sha:
             raise ValueError(f"State file checksum mismatch for {state_key} in {ckpt_dir}")
     return CheckpointMetadata(**raw)

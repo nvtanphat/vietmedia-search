@@ -105,7 +105,7 @@ class TrainingInfraTests(unittest.TestCase):
             SessionTimeBudget(max_seconds=100.0, safety_margin_seconds=100.0)
 
     def test_kaggle_cli_resume_inherits_entrypoint_and_env(self):
-        custom_ep = Path("kaggle/kernels/nb05_qa_qlora/exp_a_train_and_eval.py")
+        custom_ep = Path("kaggle/kernels/nb05_qa_qlora/train_qlora.py")
         prev = cli.prepare(
             "nb05-qa-qlora",
             "demo_owner",
@@ -118,7 +118,7 @@ class TrainingInfraTests(unittest.TestCase):
         )
         resumed = cli.resume(prev, checkpoint="checkpoint_step_1600", extra_env={"VMS_LR": "2e-5"})
         spec = cli.load(resumed / "run.json")
-        self.assertEqual(spec["entrypoint_path"], "kaggle/kernels/nb05_qa_qlora/exp_a_train_and_eval.py")
+        self.assertEqual(spec["entrypoint_path"], "kaggle/kernels/nb05_qa_qlora/train_qlora.py")
         self.assertEqual(spec["extra_env"]["VMS_LR"], "2e-5")
         self.assertEqual(spec["extra_env"]["VMS_GRAD_ACCUM"], "16")
         self.assertIn("VMS_RESUME_CKPT", spec["extra_env"])
