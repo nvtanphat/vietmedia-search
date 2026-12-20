@@ -160,9 +160,10 @@ def resume(prev_run, checkpoint, owner=None, mode=None, max_samples=None, entryp
             raise FileNotFoundError(f"Inherited entrypoint not found: {cand}")
         resolved_entrypoint = cand
 
-    # Inherit previous effective VMS_* env; explicit overrides win.
+    # Exact resume must always force VMS_TRAIN_MODE=exact_resume (never accidentally inherit warm_start).
     env_map = dict(prev_spec.get("extra_env") or {})
     env_map.update(extra_env or {})
+    env_map["VMS_TRAIN_MODE"] = "exact_resume"
     env_map["VMS_RESUME_CKPT"] = f"/kaggle/input/notebooks/{prev_owner}/{prev_slug}/vms-output/{ckpt}"
     if mode is not None:
         env_map["VMS_QLORA_MODE"] = mode
@@ -248,7 +249,7 @@ def validate_output(folder, spec):
         raise ValueError("Symlink manifest rejected")
     base = mp.parent
     m = load(mp)
-    if (m.get("schema_version") != 1 or m.get("run_id") != spec["run_id"]
+    if (m.get("schema_version") not in (1, 2) or m.get("run_id") != spec["run_id"]
             or m.get("source_sha256") != spec["source_sha256"]
             or m.get("stage") != spec["stage"]):
         raise ValueError("Wrong run/source/stage or unsupported manifest schema")

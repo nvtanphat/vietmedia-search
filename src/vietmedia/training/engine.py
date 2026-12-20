@@ -187,8 +187,11 @@ def run_training_loop(
 
         is_boundary = (step % grad_accum == 0) or (step == total_samples)
         if is_boundary:
+            grad_norm = float(torch_mod.nn.utils.clip_grad_norm_(trainable_params, max_norm=max_grad_norm))
+            if not math.isfinite(grad_norm):
+                optimizer.zero_grad(set_to_none=True)
+                raise RuntimeError(f"Non-finite gradient norm at step={step} opt_step={opt_steps}: {grad_norm}")
             lr_history.append(float(optimizer.param_groups[0]["lr"]))
-            torch_mod.nn.utils.clip_grad_norm_(trainable_params, max_norm=max_grad_norm)
             optimizer.step()
             scheduler.step()
             optimizer.zero_grad(set_to_none=True)

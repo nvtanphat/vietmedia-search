@@ -215,7 +215,7 @@ def main() -> None:
             "exposed_exp_a": _sha256_ordered_ids([r["question_id"] for r in exp_a_rows]),
             "unseen_remaining": _sha256_ordered_ids([r["question_id"] for r in unseen_rows]),
         },
-        "file_sha256": {
+        "sha256": {
             p.name: _sha256_file(p) for p in (p_eligible, p_e1, p_expa, p_unseen, p_val, p_dev)
         },
     }

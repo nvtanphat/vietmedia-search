@@ -114,14 +114,45 @@ class TrainingInfraTests(unittest.TestCase):
             entrypoint=custom_ep,
             internet=True,
             dataset_sources=["demo_owner/vms-qlora-corpus-v2"],
-            extra_env={"VMS_LR": "5e-5", "VMS_GRAD_ACCUM": "16"},
+            extra_env={"VMS_TRAIN_MODE": "warm_start", "VMS_LR": "5e-5", "VMS_GRAD_ACCUM": "16"},
         )
         resumed = cli.resume(prev, checkpoint="checkpoint_step_1600", extra_env={"VMS_LR": "2e-5"})
         spec = cli.load(resumed / "run.json")
         self.assertEqual(spec["entrypoint_path"], "kaggle/kernels/nb05_qa_qlora/train_qlora.py")
+        # Must ALWAYS switch warm_start -> exact_resume automatically.
+        self.assertEqual(spec["extra_env"]["VMS_TRAIN_MODE"], "exact_resume")
         self.assertEqual(spec["extra_env"]["VMS_LR"], "2e-5")
         self.assertEqual(spec["extra_env"]["VMS_GRAD_ACCUM"], "16")
         self.assertIn("VMS_RESUME_CKPT", spec["extra_env"])
+
+    def test_validate_output_accepts_manifest_v2_and_dataset_hash_rejects_empty_sha_map(self):
+        import json
+        from src.vietmedia.training import compute_dataset_hash
+
+        out = self.root / "run_out"
+        out.mkdir()
+        report = out / "train_report.json"
+        report.write_text('{"status": "RESUMABLE_STOP"}\n', encoding="utf-8")
+        spec = {"run_id": "abc123", "source_sha256": "dead", "stage": "nb05-qa-qlora"}
+        (out / "SUCCESS").write_text("abc123\n", encoding="utf-8")
+        (out / "manifest.json").write_text(
+            json.dumps(
+                {
+                    "schema_version": 2,
+                    "run_id": "abc123",
+                    "source_sha256": "dead",
+                    "stage": "nb05-qa-qlora",
+                    "files": {"train_report.json": _sha(report.read_bytes())},
+                }
+            ),
+            encoding="utf-8",
+        )
+        self.assertEqual(cli.validate_output(out, spec)["schema_version"], 2)
+
+        bad_manifest = self.root / "bad_manifest.json"
+        bad_manifest.write_text('{"schema_version": 3}\n', encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "non-empty 'sha256'"):
+            compute_dataset_hash(bad_manifest)
 
     def test_paper_anls_vs_vietmedia_anls_distinction(self):
         # Vietnamese decimal separator: VietMedia normalizes ',' to '.', paper keeps raw punctuation.

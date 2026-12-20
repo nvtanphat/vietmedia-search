@@ -38,9 +38,12 @@ def compute_dataset_hash(manifest_path: Path) -> str:
     if not manifest_path.is_file():
         raise FileNotFoundError(f"Corpus manifest required for dataset_hash not found: {manifest_path}")
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    sha_map = manifest.get("sha256")
+    if not isinstance(sha_map, dict) or not sha_map:
+        raise ValueError(f"Corpus manifest missing required non-empty 'sha256' map: {manifest_path}")
     base_dir = manifest_path.parent
     verified: dict[str, str] = {}
-    for rel, expected_sha in sorted(manifest.get("sha256", {}).items()):
+    for rel, expected_sha in sorted(sha_map.items()):
         fp = base_dir / rel
         if not fp.is_file():
             raise FileNotFoundError(f"Dataset split listed in manifest missing: {fp}")

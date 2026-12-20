@@ -75,6 +75,7 @@ def _find_manifest(name: str) -> Path:
 
 
 def main() -> None:
+    session_start = time.perf_counter()
     run_id = os.environ["VMS_RUN_ID"]
     stage = os.environ.get("VMS_STAGE", "nb05-qa-qlora")
     source_sha = os.environ["VMS_SOURCE_SHA256"]
@@ -120,7 +121,6 @@ def main() -> None:
     ordered_qid_sha = hashlib.sha256("\n".join(str(r["question_id"]) for r in dataset).encode("utf-8")).hexdigest()
 
     effective_config = {
-        "train_mode": train_mode,
         "base_model_id": qa_cfg.model_id,
         "base_model_revision": qa_cfg.model_revision,
         "train_split": train_split_name,
@@ -216,8 +216,7 @@ def main() -> None:
             return "adapter_model.safetensors"
         return "adapter_model.bin"
 
-    t0 = time.perf_counter()
-    budget = SessionTimeBudget(max_seconds=max_wall_s, safety_margin_seconds=safety_margin_s)
+    budget = SessionTimeBudget(max_seconds=max_wall_s, safety_margin_seconds=safety_margin_s, start_time=session_start)
     result = run_training_loop(
         dataset=dataset,
         loss_fn=_loss_fn,
@@ -253,7 +252,7 @@ def main() -> None:
         "data_cursor": result.data_cursor,
         "exposure_count": result.exposure_count,
         "best_val_metric": result.best_val_metric,
-        "elapsed_s": round(time.perf_counter() - t0, 2),
+        "elapsed_s": round(time.perf_counter() - session_start, 2),
         "python": platform.python_version(),
         "torch": torch.__version__,
         "per_device_vram": vram,
@@ -261,6 +260,12 @@ def main() -> None:
     }
     rp = out_dir / "train_report.json"
     _write_json(rp, report)
+    files: dict[str, str] = {"train_report.json": _sha256_file(rp)}
+    for ckpt_dir in sorted(out_dir.glob("checkpoint_*")):
+        if ckpt_dir.is_dir():
+            for fp in sorted(ckpt_dir.rglob("*")):
+                if fp.is_file():
+                    files[fp.relative_to(out_dir).as_posix()] = _sha256_file(fp)
     _write_json(
         out_dir / "manifest.json",
         {
@@ -272,7 +277,7 @@ def main() -> None:
             "dataset_hash": dataset_hash,
             "config_hash": config_hash,
             "status": result.status,
-            "files": {"train_report.json": _sha256_file(rp)},
+            "files": files,
         },
     )
     (out_dir / "SUCCESS").write_text(f"{run_id}\n", encoding="utf-8")
