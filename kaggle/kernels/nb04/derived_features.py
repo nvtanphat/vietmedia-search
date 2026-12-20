@@ -15,7 +15,7 @@ from src.vietmedia.perception import (
     probe_media_metadata,
     select_adaptive_keyframes,
 )
-from src.vietmedia.retrieval import sample_uniform_frames
+from src.vietmedia.retrieval import sample_uniform_frames_with_timestamps
 
 
 def _sha256_file(path: Path) -> str:
@@ -45,15 +45,8 @@ def main() -> None:
     for r in rows:
         vp = ms_root / r["video"]
         meta = probe_media_metadata(vp)
-        frames_pil = sample_uniform_frames(vp, num_frames=8)
+        frames_pil, timestamps_ms = sample_uniform_frames_with_timestamps(vp, num_frames=8)
         frames_np = [np.asarray(im) for im in frames_pil]
-        dur_ms = int(meta["duration_ms"])
-        if dur_ms > 0 and len(frames_np) > 1:
-            timestamps_ms = [int(round(i * dur_ms / len(frames_np))) for i in range(len(frames_np))]
-        elif dur_ms > 0:
-            timestamps_ms = [0]
-        else:
-            timestamps_ms = None
         real_fps = float(meta["fps"]) if float(meta["fps"]) > 0 else 1.0
         segs = select_adaptive_keyframes(
             frames_np,

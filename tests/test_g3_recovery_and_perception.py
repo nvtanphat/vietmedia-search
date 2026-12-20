@@ -14,7 +14,7 @@ from src.vietmedia.perception.derived import (
     select_adaptive_keyframes,
 )
 from src.vietmedia.qa.contracts import wrap_direct_answer_as_grounded_response
-from src.vietmedia.training.qlora_trainer import allocate_dynamic_image_sizes
+from src.vietmedia.qa.preprocessing import allocate_dynamic_image_sizes
 
 
 class G3RecoveryAndPerceptionTests(unittest.TestCase):
@@ -81,6 +81,19 @@ class G3RecoveryAndPerceptionTests(unittest.TestCase):
         with patch("src.vietmedia.perception.derived.detect_audio_stream", return_value=False):
             res = asr.transcribe(Path("dummy.avi"))
         self.assertEqual(res["status"], "no_audio_stream")
+
+    def test_qa_config_and_release_lock_enforce_e2_dynamic_resolution_parity(self):
+        from src.vietmedia.configuration import ReleaseLock
+
+        lock = ReleaseLock.from_file(Path("configs/releases/release_lock.json"))
+        lock.validate(require_locked=True)
+        self.assertTrue(lock.qa.dynamic_resolution)
+        self.assertEqual(lock.qa.total_pixel_budget, 1_200_000)
+        self.assertEqual(lock.qa.patch_multiple, 28)
+        self.assertEqual(lock.qa.response_strategy, "option_c_direct_wrapper")
+        self.assertNotEqual(lock.qa.model_revision, "main")
+        self.assertNotEqual(lock.qa.processor_revision, "main")
+        self.assertNotEqual(lock.retrieval.model_revision, "main")
 
 
 if __name__ == "__main__":

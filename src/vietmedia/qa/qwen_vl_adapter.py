@@ -17,7 +17,9 @@ from .contracts import (
     QAResponse,
     build_grounded_qa_prompt,
     parse_structured_qa_output,
+    wrap_direct_answer_as_grounded_response,
 )
+from .preprocessing import preprocess_qa_images
 
 DEFAULT_MODEL_ID = "Qwen/Qwen3-VL-8B-Instruct"
 
@@ -106,8 +108,21 @@ class Qwen3VLAdapter:
             raise RuntimeError("Call load() before answer()")
         import torch
 
-        prompt = build_grounded_qa_prompt(question_vi, evidence, prompt_version=self.config.prompt_version)
-        content: list[dict[str, Any]] = [{"type": "image", "image": img} for img in images]
+        processed_images = preprocess_qa_images(
+            images,
+            dynamic_resolution=self.config.dynamic_resolution,
+            max_image_side=self.config.max_image_side,
+            total_pixel_budget=self.config.total_pixel_budget,
+            per_image_min_pixels=self.config.per_image_min_pixels,
+            per_image_max_pixels=self.config.per_image_max_pixels,
+            patch_multiple=self.config.patch_multiple,
+        )
+        use_option_c = self.config.response_strategy == "option_c_direct_wrapper"
+        if use_option_c:
+            prompt = f"Trả lời ngắn gọn bằng tiếng Việt dựa trên hình ảnh.\nCâu hỏi: {question_vi}"
+        else:
+            prompt = build_grounded_qa_prompt(question_vi, evidence, prompt_version=self.config.prompt_version)
+        content: list[dict[str, Any]] = [{"type": "image", "image": img} for img in processed_images]
         content.append({"type": "text", "text": prompt})
         messages = [{"role": "user", "content": content}]
 
@@ -129,6 +144,14 @@ class Qwen3VLAdapter:
         trimmed = [out[len(inp):] for inp, out in zip(inputs["input_ids"], generated)]
         raw_text = self.processor.batch_decode(trimmed, skip_special_tokens=True)[0]
         latency_ms = (time.perf_counter() - t0) * 1000.0
+        if use_option_c:
+            return wrap_direct_answer_as_grounded_response(
+                raw_text,
+                evidence,
+                qa_mode=qa_mode,
+                latency_ms=latency_ms,
+                annotated_relevant_sources=annotated_relevant_sources,
+            )
         return parse_structured_qa_output(
             raw_text,
             evidence,

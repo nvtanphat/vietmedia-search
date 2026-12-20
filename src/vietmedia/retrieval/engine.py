@@ -73,8 +73,10 @@ def chunked_exact_topk(
     return all_ids, all_scores
 
 
-def sample_uniform_frames(video_path: Path, num_frames: int = 4) -> list[Any]:
-    """Deterministic uniform frame sampler using OpenCV (shared across NB03/NB05/NB06/prod)."""
+def sample_uniform_frames_with_timestamps(
+    video_path: Path, num_frames: int = 4
+) -> tuple[list[Any], list[int]]:
+    """Deterministic uniform frame sampler returning (PIL frames, decoded PTS timestamps in ms)."""
     import cv2
     from PIL import Image
 
@@ -82,19 +84,32 @@ def sample_uniform_frames(video_path: Path, num_frames: int = 4) -> list[Any]:
         raise FileNotFoundError(f"Video file not found: {video_path}")
     cap = cv2.VideoCapture(str(video_path))
     total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+    fps = float(cap.get(cv2.CAP_PROP_FPS) or 0.0)
     idxs = [min(max(total - 1, 0), int((i + 0.5) * max(total, 1) / num_frames)) for i in range(num_frames)]
     out: list[Any] = []
+    timestamps_ms: list[int] = []
     for idx in idxs:
         cap.set(cv2.CAP_PROP_POS_FRAMES, idx)
         ok, bgr = cap.read()
         if ok:
+            pos_ms = float(cap.get(cv2.CAP_PROP_POS_MSEC) or 0.0)
+            if pos_ms <= 0.0 and idx > 0 and fps > 0.0:
+                pos_ms = (idx / fps) * 1000.0
             out.append(Image.fromarray(cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)))
+            timestamps_ms.append(int(round(pos_ms)))
     cap.release()
     if not out:
         raise RuntimeError(f"No readable frames decoded from {video_path}")
     while len(out) < num_frames:
         out.append(out[-1])
-    return out[:num_frames]
+        timestamps_ms.append(timestamps_ms[-1])
+    return out[:num_frames], timestamps_ms[:num_frames]
+
+
+def sample_uniform_frames(video_path: Path, num_frames: int = 4) -> list[Any]:
+    """Deterministic uniform frame sampler using OpenCV (shared across NB03/NB05/NB06/prod)."""
+    frames, _ = sample_uniform_frames_with_timestamps(video_path, num_frames=num_frames)
+    return frames
 
 
 def unwrap_feature_tensor(model_output: Any) -> Any:

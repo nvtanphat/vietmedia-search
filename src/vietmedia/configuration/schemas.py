@@ -74,8 +74,8 @@ class LoRAAdapterSpec:
 @dataclass(frozen=True)
 class QAConfig:
     model_id: str = "Qwen/Qwen3-VL-8B-Instruct"
-    model_revision: str = "main"
-    processor_revision: str = "main"
+    model_revision: str = "0c351dd01ed87e9c1b53cbc748cba10e6187ff3b"
+    processor_revision: str = "0c351dd01ed87e9c1b53cbc748cba10e6187ff3b"
     mode: str = "base"  # "base" | "qlora"
     quantization: str = "bitsandbytes_nf4_4bit"
     bnb_4bit_compute_dtype: str = "float16"
@@ -83,6 +83,12 @@ class QAConfig:
     attn_implementation: str = "sdpa"
     batch_size: int = 1
     max_image_side: int = 768
+    dynamic_resolution: bool = True
+    total_pixel_budget: int = 1_200_000
+    per_image_min_pixels: int = 200_704
+    per_image_max_pixels: int = 1_003_520
+    patch_multiple: int = 28
+    response_strategy: str = "option_c_direct_wrapper"  # "option_c_direct_wrapper" | "grounded_json"
     max_new_tokens: int = 256
     temperature: float = 0.0
     prompt_version: str = "vi_grounded_v2"
@@ -102,6 +108,12 @@ class QAConfig:
             raise ValueError("QA batch_size must be 1 on T4 16GB")
         if self.max_image_side < 128 or self.max_image_side > 2048:
             raise ValueError(f"max_image_side out of safe range: {self.max_image_side}")
+        if self.total_pixel_budget <= 0 or self.per_image_min_pixels <= 0 or self.per_image_max_pixels < self.per_image_min_pixels:
+            raise ValueError("Invalid dynamic resolution pixel budget parameters")
+        if self.patch_multiple <= 0:
+            raise ValueError("patch_multiple must be positive")
+        if self.response_strategy not in ("option_c_direct_wrapper", "grounded_json"):
+            raise ValueError(f"Unsupported response_strategy: {self.response_strategy!r}")
         if self.mode == "qlora":
             if self.adapter is None:
                 raise ValueError("QA mode='qlora' requires an explicit LoRAAdapterSpec (no silent fallback to base)")
