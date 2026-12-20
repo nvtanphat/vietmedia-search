@@ -49,6 +49,7 @@ def _write_json(path: Path, data: Any) -> None:
 def _install_deps() -> None:
     pkgs = ["transformers>=4.49.0", "peft>=0.14.0", "huggingface_hub>=0.27.0", "sentencepiece", "pillow", "opencv-python-headless", "pandas", "pyarrow"]
     subprocess.run([sys.executable, "-m", "pip", "install", "-q", *pkgs], check=True)
+    subprocess.run([sys.executable, "-m", "pip", "uninstall", "-y", "-q", "torchao"], check=False)
 
 
 def _eval_msvd(model: Any, processor: Any, device: str, ms_root: Path, dev_ids: list[str], dev_qids: list[str], dev_texts: list[str], dev_qrels: dict[str, set[str]], frame_cache: list[Any]) -> dict[str, Any]:

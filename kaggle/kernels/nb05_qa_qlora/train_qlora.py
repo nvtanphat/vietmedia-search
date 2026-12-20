@@ -154,10 +154,14 @@ def main() -> None:
         "device_map": "auto",
     }
     if n_gpus >= 2:
-        load_kwargs["max_memory"] = {0: "9GiB", 1: "13GiB"}
-    print(f"[train_qlora] cuda_devices={n_gpus} max_memory={load_kwargs.get('max_memory')} train_mode={train_mode}", flush=True)
+        load_kwargs["max_memory"] = {0: "6GiB", 1: "13GiB"}
+    print(f"[train_qlora] cuda_devices={n_gpus} max_memory={load_kwargs.get('max_memory')} dynamic_res={dynamic_res} train_mode={train_mode}", flush=True)
     processor = AutoProcessor.from_pretrained(qa_cfg.model_id, revision=qa_cfg.processor_revision)
     base_model = Qwen3VLForConditionalGeneration.from_pretrained(qa_cfg.model_id, **load_kwargs)
+    if hasattr(base_model, "hf_device_map"):
+        from collections import Counter
+
+        print(f"[train_qlora] hf_device_map_counts={dict(Counter(str(v) for v in base_model.hf_device_map.values()))}", flush=True)
     base_model.config.use_cache = False
     base_model = prepare_model_for_kbit_training(base_model, use_gradient_checkpointing=True)
 
