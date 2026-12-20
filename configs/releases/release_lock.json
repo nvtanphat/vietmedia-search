@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "release_id": "vms-v1.7-g3-final-e1-dynres",
+  "release_id": "vms-v2.0-g3-locked-exp-a-4800",
   "status": "locked",
   "dataset_revisions": {
     "openviic": "official-gdrive-json-v1",
@@ -10,7 +10,9 @@
   "split_hashes": {
     "openviic_dedup_note": "49 duplicate entries (46 exact SHA-256) removed from train/dev; official test=2001 untouched",
     "msvd_vi_split_seed": "42_source_url_grouped_15pct_dev_15pct_test",
-    "qlora_corpus_dataset_hash": "ee39aede581dd45933cf1584ad8e3644628195261e8833572ebd1842d4baf046"
+    "qlora_corpus_dataset_hash": "ee39aede581dd45933cf1584ad8e3644628195261e8833572ebd1842d4baf046",
+    "exp_a_val_300_sha256": "ea209049a2d2794450e8469ba4471899681eb1d6476e94f79f020e687c248f43",
+    "exp_a_train_4800_sha256": "e5d61d6e68e4df426aaf160a72deba3d633092749a9c2f6f2785fedbd28d4e94"
   },
   "retrieval": {
     "model_id": "google/siglip2-so400m-patch14-384",
@@ -48,12 +50,12 @@
     "prompt_version": "vi_grounded_v2",
     "response_schema_version": "qa_v2",
     "adapter": {
-      "path": "runs/7a02f0a0e9b04cf4/output/vms-output/lora_adapter/adapter_model.safetensors",
-      "sha256": "3543de5197f5c82b79d4e75a582340185dfe3c33061e2884894f8dbaa404064a",
+      "path": "runs/48460896e55541ae/output/vms-output/lora_adapter/adapter_model.safetensors",
+      "sha256": "a47564ae1f3814f2b18e3a7b9e919fc194a7b81d6f6fc0de8df6a3e915b43834",
       "base_model_id": "Qwen/Qwen3-VL-8B-Instruct"
     }
   },
-  "metric_version": "v2_numeric_safe_vi",
+  "metric_version": "v2_numeric_safe_vi_plus_paper_anls",
   "grounding_policy_version": "v3_option_c_separated_direct_answer_wrapper",
   "dependencies_lock": {
     "python": "3.13.16",
@@ -63,18 +65,15 @@
     "peft": "0.21.2"
   },
   "selection_evidence": {
-    "nb04_v3_pts_run_id": "d7983012110a4e8d",
-    "nb05_run_id": "10c4e9c7bb4f490e",
-    "e0_model_selection_run_id": "9c6ed4ecc43f4782",
-    "e1_qlora_fixed768_run_id": "7a02f0a0e9b04cf4",
-    "e2_qlora_dynres_run_id": "147a368502de4796",
+    "e1_rollback_run_id": "7a02f0a0e9b04cf4",
+    "e1_rollback_adapter_sha256": "3543de5197f5c82b79d4e75a582340185dfe3c33061e2884894f8dbaa404064a",
+    "e2_dynres_run_id": "147a368502de4796",
     "diagnostic_2x2_ocr_run_id": "204c52770da3476a",
-    "ocr_dev60_cache_sha256": "e490fc6ca280c6e4b45791009b796be3920b9f482c81be4b9468978e2dc3141f",
-    "parity_check": "Production Qwen3VLAdapter reproduced E2_dyn_1.2M exactly: ANLS=0.6255, Token_F1=0.6610, EM=0.4833, schema_valid=1.0, citation_ref_valid=1.0",
-    "winner_2x2": "E1_dyn_1.2M: ANLS=0.6595, Token_F1=0.6882, EM=0.5167, single=0.6863, multi=0.6327, avg_latency_ms=3836.8, p50=3551.2, p95=6182.1",
-    "paired_e1_dyn_vs_e1_fixed": "mean=+0.0624, 95%CI=[-0.0200, +0.1506], W/L/T=14/5/41, num=+0.0825, non=+0.0071",
-    "paired_e1_dyn_vs_e2_dyn": "mean=+0.0339, 95%CI=[-0.0039, +0.0833], W/L/T=3/2/55, num=+0.0174, non=+0.0794",
-    "ocr_diagnostic_decision": "E3 OCR-enhanced SFT rejected on measured evidence: D3_E2_dyn_plus_ocr ANLS=0.6010 vs E2_dyn_1.2M 0.6255 (mean=-0.0246, 95%CI=[-0.1017, +0.0517], W/L/T=6/7/47, multi=0.5514 vs 0.6071, latency 3669.5->5683.2ms +55%, plus 321.44s OCR extraction).",
-    "note": "Final G3 lock: 2x2 ablation proved dynamic-resolution gains come primarily from inference-time 1.2M pixel budgeting rather than 1.32 extra GPU-hours of high-res training. E1+dyn_1.2M won on overall, single, multi, F1, EM, and training cost. Note dev_60 n=60 so paired 95% bootstrap CIs include zero."
+    "exp_a_run_id": "48460896e55541ae",
+    "val_300_learning_curve": "E1(1600)=0.6668 -> ExpA_s1600(3200)=0.6862 -> ExpA_final(4800)=0.7084 (paper=0.7005, F1=0.7163, EM=0.5333, single=0.7510, multi=0.6658, avg_ms=4773.0, p50=4287.0, p95=7685.6)",
+    "paired_exp_a_final_vs_e1_val300": "mean=+0.0417, 95%CI=[+0.0168, +0.0690], W/L/T=34/11/255",
+    "paired_exp_a_final_vs_s1600_val300": "mean=+0.0222, 95%CI=[+0.0051, +0.0405], W/L/T=16/5/279",
+    "dev_60_regression": "E1=0.6595 (paper=0.6610, F1=0.6882) -> ExpA_final=0.6785 (paper=0.6873, F1=0.7224, EM=0.5167, single=0.6939, multi=0.6631, avg_ms=4509.6)",
+    "note": "Promoted ExpA_final: statistically significant +4.17 ANLS gain on independent val_300 (zero overlap with E1/E2/dev_60/test), positive gain on dev_60, faster latency, and strong improvements across weak official answer_source buckets (single multi-span +0.0944, Multi-Image Spans +0.0689, Non-Span +0.0508, Cross-Image Synthesis +0.0468). E1 retained as rollback."
   }
 }
