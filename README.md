@@ -4,7 +4,7 @@ Vietnamese multimodal retrieval (text-to-image, text-to-video) and grounded info
 
 - Technical spec: [docs/IMPLEMENTATION_SPEC.md](docs/IMPLEMENTATION_SPEC.md)
 - Engineering rules: [AGENTS.md](AGENTS.md)
-- Release lock: [configs/releases/release_lock.json](configs/releases/release_lock.json) (`vms-v1.5-g3-locked-qlora-pilot`)
+- Release lock: [configs/releases/release_lock.json](configs/releases/release_lock.json) (`vms-v1.6-g3-locked-qlora-e2-dynres`)
 
 ## Status
 
@@ -13,8 +13,8 @@ Vietnamese multimodal retrieval (text-to-image, text-to-video) and grounded info
 | **G0** | Data audit | **PASS** | 3 datasets audited; 0 decode errors, 0 cross-split leakage after removing 49 duplicate entries (46 exact SHA-256) from OpenViIC train/dev. Official test untouched. |
 | **G1** | Model smoke | **PASS** | Verified SigLIP2 (dim `1152`) and `Qwen/Qwen3-VL-8B-Instruct` 4-bit NF4 FP16 `sdpa` on NVIDIA T4 (peak VRAM `3244.9 MB`). |
 | **G2** | Retrieval baselines | **PASS** | OpenViIC dev (`2,006` images / `9,976` queries), MSVD-Vi dev (`188` clips / `940` queries). |
-| **G3** | Ablations & QLoRA | **LOCKED** | Locked SigLIP2 preprocessing, `Qwen3-VL-8B-Instruct` QA (selected over `Qwen3.5-4B` in E0), QLoRA pilot (`1,600` samples), Option C grounding wrapper, and `ffprobe`-based video metadata/timestamp extraction. |
-| **G4** | Frozen test benchmark | Pending | Held until G3 ablations are finalized. |
+| **G3** | Ablations & QLoRA | **LOCKED** | Locked SigLIP2 preprocessing, `Qwen3-VL-8B-Instruct` QA (selected over `Qwen3.5-4B` in E0), Dynamic Resolution QLoRA E2 (`1,600` samples, `1.2M` pixel budget), Option C grounding wrapper, and `ffprobe`-based video metadata/timestamp extraction. |
+| **G4** | Frozen test benchmark | Pending | Held until G3 promotion is reviewed. |
 | **G5–G6** | Docker / API / UI | Pending | Not started. |
 
 ## Models & Datasets
@@ -23,7 +23,8 @@ Upstream model revisions are pinned in [configs/models.json](configs/models.json
 
 - **Retrieval:** `google/siglip2-so400m-patch14-384` (`e8e487298228002f3d8a82e0cd5c8ea9c567f57f`) — `padding="max_length"`, `max_length=64`, `lowercase=True`, `float16`, `batch_size=32`, `embedding_dim=1152`, video `4` uniform frames + `mean` pooling, `cosine_exact`.
 - **Multimodal QA:** `Qwen/Qwen3-VL-8B-Instruct` (`0c351dd01ed87e9c1b53cbc748cba10e6187ff3b`) — HF Transformers, BitsAndBytes 4-bit NF4, double quant, `float16` compute, `sdpa`, frozen vision encoder, language-only LoRA (`r=16`, `alpha=32`, `dropout=0.05`, `batch_size=1`, `max_new_tokens=256`, `temperature=0.0`).
-- **Locked LoRA adapter SHA-256:** `3543de5197f5c82b79d4e75a582340185dfe3c33061e2884894f8dbaa404064a`.
+- **Dynamic resolution policy:** shared `1.2M` total pixel budget (`per_image_min=200,704`, `per_image_max=1,003,520`, snapped to `28px` patch grid).
+- **Locked LoRA adapter (E2) SHA-256:** `3211f2ffe8c4bc081662f7fd241ad93ae6811ded724c887c05518d482bb23d0e`.
 - **Datasets (3 approved):**
   1. `UIT-OpenViIC` — Vietnamese image retrieval.
   2. `MSVD-Vi` (`NTQAI/MSVD-Video-Captioning-Vi`, rev `aebe0f58168ce426ead23bb41c87dee3e6e1dd37`) — clip retrieval; clips contain no audio streams.
@@ -42,21 +43,28 @@ Switching SigLIP2 text encoding from dynamic padding to its training contract (`
 | `msvd_vi_dev` | `pad_dynamic_orig` | `0.0511` | `0.1202` | `0.1660` | `0.0987` | `0.1013` |
 | `msvd_vi_dev` | **`pad_max64_lower`** | **`0.5149`** | **`0.7553`** | **`0.8330`** | **`0.6232`** | **`0.6681`** |
 
-### QA: Base vs QLoRA pilot vs Option C wrapper (`dev_60`)
+### QA: Base vs E1 (fixed 768) vs E2 (dynamic 1.2M) on `dev_60`
 
-Pilot training: `1,600` balanced `answer_level_vi_qa` samples (`800` single, `800` multi), `100` optimizer steps (`grad_accum=16`), `2× Tesla T4`, `9052.1s`, `vision_trainable_params=0`, `loss: 3.07195 → 0.73318`, peak VRAM `cuda:0` `8723.2 MB` / `cuda:1` `9277.9 MB`.
+Both E1 and E2 trained on the identical `1,600` balanced `answer_level_vi_qa` samples (`800` single, `800` multi), `100` optimizer steps (`grad_accum=16`), `2× Tesla T4`, `vision_trainable_params=0`, seed `42`.
 
-| Config | Overall ANLS | Token-F1 | EM | Single ANLS | Multi ANLS | Schema valid | Citation ref valid | Avg latency (ms) |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| `A_base_direct_vqa` | `0.3330` | `0.4645` | `0.2333` | `0.5267` | `0.1393` | `100.0%` | — | `6097.0` |
-| `B_base_grounded_json` | `0.1589` | `0.2708` | `0.1333` | `0.3178` | `0.0000` | `88.33%` | `88.33%` | `19192.3` |
-| `C_qlora_direct_vqa` | **`0.5774`** | **`0.6292`** | **`0.4000`** | **`0.6537`** | **`0.5011`** | `100.0%` | — | **`3242.7`** |
-| `D_qlora_grounded_json` (raw) | `0.3819` | `0.4325` | `0.3000` | `0.5852` | `0.1786` | `63.33%` | `63.33%` | `10295.3` |
-| **`C_qlora + Option C wrapper`** | **`0.5774`** | **`0.6292`** | **`0.4000`** | **`0.6537`** | **`0.5011`** | **`100.0%`** | **`100.0%`** | **`3242.7`** |
+| Config | Overall ANLS | Token-F1 | EM | Single ANLS | Multi ANLS | Schema valid | Avg latency (ms) |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Base direct VQA (`E1`) | `0.3330` | `0.4645` | `0.2333` | `0.5267` | `0.1393` | `100.0%` | `6097.0` |
+| Base grounded JSON (`E1`) | `0.1589` | `0.2708` | `0.1333` | `0.3178` | `0.0000` | `88.33%` | `19192.3` |
+| E1 QLoRA direct (fixed `768px`) | `0.5774` | `0.6292` | `0.4000` | **`0.6537`** | `0.5011` | `100.0%` | **`3242.7`** |
+| E1 QLoRA grounded JSON (raw) | `0.3819` | `0.4325` | `0.3000` | `0.5852` | `0.1786` | `63.33%` | `10295.3` |
+| E2 QLoRA grounded JSON (raw) | `0.4209` | `0.4732` | `0.3167` | `0.5035` | `0.3384` | `65.00%` | `12284.9` |
+| **E2 QLoRA direct + Option C (`1.2M` dyn)** | **`0.6255`** | **`0.6610`** | **`0.4833`** | `0.6439` | **`0.6071`** | **`100.0%`** | `4352.9` |
 
-**Root cause of raw JSON regression:** 21/22 invalid outputs in `D_qlora_grounded_json` were plain short answers (e.g., `'9'`, `'18 tuổi trở lên'`, `'25,5'`) caused by the mismatch between answer-level SFT and JSON-wrapped prompts; 1/22 was truncated JSON. On the 38/60 valid JSON outputs, `D_qlora` averaged `ANLS=0.6030` with 0 hallucinated citation IDs. In `B_base_grounded_json`, all 7/7 failures were truncated JSON at `max_new_tokens=256`.
+**E2 vs E1 efficiency & memory:**
 
-**Option C (`wrap_direct_answer_as_grounded_response`):** separates direct answer generation from structured response assembly, preserving supplied source provenance (`citation_reference_valid=60/60`, `citation_complete=60/60`) while keeping `semantic_claim_support_status="unannotated_not_evaluated"` — it does **not** claim semantic claim-level grounding without annotated support labels.
+| Metric | E1 (fixed `768px`) | E2 (dynamic `1.2M` px) |
+|---|---:|---:|
+| `avg_seq_len` / `max_seq_len` | `728.0` / `2189` | **`1122.3` / `1407`** |
+| Peak allocated VRAM (`cuda:0` / `cuda:1`) | `8723.2` / `9277.9 MB` | **`6555.8` / `7649.5 MB`** |
+| Training time (`1,600` samples) | `9052.1s` (2.51h) | `13797.3s` (3.83h) |
+
+**Root cause of raw JSON regression:** 21/22 invalid outputs in E1 raw grounded JSON were plain short answers caused by the mismatch between answer-level SFT and JSON-wrapped prompts (1/22 truncated JSON). **Option C (`wrap_direct_answer_as_grounded_response`)** separates direct answer generation from structured response assembly, achieving `60/60` schema and citation-reference validity while keeping `semantic_claim_support_status="unannotated_not_evaluated"`.
 
 ### Video perception
 
@@ -83,7 +91,7 @@ docs/                   # Technical specification and operational docs
 
 - **Answer-level SFT only:** `ViInfographicVQA` provides question-answer pairs without claim-level evidence spans, so `semantic_claim_support_status` is reported as `unannotated_not_evaluated`.
 - **No audio in MSVD-Vi:** clips lack audio streams; Vietnamese ASR is implemented and tested structurally, not benchmarked for WER.
-- **Unfinished GPU ablations:** Dynamic-resolution (E2) and OCR-enhanced (E3) SFT are implemented and unit-tested, with no measured GPU gain claimed until training completes.
+- **OCR-enhanced SFT (E3):** OCR reading-order context builder is implemented and unit-tested, with no measured GPU training run claimed yet.
 - **Frozen test pending:** G4 frozen evaluation and G5 Docker deployment have not started.
 
 ## Local Verification

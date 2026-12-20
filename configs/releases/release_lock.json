@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "release_id": "vms-v1.5-g3-locked-qlora-pilot",
+  "release_id": "vms-v1.6-g3-locked-qlora-e2-dynres",
   "status": "locked",
   "dataset_revisions": {
     "openviic": "official-gdrive-json-v1",
@@ -42,8 +42,8 @@
     "prompt_version": "vi_grounded_v2",
     "response_schema_version": "qa_v2",
     "adapter": {
-      "path": "runs/7a02f0a0e9b04cf4/output/vms-output/lora_adapter/adapter_model.safetensors",
-      "sha256": "3543de5197f5c82b79d4e75a582340185dfe3c33061e2884894f8dbaa404064a",
+      "path": "runs/147a368502de4796/output/vms-output/lora_adapter/adapter_model.safetensors",
+      "sha256": "3211f2ffe8c4bc081662f7fd241ad93ae6811ded724c887c05518d482bb23d0e",
       "base_model_id": "Qwen/Qwen3-VL-8B-Instruct"
     }
   },
@@ -57,16 +57,15 @@
     "peft": "0.21.2"
   },
   "selection_evidence": {
-    "nb04_cpu_run_id": "30ad16c1e2eb470a",
     "nb04_v2_real_ts_run_id": "05b992f6e11d4fa9",
     "nb05_run_id": "10c4e9c7bb4f490e",
-    "nb05_qa_base_run_id": "a8ba7ecf09424e89",
     "e0_model_selection_run_id": "9c6ed4ecc43f4782",
-    "nb05_qa_qlora_pilot_run_id": "7a02f0a0e9b04cf4",
-    "qlora_pilot_config_hash": "363069e948ca9af5746d405aeb9028bb592c8dc9d2edc4a518c338931b4a3d04",
-    "dev_60_direct_vqa_base_to_qlora": "ANLS 0.3330->0.5774 (+0.2444), Token-F1 0.4645->0.6292, EM 0.2333->0.4000, multi ANLS 0.1393->0.5011, avg_latency_ms 6097.0->3242.7",
-    "dev_60_grounded_json_raw_base_to_qlora": "ANLS 0.1589->0.3819 (+0.2230), json_valid_rate 0.8833->0.6333 (21/22 failures are plain_text_no_json from answer-level SFT mismatch; 1/22 truncated_json; valid-only 38/60 ANLS=0.6030)",
-    "dev_60_option_c_recovery": "schema_valid=60/60 (100.0%), citation_ref_valid=60/60, citation_complete=60/60, semantic_claim_support_status=unannotated_not_evaluated, ANLS=0.5774, single=0.6537, multi=0.5011, Token-F1=0.6292, EM=0.4000, avg_latency_ms=3242.7",
-    "note": "G3 locked on verified dev evidence with immutable HF commit SHAs and Option C grounding separation. E2 dynamic-res and E3 OCR-enhanced SFT helpers are implemented and unit-tested; GPU training ablations remain queued/unexecuted and are not claimed as measured gains."
+    "e1_qlora_fixed768_run_id": "7a02f0a0e9b04cf4",
+    "e2_qlora_dynres_run_id": "147a368502de4796",
+    "e2_dynamic_resolution_policy": "total_pixel_budget=1200000,per_image_min=200704,per_image_max=1003520,patch_multiple=28",
+    "dev_60_direct_vqa_e1_to_e2": "ANLS 0.5774->0.6255 (+0.0481), Token-F1 0.6292->0.6610 (+0.0318), EM 0.4000->0.4833 (+0.0833), multi ANLS 0.5011->0.6071 (+0.1060), avg_seq_len 728.0->1122.3, max_seq_len 2189->1407, peak_alloc_mb cuda0 8723.2->6555.8 cuda1 9277.9->7649.5",
+    "dev_60_grounded_json_raw_e1_to_e2": "ANLS 0.3819->0.4209 (+0.0390), multi ANLS 0.1786->0.3384 (+0.1598), json_valid_rate 0.6333->0.6500",
+    "dev_60_option_c_e2": "schema_valid=60/60 (100.0%), citation_ref_valid=60/60, citation_complete=60/60, semantic_claim_support_status=unannotated_not_evaluated, ANLS=0.6255, Token-F1=0.6610, EM=0.4833, avg_latency_ms=4352.9",
+    "note": "E2 dynamic resolution outperformed E1 fixed 768 on every overall metric while reducing worst-case sequence length and peak allocated VRAM. Option C preserves 100% schema validity without fabricating claim-level semantic grounding."
   }
 }
