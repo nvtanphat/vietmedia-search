@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
-  "release_id": "vms-v1.5-draft-pre-qlora-lock",
-  "status": "draft",
+  "release_id": "vms-v1.5-g3-locked-qlora-pilot",
+  "status": "locked",
   "dataset_revisions": {
     "openviic": "official-gdrive-json-v1",
     "msvd_vi": "aebe0f58168ce426ead23bb41c87dee3e6e1dd37",
@@ -9,7 +9,8 @@
   },
   "split_hashes": {
     "openviic_dedup_note": "49 duplicate entries (46 exact SHA-256) removed from train/dev; official test=2001 untouched",
-    "msvd_vi_split_seed": "42_source_url_grouped_15pct_dev_15pct_test"
+    "msvd_vi_split_seed": "42_source_url_grouped_15pct_dev_15pct_test",
+    "qlora_corpus_dataset_hash": "ee39aede581dd45933cf1584ad8e3644628195261e8833572ebd1842d4baf046"
   },
   "retrieval": {
     "model_id": "google/siglip2-so400m-patch14-384",
@@ -29,7 +30,7 @@
     "model_id": "Qwen/Qwen3-VL-8B-Instruct",
     "model_revision": "main",
     "processor_revision": "main",
-    "mode": "base",
+    "mode": "qlora",
     "quantization": "bitsandbytes_nf4_4bit",
     "bnb_4bit_compute_dtype": "float16",
     "bnb_4bit_use_double_quant": true,
@@ -40,7 +41,11 @@
     "temperature": 0.0,
     "prompt_version": "vi_grounded_v2",
     "response_schema_version": "qa_v2",
-    "adapter": null
+    "adapter": {
+      "path": "runs/7a02f0a0e9b04cf4/output/vms-output/lora_adapter/adapter_model.safetensors",
+      "sha256": "3543de5197f5c82b79d4e75a582340185dfe3c33061e2884894f8dbaa404064a",
+      "base_model_id": "Qwen/Qwen3-VL-8B-Instruct"
+    }
   },
   "metric_version": "v2_numeric_safe_vi",
   "grounding_policy_version": "v2_separated_ref_vs_semantic",
@@ -48,11 +53,18 @@
     "python": "3.13.16",
     "torch": "2.11.0+cu130",
     "transformers": "5.20.2",
-    "bitsandbytes": "0.51.0"
+    "bitsandbytes": "0.51.0",
+    "peft": "0.21.2"
   },
   "selection_evidence": {
+    "nb04_cpu_run_id": "30ad16c1e2eb470a",
     "nb05_run_id": "10c4e9c7bb4f490e",
     "nb05_qa_base_run_id": "a8ba7ecf09424e89",
-    "note": "Draft lock — transition to status='locked' only after matched Base vs QLoRA dev evaluation completes."
+    "e0_model_selection_run_id": "9c6ed4ecc43f4782",
+    "nb05_qa_qlora_pilot_run_id": "7a02f0a0e9b04cf4",
+    "qlora_pilot_config_hash": "363069e948ca9af5746d405aeb9028bb592c8dc9d2edc4a518c338931b4a3d04",
+    "dev_60_direct_vqa_base_to_qlora": "ANLS 0.3330->0.5774 (+0.2444), Token-F1 0.4645->0.6292, EM 0.2333->0.4000, multi ANLS 0.1393->0.5011, avg_latency_ms 6097.0->3242.7",
+    "dev_60_grounded_json_base_to_qlora": "ANLS 0.1589->0.3819 (+0.2230), Token-F1 0.2708->0.4325, EM 0.1333->0.3000, avg_latency_ms 19192.3->10295.3; trade-off: json_valid_rate 0.8833->0.6333 (invalid 7->22/60, multi 6->17/30)",
+    "note": "G3 locked on dev evidence (1,600 pilot samples, 100 opt steps, 9052.1s, 2x Tesla T4). Answer quality and latency improved substantially across both modes; grounded JSON schema adherence regressed due to answer-only SFT objective."
   }
 }

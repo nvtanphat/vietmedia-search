@@ -26,12 +26,19 @@ class CoreRefactorTests(unittest.TestCase):
         self.root = Path(self.temp.name)
         self.addCleanup(self.temp.cleanup)
 
-    def test_release_lock_file_valid_as_draft_and_rejects_frozen_when_unlocked(self):
+    def test_release_lock_file_is_locked_and_draft_rejects_frozen(self):
         lock_path = Path("configs/releases/release_lock.json")
         lock = ReleaseLock.from_file(lock_path)
-        lock.validate(require_locked=False)
+        lock.validate(require_locked=True)
+        self.assertEqual(lock.status, "locked")
+        self.assertEqual(lock.qa.mode, "qlora")
+        self.assertIsNotNone(lock.qa.adapter)
+
+        import dataclasses
+        draft_lock = dataclasses.replace(lock, status="draft")
+        draft_lock.validate(require_locked=False)
         with self.assertRaisesRegex(ValueError, "status='locked'"):
-            lock.validate(require_locked=True)
+            draft_lock.validate(require_locked=True)
 
     def test_lora_adapter_missing_or_bad_checksum_never_falls_back(self):
         bad_spec = LoRAAdapterSpec(
