@@ -70,6 +70,61 @@ def resize_image_max_side(img: Any, max_side: int = 768) -> Any:
     return img.resize((max(1, int(w * scale)), max(1, int(h * scale))))
 
 
+def allocate_dynamic_image_sizes(
+    image_sizes: list[tuple[int, int]],
+    total_pixel_budget: int = 1_200_000,
+    per_image_min_pixels: int = 200_704,
+    per_image_max_pixels: int = 1_003_520,
+    patch_multiple: int = 28,
+) -> list[tuple[int, int]]:
+    """Allocate deterministic, aspect-ratio-preserving (width, height) targets under a shared pixel budget.
+
+    Snaps dimensions to multiples of Qwen3-VL's spatial patch grid (28px). Preserves crisp
+    infographic text for single images while keeping multi-image batches within T4 16GB VRAM.
+    """
+    if not image_sizes:
+        raise ValueError("image_sizes must be non-empty")
+    if total_pixel_budget <= 0 or patch_multiple <= 0:
+        raise ValueError("total_pixel_budget and patch_multiple must be positive")
+    n = len(image_sizes)
+    target_per_img = min(per_image_max_pixels, max(per_image_min_pixels, total_pixel_budget // n))
+    # Ensure total never exceeds budget excessively when n is large.
+    if target_per_img * n > total_pixel_budget:
+        target_per_img = max(patch_multiple * patch_multiple, total_pixel_budget // n)
+
+    out: list[tuple[int, int]] = []
+    for w, h in image_sizes:
+        w = max(1, int(w))
+        h = max(1, int(h))
+        area = w * h
+        scale = 1.0 if area <= target_per_img else (target_per_img / area) ** 0.5
+        tw = max(patch_multiple, int(round((w * scale) / patch_multiple)) * patch_multiple)
+        th = max(patch_multiple, int(round((h * scale) / patch_multiple)) * patch_multiple)
+        out.append((tw, th))
+    return out
+
+
+def resize_images_dynamic(
+    images: list[Any],
+    total_pixel_budget: int = 1_200_000,
+    per_image_min_pixels: int = 200_704,
+    per_image_max_pixels: int = 1_003_520,
+    patch_multiple: int = 28,
+) -> list[Any]:
+    """Resize PIL images using allocate_dynamic_image_sizes() (same contract for train & inference)."""
+    targets = allocate_dynamic_image_sizes(
+        [im.size for im in images],
+        total_pixel_budget=total_pixel_budget,
+        per_image_min_pixels=per_image_min_pixels,
+        per_image_max_pixels=per_image_max_pixels,
+        patch_multiple=patch_multiple,
+    )
+    resized = []
+    for im, (tw, th) in zip(images, targets):
+        resized.append(im if im.size == (tw, th) else im.resize((tw, th)))
+    return resized
+
+
 def extract_canonical_qa_pair(item: dict[str, Any]) -> tuple[list[str], str, str]:
     """Extract (image_paths, question_vi, answer_vi) from single canonical corpus record."""
     img_refs = list(item.get("image_paths") or [])
@@ -88,21 +143,29 @@ def build_multimodal_sft_batch(
     item: dict[str, Any],
     max_side: int,
     device: Any,
+    dynamic_resolution: bool = False,
+    total_pixel_budget: int = 1_200_000,
+    ocr_context: str | None = None,
 ) -> tuple[dict[str, Any], int, int]:
     """Build single-example Qwen3-VL batch from canonical answer-level QA supervision.
 
+    Supports both fixed max-side resizing (E1 baseline) and aspect-ratio-preserving
+    dynamic pixel budgeting (E2/E4), plus optional provenance-tagged OCR context (E3/E4).
     Masks system/user prompt tokens to -100 so loss applies ONLY to assistant answer tokens.
     Rejects samples with zero valid supervised tokens.
     """
     from PIL import Image
 
     img_refs, question_vi, answer_vi = extract_canonical_qa_pair(item)
-    images = [
-        resize_image_max_side(Image.open(resolve_image_path(data_root, ref)).convert("RGB"), max_side=max_side)
-        for ref in img_refs
-    ]
+    raw_images = [Image.open(resolve_image_path(data_root, ref)).convert("RGB") for ref in img_refs]
+    if dynamic_resolution:
+        images = resize_images_dynamic(raw_images, total_pixel_budget=total_pixel_budget)
+    else:
+        images = [resize_image_max_side(im, max_side=max_side) for im in raw_images]
+
+    text_prompt = f"OCR trích xuất:\n{ocr_context}\n\nCâu hỏi: {question_vi}" if ocr_context else question_vi
     user_content: list[dict[str, Any]] = [{"type": "image", "image": im} for im in images]
-    user_content.append({"type": "text", "text": question_vi})
+    user_content.append({"type": "text", "text": text_prompt})
 
     prompt_msgs = [{"role": "user", "content": user_content}]
     full_msgs = [

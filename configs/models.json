@@ -1,9 +1,11 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "runtime_target": "kaggle_nvidia_t4_16gb",
   "qa_model": {
     "provider": "transformers_local",
     "model_id": "Qwen/Qwen3-VL-8B-Instruct",
+    "model_revision": "0c351dd01ed87e9c1b53cbc748cba10e6187ff3b",
+    "processor_revision": "0c351dd01ed87e9c1b53cbc748cba10e6187ff3b",
     "quantization": "bitsandbytes_nf4_4bit",
     "bnb_4bit_compute_dtype": "float16",
     "bnb_4bit_use_double_quant": true,
@@ -14,35 +16,17 @@
     "qlora_supported": true,
     "paid_api_dependency": false
   },
-  "retrieval_candidates": {
-    "image": [
-      {
-        "id": "siglip_so400m_multilingual",
-        "model_id": "google/siglip2-so400m-patch14-384",
-        "type": "image_text_dual_encoder",
-        "precision": "float16"
-      },
-      {
-        "id": "jina_clip_v2",
-        "model_id": "jinaai/jina-clip-v2",
-        "type": "image_text_dual_encoder",
-        "precision": "float16",
-        "trust_remote_code": true
-      }
-    ],
-    "video": [
-      {
-        "id": "siglip_video_mean_4f",
-        "base_image_model": "google/siglip2-so400m-patch14-384",
-        "num_frames": 4,
-        "pooling": "mean"
-      },
-      {
-        "id": "siglip_video_mean_8f",
-        "base_image_model": "google/siglip2-so400m-patch14-384",
-        "num_frames": 8,
-        "pooling": "mean"
-      }
-    ]
+  "retrieval_model": {
+    "id": "siglip2_so400m_multilingual",
+    "model_id": "google/siglip2-so400m-patch14-384",
+    "model_revision": "e8e487298228002f3d8a82e0cd5c8ea9c567f57f",
+    "processor_revision": "e8e487298228002f3d8a82e0cd5c8ea9c567f57f",
+    "padding": "max_length",
+    "max_length": 64,
+    "lowercase": true,
+    "precision": "float16",
+    "embedding_dim": 1152,
+    "video_num_frames": 4,
+    "video_pooling": "mean"
   }
 }

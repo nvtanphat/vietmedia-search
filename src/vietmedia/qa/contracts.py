@@ -173,3 +173,68 @@ def build_grounded_qa_prompt(question_vi: str, evidence: list[EvidenceItem], pro
         f"Bằng chứng hợp lệ:\n{ev_block}\n\n"
         f"Câu hỏi: {question_vi}"
     )
+
+
+def wrap_direct_answer_as_grounded_response(
+    answer_text: str,
+    supplied_evidence: list[EvidenceItem],
+    qa_mode: str = "QA-S",
+    latency_ms: float = 0.0,
+    annotated_relevant_sources: set[str] | None = None,
+) -> QAResponse:
+    """Option C: separate answer generation from structured response assembly.
+
+    Wraps a direct answer from an answer-level SFT model into the canonical QAResponse
+    schema without fabricating claim-level semantic grounding. Preserves exact supplied
+    evidence provenance and keeps semantic_claim_support_status='unannotated_not_evaluated'.
+    """
+    raw = str(answer_text or "")
+    cleaned = raw.strip()
+    if not cleaned:
+        audit = validate_claims([], supplied_evidence, annotated_relevant_sources=annotated_relevant_sources)
+        return QAResponse(
+            status="insufficient_evidence",
+            answer_vi="",
+            qa_mode=qa_mode,
+            claims=[],
+            cited_evidence_ids=[],
+            invalid_evidence_ids=[],
+            grounding_audit=audit,
+            validation_error=None,
+            raw_text=raw,
+            latency_ms=latency_ms,
+        )
+    if not supplied_evidence:
+        audit = validate_claims([], supplied_evidence, annotated_relevant_sources=annotated_relevant_sources)
+        return QAResponse(
+            status="insufficient_evidence",
+            answer_vi="",
+            qa_mode=qa_mode,
+            claims=[],
+            cited_evidence_ids=[],
+            invalid_evidence_ids=[],
+            grounding_audit=audit,
+            validation_error=None,
+            raw_text=raw,
+            latency_ms=latency_ms,
+        )
+    ev_ids = [item.evidence_id for item in supplied_evidence]
+    claim = QAClaim(
+        text_vi=cleaned,
+        evidence_ids=ev_ids,
+        kind="answer_level_source_scope",
+        quote=None,
+    )
+    audit = validate_claims([claim], supplied_evidence, annotated_relevant_sources=annotated_relevant_sources)
+    return QAResponse(
+        status="answered",
+        answer_vi=cleaned,
+        qa_mode=qa_mode,
+        claims=[claim],
+        cited_evidence_ids=audit.valid_evidence_ids,
+        invalid_evidence_ids=audit.invalid_evidence_ids,
+        grounding_audit=audit,
+        validation_error=None,
+        raw_text=raw,
+        latency_ms=latency_ms,
+    )

@@ -14,8 +14,8 @@
   },
   "retrieval": {
     "model_id": "google/siglip2-so400m-patch14-384",
-    "model_revision": "main",
-    "processor_revision": "main",
+    "model_revision": "e8e487298228002f3d8a82e0cd5c8ea9c567f57f",
+    "processor_revision": "e8e487298228002f3d8a82e0cd5c8ea9c567f57f",
     "padding": "max_length",
     "max_length": 64,
     "lowercase": true,
@@ -28,8 +28,8 @@
   },
   "qa": {
     "model_id": "Qwen/Qwen3-VL-8B-Instruct",
-    "model_revision": "main",
-    "processor_revision": "main",
+    "model_revision": "0c351dd01ed87e9c1b53cbc748cba10e6187ff3b",
+    "processor_revision": "0c351dd01ed87e9c1b53cbc748cba10e6187ff3b",
     "mode": "qlora",
     "quantization": "bitsandbytes_nf4_4bit",
     "bnb_4bit_compute_dtype": "float16",
@@ -48,7 +48,7 @@
     }
   },
   "metric_version": "v2_numeric_safe_vi",
-  "grounding_policy_version": "v2_separated_ref_vs_semantic",
+  "grounding_policy_version": "v3_option_c_separated_direct_answer_wrapper",
   "dependencies_lock": {
     "python": "3.13.16",
     "torch": "2.11.0+cu130",
@@ -58,13 +58,15 @@
   },
   "selection_evidence": {
     "nb04_cpu_run_id": "30ad16c1e2eb470a",
+    "nb04_v2_real_ts_run_id": "05b992f6e11d4fa9",
     "nb05_run_id": "10c4e9c7bb4f490e",
     "nb05_qa_base_run_id": "a8ba7ecf09424e89",
     "e0_model_selection_run_id": "9c6ed4ecc43f4782",
     "nb05_qa_qlora_pilot_run_id": "7a02f0a0e9b04cf4",
     "qlora_pilot_config_hash": "363069e948ca9af5746d405aeb9028bb592c8dc9d2edc4a518c338931b4a3d04",
     "dev_60_direct_vqa_base_to_qlora": "ANLS 0.3330->0.5774 (+0.2444), Token-F1 0.4645->0.6292, EM 0.2333->0.4000, multi ANLS 0.1393->0.5011, avg_latency_ms 6097.0->3242.7",
-    "dev_60_grounded_json_base_to_qlora": "ANLS 0.1589->0.3819 (+0.2230), Token-F1 0.2708->0.4325, EM 0.1333->0.3000, avg_latency_ms 19192.3->10295.3; trade-off: json_valid_rate 0.8833->0.6333 (invalid 7->22/60, multi 6->17/30)",
-    "note": "G3 locked on dev evidence (1,600 pilot samples, 100 opt steps, 9052.1s, 2x Tesla T4). Answer quality and latency improved substantially across both modes; grounded JSON schema adherence regressed due to answer-only SFT objective."
+    "dev_60_grounded_json_raw_base_to_qlora": "ANLS 0.1589->0.3819 (+0.2230), json_valid_rate 0.8833->0.6333 (21/22 failures are plain_text_no_json from answer-level SFT mismatch; 1/22 truncated_json; valid-only 38/60 ANLS=0.6030)",
+    "dev_60_option_c_recovery": "schema_valid=60/60 (100.0%), citation_ref_valid=60/60, citation_complete=60/60, semantic_claim_support_status=unannotated_not_evaluated, ANLS=0.5774, single=0.6537, multi=0.5011, Token-F1=0.6292, EM=0.4000, avg_latency_ms=3242.7",
+    "note": "G3 locked on verified dev evidence with immutable HF commit SHAs and Option C grounding separation. E2 dynamic-res and E3 OCR-enhanced SFT helpers are implemented and unit-tested; GPU training ablations remain queued/unexecuted and are not claimed as measured gains."
   }
 }

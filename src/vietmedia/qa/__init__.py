@@ -7,6 +7,7 @@ from .contracts import (
     build_grounded_qa_prompt,
     parse_structured_qa_output,
     validate_citations,
+    wrap_direct_answer_as_grounded_response,
 )
 from .pipeline import run_qa_c0, run_qa_c1, run_qa_s
 from .qwen_vl_adapter import AdapterVerificationError, DEFAULT_MODEL_ID, Qwen3VLAdapter
@@ -25,4 +26,5 @@ __all__ = [
     "run_qa_c1",
     "run_qa_s",
     "validate_citations",
+    "wrap_direct_answer_as_grounded_response",
 ]
