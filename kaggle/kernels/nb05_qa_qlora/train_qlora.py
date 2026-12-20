@@ -146,18 +146,16 @@ def main() -> None:
         bnb_4bit_use_double_quant=True,
     )
     n_gpus = torch.cuda.device_count()
-    load_kwargs: dict[str, Any] = {
-        "revision": qa_cfg.model_revision,
-        "quantization_config": bnb_cfg,
-        "dtype": torch.float16,
-        "attn_implementation": "sdpa",
-        "device_map": "auto",
-    }
-    if n_gpus >= 2:
-        load_kwargs["max_memory"] = {0: "6GiB", 1: "13GiB"}
-    print(f"[train_qlora] cuda_devices={n_gpus} max_memory={load_kwargs.get('max_memory')} dynamic_res={dynamic_res} train_mode={train_mode}", flush=True)
+    print(f"[train_qlora] cuda_devices={n_gpus} dynamic_res={dynamic_res} train_mode={train_mode}", flush=True)
     processor = AutoProcessor.from_pretrained(qa_cfg.model_id, revision=qa_cfg.processor_revision)
-    base_model = Qwen3VLForConditionalGeneration.from_pretrained(qa_cfg.model_id, **load_kwargs)
+    base_model = Qwen3VLForConditionalGeneration.from_pretrained(
+        qa_cfg.model_id,
+        revision=qa_cfg.model_revision,
+        quantization_config=bnb_cfg,
+        dtype=torch.float16,
+        attn_implementation="sdpa",
+        device_map="auto",
+    )
     if hasattr(base_model, "hf_device_map"):
         from collections import Counter
 
@@ -225,6 +223,10 @@ def main() -> None:
             return "adapter_model.safetensors"
         return "adapter_model.bin"
 
+    # CRITICAL: from_pretrained() leaves the model in eval() mode, which silently disables
+    # gradient checkpointing and blows up activation VRAM on Tesla T4!
+    model.train()
+    model.config.use_cache = False
     budget = SessionTimeBudget(max_seconds=max_wall_s, safety_margin_seconds=safety_margin_s, start_time=session_start)
     result = run_training_loop(
         dataset=dataset,
