@@ -49,7 +49,7 @@ def compute_exact_match(prediction: str, ground_truth: str) -> float:
 
 
 def compute_anls(prediction: str, ground_truth: str, threshold: float = 0.5) -> float:
-    """Average Normalized Levenshtein Similarity (thresholded at 0.5)."""
+    """VietMedia normalized Average Normalized Levenshtein Similarity (thresholded at 0.5)."""
     p = normalize_answer_vi(prediction)
     g = normalize_answer_vi(ground_truth)
     if not p and not g:
@@ -59,6 +59,19 @@ def compute_anls(prediction: str, ground_truth: str, threshold: float = 0.5) -> 
     dist = _levenshtein(p, g)
     nl = dist / max(len(p), len(g))
     sim = 1.0 - nl
+    return round(sim if sim >= threshold else 0.0, 6)
+
+
+def compute_paper_anls(prediction: str, ground_truth: str, threshold: float = 0.5) -> float:
+    """Paper-contract ANLS (lowercase + whitespace collapse only, thresholded at 0.5)."""
+    p = _WS_RE.sub(" ", unicodedata.normalize("NFC", str(prediction)).strip().lower())
+    g = _WS_RE.sub(" ", unicodedata.normalize("NFC", str(ground_truth)).strip().lower())
+    if not p and not g:
+        return 1.0
+    if not p or not g:
+        return 0.0
+    dist = _levenshtein(p, g)
+    sim = 1.0 - (dist / max(len(p), len(g)))
     return round(sim if sim >= threshold else 0.0, 6)
 
 
