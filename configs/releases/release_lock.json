@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "release_id": "vms-v1.6-g3-locked-qlora-e2-dynres",
+  "release_id": "vms-v1.7-g3-final-e1-dynres",
   "status": "locked",
   "dataset_revisions": {
     "openviic": "official-gdrive-json-v1",
@@ -48,8 +48,8 @@
     "prompt_version": "vi_grounded_v2",
     "response_schema_version": "qa_v2",
     "adapter": {
-      "path": "runs/147a368502de4796/output/vms-output/lora_adapter/adapter_model.safetensors",
-      "sha256": "3211f2ffe8c4bc081662f7fd241ad93ae6811ded724c887c05518d482bb23d0e",
+      "path": "runs/7a02f0a0e9b04cf4/output/vms-output/lora_adapter/adapter_model.safetensors",
+      "sha256": "3543de5197f5c82b79d4e75a582340185dfe3c33061e2884894f8dbaa404064a",
       "base_model_id": "Qwen/Qwen3-VL-8B-Instruct"
     }
   },
@@ -63,15 +63,18 @@
     "peft": "0.21.2"
   },
   "selection_evidence": {
-    "nb04_v2_real_ts_run_id": "05b992f6e11d4fa9",
+    "nb04_v3_pts_run_id": "d7983012110a4e8d",
     "nb05_run_id": "10c4e9c7bb4f490e",
     "e0_model_selection_run_id": "9c6ed4ecc43f4782",
     "e1_qlora_fixed768_run_id": "7a02f0a0e9b04cf4",
     "e2_qlora_dynres_run_id": "147a368502de4796",
-    "e2_dynamic_resolution_policy": "total_pixel_budget=1200000,per_image_min=200704,per_image_max=1003520,patch_multiple=28",
-    "dev_60_direct_vqa_e1_to_e2": "ANLS 0.5774->0.6255 (+0.0481), Token-F1 0.6292->0.6610 (+0.0318), EM 0.4000->0.4833 (+0.0833), multi ANLS 0.5011->0.6071 (+0.1060), avg_seq_len 728.0->1122.3, max_seq_len 2189->1407, peak_alloc_mb cuda0 8723.2->6555.8 cuda1 9277.9->7649.5",
-    "dev_60_grounded_json_raw_e1_to_e2": "ANLS 0.3819->0.4209 (+0.0390), multi ANLS 0.1786->0.3384 (+0.1598), json_valid_rate 0.6333->0.6500",
-    "dev_60_option_c_e2": "schema_valid=60/60 (100.0%), citation_ref_valid=60/60, citation_complete=60/60, semantic_claim_support_status=unannotated_not_evaluated, ANLS=0.6255, Token-F1=0.6610, EM=0.4833, avg_latency_ms=4352.9",
-    "note": "E2 dynamic resolution outperformed E1 fixed 768 on every overall metric while reducing worst-case sequence length and peak allocated VRAM. Option C preserves 100% schema validity without fabricating claim-level semantic grounding."
+    "diagnostic_2x2_ocr_run_id": "204c52770da3476a",
+    "ocr_dev60_cache_sha256": "e490fc6ca280c6e4b45791009b796be3920b9f482c81be4b9468978e2dc3141f",
+    "parity_check": "Production Qwen3VLAdapter reproduced E2_dyn_1.2M exactly: ANLS=0.6255, Token_F1=0.6610, EM=0.4833, schema_valid=1.0, citation_ref_valid=1.0",
+    "winner_2x2": "E1_dyn_1.2M: ANLS=0.6595, Token_F1=0.6882, EM=0.5167, single=0.6863, multi=0.6327, avg_latency_ms=3836.8, p50=3551.2, p95=6182.1",
+    "paired_e1_dyn_vs_e1_fixed": "mean=+0.0624, 95%CI=[-0.0200, +0.1506], W/L/T=14/5/41, num=+0.0825, non=+0.0071",
+    "paired_e1_dyn_vs_e2_dyn": "mean=+0.0339, 95%CI=[-0.0039, +0.0833], W/L/T=3/2/55, num=+0.0174, non=+0.0794",
+    "ocr_diagnostic_decision": "E3 OCR-enhanced SFT rejected on measured evidence: D3_E2_dyn_plus_ocr ANLS=0.6010 vs E2_dyn_1.2M 0.6255 (mean=-0.0246, 95%CI=[-0.1017, +0.0517], W/L/T=6/7/47, multi=0.5514 vs 0.6071, latency 3669.5->5683.2ms +55%, plus 321.44s OCR extraction).",
+    "note": "Final G3 lock: 2x2 ablation proved dynamic-resolution gains come primarily from inference-time 1.2M pixel budgeting rather than 1.32 extra GPU-hours of high-res training. E1+dyn_1.2M won on overall, single, multi, F1, EM, and training cost. Note dev_60 n=60 so paired 95% bootstrap CIs include zero."
   }
 }
