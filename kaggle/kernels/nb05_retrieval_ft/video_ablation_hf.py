@@ -49,7 +49,7 @@ def _write_json(path: Path, data: Any) -> None:
 
 
 def _install_deps() -> None:
-    pkgs = ["transformers>=4.49.0", "huggingface_hub>=0.27.0", "sentencepiece", "pillow", "opencv-python-headless"]
+    pkgs = ["transformers>=4.49.0", "huggingface_hub>=0.27.0", "sentencepiece", "pillow", "opencv-python-headless", "pandas", "pyarrow"]
     subprocess.run([sys.executable, "-m", "pip", "install", "-q", *pkgs], check=True)
 
 
@@ -71,7 +71,13 @@ def main() -> None:
 
     print(f"Downloading {MSVD_REPO}@{MSVD_REV[:12]}...", flush=True)
     ms_root = Path(snapshot_download(repo_id=MSVD_REPO, repo_type="dataset", revision=MSVD_REV))
-    all_rows = json.loads((ms_root / "rows.json").read_text(encoding="utf-8"))
+    import pandas as pd
+
+    df = pd.read_parquet(ms_root / "data" / "train.parquet")
+    all_rows = [
+        {"video": str(r["video"]), "captions": [str(x) for x in r["captions"]], "url": str(r.get("url") or r["video"])}
+        for r in df.to_dict(orient="records")
+    ]
 
     # Reproduce project's source-URL-grouped deterministic dev split (seed=42, ~15% URLs)
     urls = sorted({r.get("url", r["video"]) for r in all_rows})

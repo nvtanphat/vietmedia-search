@@ -191,6 +191,8 @@ def main() -> None:
     t0 = time.perf_counter()
     processor = AutoProcessor.from_pretrained(MODEL_ID, revision=MODEL_REV)
     model = AutoModel.from_pretrained(MODEL_ID, revision=MODEL_REV, dtype=torch.float32).to(device)
+    if hasattr(model, "gradient_checkpointing_enable"):
+        model.gradient_checkpointing_enable()
     load_s = round(time.perf_counter() - t0, 2)
 
     vision_params = sum(p.numel() for n, p in model.named_parameters() if "vision" in n.lower())
@@ -198,25 +200,29 @@ def main() -> None:
     total_params = sum(p.numel() for p in model.parameters())
     print(f"Loaded {MODEL_ID}@{MODEL_REV[:12]} total={total_params} vision={vision_params} text={text_params}", flush=True)
 
-    # 1. R0 pretrained baseline reproduction
-    r0 = _encode_dev(model, processor, device, ov_root, ov_ids, ov_texts, ov_qids, ov_qrels, ms_root, ms_ids, ms_texts, ms_qids, ms_qrels)
+    # 1. R0 baseline (optional skip when already verified in run d1b30f970ceb4763)
+    skip_r0 = os.environ.get("VMS_SKIP_R0", "0").strip().lower() in ("1", "true", "yes")
+    r0: dict[str, Any] = {"skipped": True, "ref_run_id": "d1b30f970ceb4763"} if skip_r0 else _encode_dev(
+        model, processor, device, ov_root, ov_ids, ov_texts, ov_qids, ov_qrels, ms_root, ms_ids, ms_texts, ms_qids, ms_qrels
+    )
     print(f"[R0_baseline] {r0}", flush=True)
 
-    # 2. Real image + video batch forward/backward smoke with multi-positive SigLIP loss + SIGROT + TemporalAttentionPool
+    # 2. Real image + video batch forward/backward smoke with FP16 autocast + gradient checkpointing
     model.train()
     logit_scale = model.logit_scale
     logit_bias = model.logit_bias
-    img_sample_ids = ov_ids[:4]
+    img_sample_ids = ov_ids[:2]
     img_batch = [Image.open(ov_root / "images" / iid).convert("RGB") for iid in img_sample_ids]
-    img_txts = [ov_texts[i] for i in range(6)]
-    img_txt_mids = [ov_caps[i][1] for i in range(6)]
+    img_txts = [ov_texts[i] for i in range(4)]
+    img_txt_mids = [ov_caps[i][1] for i in range(4)]
     inp_v = processor(images=img_batch, return_tensors="pt").to(device)
     inp_t = processor(text=[normalize_query_vi(x, lowercase=True) for x in img_txts], padding="max_length", max_length=64, truncation=True, return_tensors="pt").to(device)
 
-    v_emb = unwrap_feature_tensor(model.get_image_features(**inp_v))
-    t_emb = unwrap_feature_tensor(model.get_text_features(**inp_t))
+    with torch.amp.autocast(device_type="cuda", dtype=torch.float16, enabled=(device == "cuda")):
+        v_emb = unwrap_feature_tensor(model.get_image_features(**inp_v))
+        t_emb = unwrap_feature_tensor(model.get_text_features(**inp_t))
     mp_res = multi_positive_sigmoid_loss(v_emb, t_emb, img_sample_ids, img_txt_mids, logit_scale, logit_bias)
-    sigrot_res = sigrot_unbalanced_ot_loss(v_emb, t_emb[:4], v_emb.detach(), t_emb[:4].detach(), eps=0.05, reg_m=0.5, max_iter=50)
+    sigrot_res = sigrot_unbalanced_ot_loss(v_emb, t_emb[:2], v_emb.detach(), t_emb[:2].detach(), eps=0.05, reg_m=0.5, max_iter=50)
     total_loss = 0.1 * mp_res["loss"] + sigrot_res["loss"]
     if not torch.isfinite(total_loss):
         raise RuntimeError(f"Non-finite smoke loss: {total_loss.item()}")
@@ -226,13 +232,14 @@ def main() -> None:
     model.zero_grad(set_to_none=True)
 
     # Video temporal attention pool smoke
-    vid_ids_s = ms_ids[:2]
+    vid_ids_s = ms_ids[:1]
     vid_frames = [im for cid in vid_ids_s for im in sample_uniform_frames(ms_root / cid, num_frames=4)]
     inp_vf = processor(images=vid_frames, return_tensors="pt").to(device)
-    vf_emb = unwrap_feature_tensor(model.get_image_features(**inp_vf)).view(2, 4, -1)
+    with torch.amp.autocast(device_type="cuda", dtype=torch.float16, enabled=(device == "cuda")):
+        vf_emb = unwrap_feature_tensor(model.get_image_features(**inp_vf)).view(1, 4, -1)
     pool = build_temporal_attention_pool(vf_emb.shape[-1]).to(device)
     clip_emb = pool(vf_emb)
-    vid_loss = multi_positive_sigmoid_loss(clip_emb, t_emb.detach()[:2], vid_ids_s, vid_ids_s, logit_scale, logit_bias)["loss"]
+    vid_loss = multi_positive_sigmoid_loss(clip_emb, t_emb.detach()[:1], vid_ids_s, vid_ids_s, logit_scale, logit_bias)["loss"]
     vid_loss.backward()
     pool_grad_norm = float(pool.score_proj.weight.grad.norm().item())
 

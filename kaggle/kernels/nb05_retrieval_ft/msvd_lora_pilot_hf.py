@@ -47,7 +47,7 @@ def _write_json(path: Path, data: Any) -> None:
 
 
 def _install_deps() -> None:
-    pkgs = ["transformers>=4.49.0", "peft>=0.14.0", "huggingface_hub>=0.27.0", "sentencepiece", "pillow", "opencv-python-headless"]
+    pkgs = ["transformers>=4.49.0", "peft>=0.14.0", "huggingface_hub>=0.27.0", "sentencepiece", "pillow", "opencv-python-headless", "pandas", "pyarrow"]
     subprocess.run([sys.executable, "-m", "pip", "install", "-q", *pkgs], check=True)
 
 
@@ -114,6 +114,8 @@ def _run_variant(
     random.seed(SEED)
     torch.manual_seed(SEED)
     base = AutoModel.from_pretrained(MODEL_ID, revision=MODEL_REV, dtype=torch.float32).to(device)
+    if hasattr(base, "gradient_checkpointing_enable"):
+        base.gradient_checkpointing_enable()
     proj_names = ("q_proj", "k_proj", "v_proj", "out_proj")
     targets = []
     for mod_name, _ in base.named_modules():
@@ -209,7 +211,13 @@ def main() -> None:
 
     device = "cuda" if torch.cuda.is_available() else "cpu"
     ms_root = Path(snapshot_download(repo_id=MSVD_REPO, repo_type="dataset", revision=MSVD_REV))
-    all_rows = json.loads((ms_root / "rows.json").read_text(encoding="utf-8"))
+    import pandas as pd
+
+    df = pd.read_parquet(ms_root / "data" / "train.parquet")
+    all_rows = [
+        {"video": str(r["video"]), "captions": [str(x) for x in r["captions"]], "url": str(r.get("url") or r["video"])}
+        for r in df.to_dict(orient="records")
+    ]
 
     # Exact project source-URL-grouped split (seed=42: 70% train, 15% dev, 15% frozen test)
     urls = sorted({r.get("url", r["video"]) for r in all_rows})
