@@ -1,4 +1,4 @@
-# CUDA 12.4 Docker serving stack (pinned).
+# CUDA 12.6 / Ubuntu 24.04 (Python 3.12) Docker serving stack (pinned).
 # Note: G4 Kaggle T4 measurements used python 3.13.16 / torch 2.11.0+cu130 / transformers 5.20.2 /
 # bitsandbytes 0.51.0 / peft 0.21.2 (see configs/releases/release_lock.json#dependencies_lock).
 # Re-verify T4/local serving parity on Docker build during G6.

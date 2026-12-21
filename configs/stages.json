@@ -78,16 +78,16 @@
       "gate": "G3",
       "device": "t4",
       "internet": true,
-      "entrypoint": "kaggle/kernels/training/siglip2.py",
-      "description": "SigLIP-2 pilot/smoke training (multi-positive sigmoid, SIGROT, temporal attention pool)"
+      "entrypoint": "kaggle/kernels/smoke/retrieval_ft.py",
+      "description": "SigLIP-2 smoke/pilot training (multi-positive sigmoid, SIGROT, temporal attention pool)"
     },
     "retrieval-ft": {
       "state": "implemented",
       "gate": "G3",
       "device": "t4",
       "internet": true,
-      "entrypoint": "kaggle/kernels/training/msvd_full_train.py",
-      "description": "Canonical G3/G4 SigLIP-2 dual-tower LoRA fine-tuning (produced locked R2 adapter 4081c1525ab14172)"
+      "entrypoint": "kaggle/kernels/training/msvd_siglip2.py",
+      "description": "Unified G3/G4 SigLIP-2 dual-tower LoRA trainer & R1-vs-R2 pilot (produced locked R2 adapter 4081c1525ab14172)"
     },
     "video-pooling-ablation": {
       "state": "implemented",

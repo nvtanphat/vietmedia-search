@@ -27,9 +27,9 @@ class JobSupersededError(RuntimeError):
 
 
 def claim_job_atomic(db: Session, job_id: str, *, lease_seconds: int, now: datetime | None = None) -> int | None:
-    """Atomically claim a job and return its monotonic fencing token (`attempt`), or None if unavailable.
+    """Atomically claim a job via UPDATE ... RETURNING and return its exact fencing token.
 
-    Safe across concurrent Celery workers on both PostgreSQL and SQLite.
+    Single atomic round-trip safe across concurrent workers on PostgreSQL and SQLite 3.35+.
     """
     ts = now or datetime.now(timezone.utc)
     lease_until = ts + timedelta(seconds=lease_seconds)
@@ -50,14 +50,11 @@ def claim_job_atomic(db: Session, job_id: str, *, lease_seconds: int, now: datet
             lease_until=lease_until,
             updated_at=ts,
         )
+        .returning(Job.attempt)
     )
-    res = db.execute(stmt.execution_options(synchronize_session=False))
+    claimed_attempt = db.execute(stmt.execution_options(synchronize_session=False)).scalar_one_or_none()
     db.commit()
-    if (res.rowcount or 0) != 1:
-        return None
-    db.expire_all()
-    job = db.get(Job, job_id)
-    return int(job.attempt) if job is not None else None
+    return int(claimed_attempt) if claimed_attempt is not None else None
 
 
 def complete_job_fenced(

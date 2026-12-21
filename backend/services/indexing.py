@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import tempfile
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -12,11 +13,11 @@ from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from backend.config import Settings
-from backend.db import Artifact, Asset, AssetVersion, EmbeddingRef, Segment
+from backend.db import Artifact, Asset, AssetVersion, EmbeddingRef, Job, Segment
 from backend.services.jobs import (
+    ACTIVE_JOB_STATES,
     JobSupersededError,
     assert_job_fence_and_asset_live,
-    complete_job_fenced,
 )
 from backend.storage import ObjectStore, QdrantStore, build_object_key
 from src.vietmedia.eval import aggregate_frame_embeddings
@@ -150,82 +151,118 @@ def preprocess_and_index_asset(
         # Persist segment ID BEFORE Qdrant upsert so retries reuse the exact UUIDv5 point ID.
         db.commit()
 
+        payload: dict[str, Any] = {
+            "workspace_id": workspace_id,
+            "asset_id": asset_id,
+            "asset_version_id": version_id,
+            "kind": asset.kind,
+            "indexing_mode": indexing_mode,
+            "start_ms": seg_start,
+            "end_ms": seg_end,
+        }
+        if fence_attempt is not None:
+            payload["fence_attempt"] = fence_attempt
+
         point_id = qdrant.upsert_segment_vector(
             generation=generation,
             embedding_dim=runtime.embedding_dim,
             segment_id=seg_id,
             vector=vec,
-            payload={
-                "workspace_id": workspace_id,
-                "asset_id": asset_id,
-                "asset_version_id": version_id,
-                "kind": asset.kind,
-                "indexing_mode": indexing_mode,
-                "start_ms": seg_start,
-                "end_ms": seg_end,
-            },
+            payload=payload,
         )
 
-        # Verify fence + tombstone AFTER Qdrant upsert; compensate immediately if superseded/deleted.
+        def _compensate_vector() -> None:
+            logger.warning(
+                "compensating_qdrant_delete asset=%s seg=%s gen=%s fence=%s",
+                asset_id,
+                seg_id,
+                generation,
+                fence_attempt,
+            )
+            if fence_attempt is not None and hasattr(qdrant, "delete_point_if_fence"):
+                qdrant.delete_point_if_fence(
+                    generation=generation,
+                    workspace_id=workspace_id,
+                    asset_id=asset_id,
+                    segment_id=seg_id,
+                    fence_attempt=fence_attempt,
+                )
+            else:
+                qdrant.delete_asset_points(generation=generation, workspace_id=workspace_id, asset_id=asset_id)
+
+        # Single atomic completion transaction for Asset, Job, Segment, EmbeddingRef, and Artifact.
+        # If either the Job fence or live-Asset check fails, rollback EVERYTHING and delete only our fenced vector.
         try:
             assert_job_fence_and_asset_live(db, asset_id=asset_id, job_id=job_id, fence_attempt=fence_attempt)
-        except JobSupersededError:
-            logger.warning("compensating_qdrant_delete asset=%s gen=%s", asset_id, generation)
-            qdrant.delete_asset_points(generation=generation, workspace_id=workspace_id, asset_id=asset_id)
-            db.rollback()
-            raise
 
-        emb_hash = _sha256_bytes(vec.astype(np.float32).tobytes())
-        _upsert_embedding_ref(db, seg_id, generation, QdrantStore.VECTOR_NAME, point_id, emb_hash)
-        _upsert_artifact(
-            db,
-            segment_id=seg_id,
-            modality="visual",
-            object_key=seg_thumb,
-            text_content=None,
-            confidence=None,
-            producer_version=f"{runtime.lock_spec.retrieval.model_id}@{runtime.lock_spec.retrieval.model_revision[:8]}",
-            source_hash=expected_sha,
-        )
-        if cfg is not None and ocr_source_path is not None:
-            ocr_res = _extract_optional_ocr(ocr_source_path, asset_id, cfg)
-            if ocr_res is not None:
-                ocr_text, ocr_conf = ocr_res
-                _upsert_artifact(
-                    db,
-                    segment_id=seg_id,
-                    modality="ocr",
-                    object_key=None,
-                    text_content=ocr_text,
-                    confidence=ocr_conf,
-                    producer_version="paddleocr-vi",
-                    source_hash=expected_sha,
+            if job_id is not None and fence_attempt is not None:
+                job_upd = db.execute(
+                    update(Job)
+                    .where(
+                        Job.id == job_id,
+                        Job.attempt == fence_attempt,
+                        Job.state.in_(ACTIVE_JOB_STATES),
+                    )
+                    .values(
+                        state="READY",
+                        stage="READY",
+                        progress_pct=100,
+                        lease_until=None,
+                        last_error=None,
+                        updated_at=datetime.now(timezone.utc),
+                    )
+                    .execution_options(synchronize_session=False)
                 )
+                if (job_upd.rowcount or 0) != 1:
+                    raise JobSupersededError(f"Job {job_id} lost fence before READY commit")
 
-        # Atomic conditional asset activation: never resurrect a tombstoned asset.
-        upd = db.execute(
-            update(Asset)
-            .where(Asset.id == asset_id, Asset.deleted_at.is_(None))
-            .values(active_generation=generation, status="READY")
-            .execution_options(synchronize_session=False)
-        )
-        if (upd.rowcount or 0) != 1:
+            asset_upd = db.execute(
+                update(Asset)
+                .where(Asset.id == asset_id, Asset.deleted_at.is_(None))
+                .values(active_generation=generation, status="READY")
+                .execution_options(synchronize_session=False)
+            )
+            if (asset_upd.rowcount or 0) != 1:
+                raise JobSupersededError(f"Asset {asset_id} deleted before READY transition")
+
+            emb_hash = _sha256_bytes(vec.astype(np.float32).tobytes())
+            _upsert_embedding_ref(db, seg_id, generation, QdrantStore.VECTOR_NAME, point_id, emb_hash)
+            _upsert_artifact(
+                db,
+                segment_id=seg_id,
+                modality="visual",
+                object_key=seg_thumb,
+                text_content=None,
+                confidence=None,
+                producer_version=f"{runtime.lock_spec.retrieval.model_id}@{runtime.lock_spec.retrieval.model_revision[:8]}",
+                source_hash=expected_sha,
+            )
+            if cfg is not None and ocr_source_path is not None:
+                ocr_res = _extract_optional_ocr(ocr_source_path, asset_id, cfg)
+                if ocr_res is not None:
+                    ocr_text, ocr_conf = ocr_res
+                    _upsert_artifact(
+                        db,
+                        segment_id=seg_id,
+                        modality="ocr",
+                        object_key=None,
+                        text_content=ocr_text,
+                        confidence=ocr_conf,
+                        producer_version="paddleocr-vi",
+                        source_hash=expected_sha,
+                    )
+
+            db.execute(
+                update(Segment)
+                .where(Segment.id == seg_id)
+                .values(feature_state="ready")
+                .execution_options(synchronize_session=False)
+            )
+            db.commit()
+        except Exception:
             db.rollback()
-            qdrant.delete_asset_points(generation=generation, workspace_id=workspace_id, asset_id=asset_id)
-            raise JobSupersededError(f"Asset {asset_id} deleted before READY transition")
-
-        db.execute(
-            update(Segment)
-            .where(Segment.id == seg_id)
-            .values(feature_state="ready")
-            .execution_options(synchronize_session=False)
-        )
-        db.commit()
-
-        if job_id is not None and fence_attempt is not None:
-            if not complete_job_fenced(db, job_id, fence_attempt=fence_attempt, stage="READY"):
-                qdrant.delete_asset_points(generation=generation, workspace_id=workspace_id, asset_id=asset_id)
-                raise JobSupersededError(f"Job {job_id} lost fence before final READY commit")
+            _compensate_vector()
+            raise
 
         return {
             "segment_id": seg_id,

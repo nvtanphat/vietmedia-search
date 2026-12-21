@@ -186,5 +186,13 @@ class ControllerTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Unknown stage"):
             cli.resolve_stage_and_entrypoint("nonexistent-stage", None)
 
+        st_ret, ep_ret = cli.resolve_stage_and_entrypoint(
+            "nb05-retrieval-ft", "kaggle/kernels/nb05_retrieval_ft/msvd_full_train_hf.py"
+        )
+        self.assertEqual(st_ret, "retrieval-ft")
+        self.assertEqual(ep_ret, "kaggle/kernels/training/msvd_siglip2.py")
+        _, ep_smoke = cli.resolve_stage_and_entrypoint("retrieval-pilot", "kaggle/kernels/training/siglip2.py")
+        self.assertEqual(ep_smoke, "kaggle/kernels/smoke/retrieval_ft.py")
+
 if __name__ == "__main__":
     unittest.main()

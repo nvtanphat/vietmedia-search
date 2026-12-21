@@ -126,6 +126,40 @@ class QdrantStore:
             for pt in res.points
         ]
 
+    def delete_point_if_fence(
+        self,
+        *,
+        generation: str,
+        workspace_id: str,
+        asset_id: str,
+        segment_id: str,
+        fence_attempt: int,
+    ) -> None:
+        """Delete a Qdrant point ONLY if its payload still matches this worker's fencing token.
+
+        Prevents a stale worker's compensating cleanup from wiping a newer worker's valid vector.
+        """
+        from qdrant_client import models
+
+        name = self.collection_name(generation)
+        existing = {c.name for c in self.client.get_collections().collections}
+        if name not in existing:
+            return
+        self.client.delete(
+            collection_name=name,
+            wait=True,
+            points_selector=models.FilterSelector(
+                filter=models.Filter(
+                    must=[
+                        models.FieldCondition(key="workspace_id", match=models.MatchValue(value=workspace_id)),
+                        models.FieldCondition(key="asset_id", match=models.MatchValue(value=asset_id)),
+                        models.FieldCondition(key="segment_id", match=models.MatchValue(value=segment_id)),
+                        models.FieldCondition(key="fence_attempt", match=models.MatchValue(value=fence_attempt)),
+                    ]
+                )
+            ),
+        )
+
     def delete_asset_points(self, *, generation: str, workspace_id: str, asset_id: str) -> None:
         from qdrant_client import models
 

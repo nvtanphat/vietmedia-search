@@ -342,12 +342,99 @@ class TestPipelineReliability(unittest.TestCase):
             self.assertEqual(db.get(Asset, aid).status, "DELETING")
             self.assertEqual(db.get(Job, jid).state, "CANCELLED")
 
+    def test_stale_worker_compensating_delete_never_wipes_newer_fence_or_asset(self) -> None:
+        import hashlib
+        import io
+        from PIL import Image
+
+        buf = io.BytesIO()
+        Image.new("RGB", (8, 8), color=(10, 20, 30)).save(buf, format="PNG")
+        png_bytes = buf.getvalue()
+        png_sha = hashlib.sha256(png_bytes).hexdigest()
+
+        with self.Session() as db:
+            a = Asset(workspace_id="w1", kind="image", filename="fence.png", status="PREPROCESSING")
+            db.add(a)
+            db.flush()
+            v = AssetVersion(asset_id=a.id, sha256=png_sha, blob_key="workspaces/w1/fence.png", mime="image/png", bytes=len(png_bytes))
+            db.add(v)
+            db.flush()
+            j = Job(workspace_id="w1", asset_id=a.id, asset_version_id=v.id, generation="g_test", job_type="ingest", state="QUEUED", stage="QUEUED")
+            db.add(j)
+            db.commit()
+            aid, vid, jid = a.id, v.id, j.id
+
+        with self.Session() as db:
+            fence1 = claim_job_atomic(db, jid, lease_seconds=60)
+            self.assertEqual(fence1, 1)
+
+        points: dict[str, dict] = {}
+        fenced_deletes: list[int] = []
+
+        class _FenceAwareQdrant:
+            VECTOR_NAME = "visual_vi"
+
+            def upsert_segment_vector(self, **kw) -> str:
+                points[kw["segment_id"]] = kw
+                # Simulate Worker B stealing expired lease and upserting with fence_attempt=2!
+                with self.outer_session() as db_b:
+                    db_b.execute(
+                        Job.__table__.update()
+                        .where(Job.id == jid)
+                        .values(attempt=2, state="PREPROCESSING")
+                    )
+                    db_b.commit()
+                points[kw["segment_id"]] = {
+                    **kw,
+                    "payload": {**kw["payload"], "fence_attempt": 2},
+                }
+                return "pt-b"
+
+            def delete_point_if_fence(self, **kw) -> None:
+                fenced_deletes.append(kw["fence_attempt"])
+                pt = points.get(kw["segment_id"])
+                if pt and pt["payload"].get("fence_attempt") == kw["fence_attempt"]:
+                    points.pop(kw["segment_id"], None)
+
+            def delete_asset_points(self, **kw) -> None:
+                raise AssertionError("Stale worker must use delete_point_if_fence, never unconditional delete!")
+
+        fq = _FenceAwareQdrant()
+        fq.outer_session = self.Session
+        store = SimpleNamespace(download_to_file=lambda key, dest: (dest.write_bytes(png_bytes), png_sha)[1])
+        fake_rt = SimpleNamespace(
+            settings=None,
+            embedding_dim=4,
+            lock_spec=SimpleNamespace(
+                retrieval=SimpleNamespace(model_id="google/siglip2-so400m-patch14-384", model_revision="e8e487298228002f3d8a82e0cd5c8ea9c567f57f", num_video_frames=4, video_pooling="mean")
+            ),
+            encode_images=lambda paths: np.array([[1.0, 0.0, 0.0, 0.0]], dtype=np.float32),
+        )
+        with self.Session() as db:
+            with self.assertRaises(JobSupersededError):
+                preprocess_and_index_asset(
+                    db, store, fq, fake_rt,
+                    asset=db.get(Asset, aid), version=db.get(AssetVersion, vid),
+                    generation="g_test", job_id=jid, fence_attempt=fence1,
+                )
+
+        # Worker A issued ONLY a fence=1 delete; Worker B's fence=2 point AND DB state survived!
+        self.assertEqual(fenced_deletes, [1])
+        self.assertEqual(len(points), 1)
+        self.assertEqual(next(iter(points.values()))["payload"]["fence_attempt"], 2)
+        with self.Session() as db:
+            self.assertEqual(db.get(Asset, aid).status, "PREPROCESSING")
+            self.assertEqual(db.get(Job, jid).attempt, 2)
+            self.assertEqual(list(db.scalars(select(EmbeddingRef))), [])
+            self.assertEqual(list(db.scalars(select(Artifact))), [])
+
     def test_static_stage_registry_and_compose_single_gpu_owner(self) -> None:
         import json
         import yaml
 
         stages = json.loads(Path("configs/stages.json").read_text(encoding="utf-8"))["stages"]
-        self.assertEqual(stages["retrieval-ft"]["entrypoint"], "kaggle/kernels/training/msvd_full_train.py")
+        self.assertEqual(stages["retrieval-ft"]["entrypoint"], "kaggle/kernels/training/msvd_siglip2.py")
+        self.assertEqual(stages["retrieval-pilot"]["entrypoint"], "kaggle/kernels/smoke/retrieval_ft.py")
         self.assertEqual(stages["qa-qlora"]["entrypoint"], "kaggle/kernels/training/qwen_qlora.py")
         self.assertEqual(stages["video-pooling-ablation"]["entrypoint"], "kaggle/kernels/ablation/video_pooling.py")
         self.assertEqual(stages["openviic-transfer-eval"]["entrypoint"], "kaggle/kernels/evaluation/openviic_transfer.py")
@@ -362,6 +449,14 @@ class TestPipelineReliability(unittest.TestCase):
         self.assertIn("ai-service", svcs)
         self.assertNotIn("worker-gpu", svcs)
         self.assertEqual(svcs["api"]["environment"]["VMS_AI_SERVICE_URL"], "${VMS_AI_SERVICE_URL:-http://ai-service:8100}")
+
+        df_w = Path("backend/Dockerfile.worker").read_text(encoding="utf-8")
+        self.assertIn("ubuntu24.04", df_w)
+        self.assertIn("backend.serving.app:get_serving_app", df_w)
+        self.assertNotIn("worker\", \"-Q\", \"gpu\"", df_w)
+
+        ci = yaml.safe_load(Path(".github/workflows/ci.yml").read_text(encoding="utf-8"))
+        self.assertIn("gpu-serving-image", ci["jobs"])
 
     def test_outbox_dispatch_isolates_failures_and_never_republishes(self) -> None:
         with self.Session() as db:
