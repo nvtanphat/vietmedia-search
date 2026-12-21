@@ -1,21 +1,16 @@
-# Copy to infra/docker-compose.override.yml for local GPU-enabled API serving.
+# Copy to infra/docker-compose.override.yml only for CPU-only serving tests (no GPU).
 # Never commit real credentials or override files containing secrets.
 services:
-  api:
+  ai-service:
+    profiles: []
     build:
       context: ..
       dockerfile: backend/Dockerfile.worker
-      target: gpu
-    command: ["uvicorn", "backend.api.main:get_app", "--factory", "--host", "0.0.0.0", "--port", "8000"]
+      target: cpu
+    command: ["uvicorn", "backend.serving.app:get_serving_app", "--factory", "--host", "0.0.0.0", "--port", "8100"]
     environment:
-      VMS_AI_DEVICE: cuda
+      VMS_AI_DEVICE: cpu
       VMS_AI_ENABLE_LOCAL_LOAD: "true"
-    volumes:
-      - hf_cache:/home/vms/.cache/huggingface
+      VMS_AI_VERIFY_ADAPTER_FILES: "true"
     deploy:
-      resources:
-        reservations:
-          devices:
-            - driver: nvidia
-              count: all
-              capabilities: [gpu]
+      resources: {}

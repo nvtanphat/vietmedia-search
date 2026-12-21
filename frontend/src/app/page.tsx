@@ -59,7 +59,7 @@ export default function SearchPage() {
       <header className="space-y-1">
         <h1 className="text-2xl font-semibold tracking-tight">Tìm kiếm media tiếng Việt</h1>
         <p className="text-sm text-ink-300">
-          Truy vấn ngữ nghĩa trên ảnh và phân đoạn video (SigLIP-2 Dual LoRA + BM25 tiếng Việt + RRF).
+          Truy vấn ngữ nghĩa trên ảnh và video clip nguyên bản (SigLIP-2 Dual LoRA 4f mean + BM25 tiếng Việt + RRF).
         </p>
       </header>
 
@@ -105,7 +105,11 @@ export default function SearchPage() {
             <span className="text-ink-300 ml-auto">
               {resp.results.length} kết quả · {resp.latency_ms.total.toFixed(0)} ms · gen{" "}
               <code className="text-signal-400">{resp.index_generation}</code>
-              {resp.degraded && <span className="ml-2 text-amber-400">(degraded)</span>}
+              {resp.degraded && (
+                <span className="ml-2 text-amber-400">
+                  (degraded{resp.degraded_reason ? `: ${resp.degraded_reason}` : ""})
+                </span>
+              )}
             </span>
           )}
         </div>

@@ -58,8 +58,8 @@ def main() -> None:
     import torch
     from PIL import Image
 
-    ret_adapter = _find_file_containing("adapter_model.safetensors", "best_lora_adapter")
-    qa_adapter = _find_file_containing("adapter_model.safetensors", "checkpoint_final")
+    ret_adapter = _find_file_containing("adapter_model.safetensors", "adapters/retrieval")
+    qa_adapter = _find_file_containing("adapter_model.safetensors", "adapters/qa")
     frozen_qa = _find_file_containing("frozen_qa.json", "vms-viinfographic-test")
     items = json.loads(frozen_qa.read_text(encoding="utf-8"))
     rows = items["items"] if isinstance(items, dict) and "items" in items else list(items)
@@ -78,6 +78,7 @@ def main() -> None:
     )
     enc = SiglipRetrievalEncoder(ret_cfg, device="cuda")
     enc.load()
+    loaded_ret_sha = enc.loaded_adapter_sha256
     img_embs = validate_and_normalize_embeddings(enc.encode_images(corpus_paths), expected_dim=1152)
     q_text = str(sample["question"])
     q_emb = validate_and_normalize_embeddings(enc.encode_texts([q_text]), expected_dim=1152)[0]
@@ -117,7 +118,7 @@ def main() -> None:
         "kind": "g5_serving_integration_smoke",
         "stage": stage,
         "run_id": run_id,
-        "retrieval_adapter_sha256": enc.loaded_adapter_sha256,
+        "retrieval_adapter_sha256": loaded_ret_sha,
         "qa_adapter_sha256": reader.loaded_adapter_sha256,
         "corpus_size": len(corpus_ids),
         "qa_s": {

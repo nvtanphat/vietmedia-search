@@ -8,11 +8,17 @@ import unittest
 
 from fastapi import HTTPException
 
-from backend.services.auth import issue_jwt, verify_jwt
+from backend.services.auth import hash_password, issue_jwt, verify_jwt, verify_password
 from backend.storage import build_object_key, deterministic_point_id
 
 
 class TestBackendServices(unittest.TestCase):
+    def test_password_hash_and_verify_scrypt(self) -> None:
+        hashed = hash_password("StrongPass!2026")
+        self.assertTrue(hashed.startswith("scrypt$"))
+        self.assertTrue(verify_password("StrongPass!2026", hashed))
+        self.assertFalse(verify_password("WrongPass!2026", hashed))
+        self.assertFalse(verify_password("StrongPass!2026", "corrupt"))
     def test_build_object_key_ignores_raw_filename_and_validates_ext(self) -> None:
         key = build_object_key("ws-1", "asset-1", "a" * 64, "raw", "b" * 64, ".PNG")
         self.assertEqual(key, f"workspaces/ws-1/asset-1/{'a' * 16}/raw/{'b' * 24}.png")

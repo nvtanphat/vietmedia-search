@@ -61,11 +61,38 @@ class SearchRequest(BaseModel):
     mode: str = Field(default="hybrid", pattern="^(hybrid|dense|bm25)$")
 
 
+class AuthRegisterRequest(BaseModel):
+    email: str = Field(min_length=5, max_length=255)
+    password: str = Field(min_length=8, max_length=128)
+    display_name: str = Field(min_length=1, max_length=120)
+    workspace_name: str = Field(default="Không gian mặc định", min_length=1, max_length=120)
+
+
+class AuthLoginRequest(BaseModel):
+    email: str = Field(min_length=5, max_length=255)
+    password: str = Field(min_length=1, max_length=128)
+
+
+class UserOut(BaseModel):
+    id: str
+    email: str
+    display_name: str
+
+
+class AuthTokenResponse(BaseModel):
+    access_token: str
+    token_type: str = "bearer"
+    expires_in_s: int
+    user: UserOut
+    workspaces: list[WorkspaceOut]
+
+
 class SearchResultItem(BaseModel):
     asset_id: str
     segment_id: str | None = None
     filename: str
     kind: str
+    indexing_mode: str = "whole_clip"
     start_ms: int | None = None
     end_ms: int | None = None
     rank: int
@@ -79,6 +106,8 @@ class SearchResponse(BaseModel):
     index_generation: str
     routed_intent: str
     degraded: bool
+    degraded_reason: str | None = None
+    lexical_sources: list[str] = Field(default_factory=list)
     results: list[SearchResultItem]
     latency_ms: dict[str, float]
 
@@ -107,6 +136,7 @@ class QAResponseOut(BaseModel):
     answer_vi: str
     citations: list[CitationOut]
     schema_valid: bool | None = None
+    validation_error: str | None = None
     semantic_claim_support_status: str = "unannotated_not_evaluated"
     model_version: str
     adapter_sha256: str | None = None

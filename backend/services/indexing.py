@@ -1,4 +1,4 @@
-"""Shared media preprocessing and segment-level video indexing reusing src/vietmedia."""
+"""Shared media preprocessing and honest whole-clip / image indexing reusing src/vietmedia."""
 from __future__ import annotations
 
 import hashlib
@@ -10,29 +10,58 @@ import numpy as np
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from backend.config import Settings
 from backend.db import Artifact, Asset, AssetVersion, EmbeddingRef, Segment
-from backend.services.ai_runtime import AIRuntime
 from backend.storage import ObjectStore, QdrantStore, build_object_key
 from src.vietmedia.eval import aggregate_frame_embeddings
-from src.vietmedia.perception.derived import detect_audio_stream, probe_media_metadata
+from src.vietmedia.perception.derived import (
+    VietnameseOCRAdapter,
+    format_ocr_context,
+    probe_media_metadata,
+)
 from src.vietmedia.retrieval import sample_uniform_frames_with_timestamps
+
+_OCR_ADAPTER: VietnameseOCRAdapter | None = None
 
 
 def _sha256_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+def _extract_optional_ocr(image_path: Path, source_id: str, settings: Settings) -> tuple[str, float] | None:
+    """Optional PaddleOCR extraction (disabled by default until Vietnamese OCR quality is benchmarked)."""
+    global _OCR_ADAPTER
+    if not settings.enable_ocr:
+        return None
+    if _OCR_ADAPTER is None:
+        adapter = VietnameseOCRAdapter(lang="vi")
+        adapter.load()
+        _OCR_ADAPTER = adapter
+    spans = _OCR_ADAPTER.extract_text(image_path)
+    text = format_ocr_context(spans, source_image_id=source_id, min_confidence=0.5, max_chars=1200)
+    if not text:
+        return None
+    confs = [float(s.get("confidence", 0.0)) for s in spans if float(s.get("confidence", 0.0)) >= 0.5]
+    return text, round(sum(confs) / len(confs), 4) if confs else 0.0
+
+
 def preprocess_and_index_asset(
     db: Session,
     store: ObjectStore,
     qdrant: QdrantStore,
-    runtime: AIRuntime,
+    runtime: Any,
     *,
     asset: Asset,
     version: AssetVersion,
     generation: str,
+    settings: Settings | None = None,
 ) -> dict[str, Any]:
-    """Download raw media to sandbox temp dir, extract real metadata/segments, embed, and upsert Qdrant."""
+    """Download raw media, probe metadata, decode video ONCE, embed via runtime, and upsert Qdrant.
+
+    Uses the locked G4 retrieval contract: whole-clip uniform 4-frame mean pooling for videos
+    (`indexing_mode="whole_clip"`). Shot-level segmentation is intentionally NOT claimed here.
+    """
+    cfg = settings or getattr(runtime, "settings", None)
     with tempfile.TemporaryDirectory(prefix="vms_ingest_") as td:
         tmp_dir = Path(td)
         ext = Path(version.blob_key).suffix or ".bin"
@@ -42,13 +71,19 @@ def preprocess_and_index_asset(
             raise ValueError(f"Raw blob SHA-256 mismatch: expected {version.sha256}, got {actual_sha}")
 
         meta = probe_media_metadata(raw_path)
-        version.metadata_json = {**dict(version.metadata_json or {}), "probe": meta}
+        indexing_mode = "whole_clip" if asset.kind == "video" else "image"
+        version.metadata_json = {
+            **dict(version.metadata_json or {}),
+            "probe": meta,
+            "indexing_mode": indexing_mode,
+        }
 
+        ocr_source_path: Path | None = None
         if asset.kind == "video":
-            has_audio = detect_audio_stream(raw_path)
-            version.has_audio = has_audio
-            dur_ms = int(round(float(meta.get("duration_s") or 0.0) * 1000.0))
+            version.has_audio = bool(meta.get("has_audio_stream"))
+            dur_ms = int(meta.get("duration_ms") or 0)
             version.duration_ms = dur_ms if dur_ms > 0 else None
+            # Single video decode: reuse exact sampled PIL frames for both thumbnail and embedding.
             frames, pts_ms = sample_uniform_frames_with_timestamps(
                 raw_path, num_frames=runtime.lock_spec.retrieval.num_video_frames
             )
@@ -67,9 +102,10 @@ def preprocess_and_index_asset(
                 end_ms=max(1, dur_ms or (pts_ms[-1] + 1000 if pts_ms else 1000)),
                 thumbnail_key=thumb_key,
             )
-            frame_embs = runtime.encode_videos([raw_path])[0]  # (F, D)
+            frame_embs = runtime.encode_pil_images(frames)  # (F, D)
             vec = aggregate_frame_embeddings(frame_embs, method=runtime.lock_spec.retrieval.video_pooling)
             vec = np.asarray(vec, dtype=np.float32)
+            ocr_source_path = thumb_path
         else:
             version.has_audio = False
             seg = _upsert_segment(
@@ -82,6 +118,7 @@ def preprocess_and_index_asset(
                 thumbnail_key=version.blob_key,
             )
             vec = runtime.encode_images([raw_path])[0]
+            ocr_source_path = raw_path
 
         point_id = qdrant.upsert_segment_vector(
             generation=generation,
@@ -93,6 +130,7 @@ def preprocess_and_index_asset(
                 "asset_id": asset.id,
                 "asset_version_id": version.id,
                 "kind": asset.kind,
+                "indexing_mode": indexing_mode,
                 "start_ms": seg.start_ms,
                 "end_ms": seg.end_ms,
             },
@@ -109,11 +147,31 @@ def preprocess_and_index_asset(
             producer_version=f"{runtime.lock_spec.retrieval.model_id}@{runtime.lock_spec.retrieval.model_revision[:8]}",
             source_hash=version.sha256,
         )
+        if cfg is not None and ocr_source_path is not None:
+            ocr_res = _extract_optional_ocr(ocr_source_path, asset.id, cfg)
+            if ocr_res is not None:
+                ocr_text, ocr_conf = ocr_res
+                _upsert_artifact(
+                    db,
+                    segment_id=seg.id,
+                    modality="ocr",
+                    object_key=None,
+                    text_content=ocr_text,
+                    confidence=ocr_conf,
+                    producer_version="paddleocr-vi",
+                    source_hash=version.sha256,
+                )
         seg.feature_state = "ready"
         asset.active_generation = generation
         asset.status = "READY"
         db.commit()
-        return {"segment_id": seg.id, "point_id": point_id, "generation": generation, "has_audio": version.has_audio}
+        return {
+            "segment_id": seg.id,
+            "point_id": point_id,
+            "generation": generation,
+            "indexing_mode": indexing_mode,
+            "has_audio": version.has_audio,
+        }
 
 
 def _upsert_segment(
@@ -207,3 +265,8 @@ def _upsert_artifact(
                 source_hash=source_hash,
             )
         )
+    else:
+        existing.object_key = object_key
+        existing.text_content = text_content
+        existing.confidence = confidence
+        existing.producer_version = producer_version

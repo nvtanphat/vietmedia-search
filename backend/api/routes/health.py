@@ -36,13 +36,20 @@ def health_ready(request: Request, response: Response) -> dict:
         checks["qdrant"] = "error"
         ok = False
     try:
-        if request.app.state.runtime is not None:
-            checks["release_lock"] = request.app.state.runtime.release_id
-        else:
-            checks["release_lock"] = "not_initialized"
+        rt = request.app.state.runtime
+        if rt is None:
+            checks["ai_runtime"] = "not_initialized"
             ok = False
+        elif hasattr(rt, "ready"):
+            rt_ok, rt_info = rt.ready()
+            checks["ai_runtime"] = rt_info.get("status", "ok" if rt_ok else "not_ready")
+            checks["release_lock"] = rt.release_id
+            if not rt_ok:
+                ok = False
+        else:
+            checks["release_lock"] = rt.release_id
     except Exception:
-        checks["release_lock"] = "error"
+        checks["ai_runtime"] = "error"
         ok = False
     if not ok:
         response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE

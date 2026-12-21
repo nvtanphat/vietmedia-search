@@ -1,10 +1,11 @@
-"""Server-side JWT auth and workspace-level RBAC (never trusts client-supplied tenant_id)."""
+"""Server-side JWT auth, stdlib scrypt password hashing, and workspace-level RBAC."""
 from __future__ import annotations
 
 import base64
 import hashlib
 import hmac
 import json
+import secrets
 import time
 from dataclasses import dataclass
 
@@ -16,12 +17,36 @@ from backend.config import Settings, get_settings
 from backend.db import Membership
 
 _ROLE_ORDER = {"viewer": 1, "editor": 2, "owner": 3}
+_SCRYPT_N = 2**14
+_SCRYPT_R = 8
+_SCRYPT_P = 1
 
 
 @dataclass(frozen=True)
 class Principal:
     user_id: str
     email: str | None = None
+
+
+def hash_password(password: str) -> str:
+    """Hash a password with random 16-byte salt using stdlib hashlib.scrypt."""
+    salt = secrets.token_bytes(16)
+    digest = hashlib.scrypt(password.encode("utf-8"), salt=salt, n=_SCRYPT_N, r=_SCRYPT_R, p=_SCRYPT_P)
+    return f"scrypt${_SCRYPT_N}${_SCRYPT_R}${_SCRYPT_P}${_b64url_encode(salt)}${_b64url_encode(digest)}"
+
+
+def verify_password(password: str, stored_hash: str) -> bool:
+    """Constant-time verification against a stored scrypt password hash."""
+    try:
+        scheme, n_s, r_s, p_s, salt_b64, digest_b64 = stored_hash.split("$", 5)
+        if scheme != "scrypt":
+            return False
+        salt = _b64url_decode(salt_b64)
+        expected = _b64url_decode(digest_b64)
+        actual = hashlib.scrypt(password.encode("utf-8"), salt=salt, n=int(n_s), r=int(r_s), p=int(p_s))
+        return hmac.compare_digest(actual, expected)
+    except Exception:
+        return False
 
 
 def _b64url_encode(data: bytes) -> str:
@@ -33,13 +58,23 @@ def _b64url_decode(segment: str) -> bytes:
     return base64.urlsafe_b64decode((segment + pad).encode("ascii"))
 
 
-def issue_jwt(user_id: str, secret: str, *, ttl_s: int = 86400, issuer: str = "vietmedia-search") -> str:
+def issue_jwt(
+    user_id: str,
+    secret: str,
+    *,
+    email: str | None = None,
+    ttl_s: int = 86400,
+    issuer: str = "vietmedia-search",
+) -> str:
     """Create a standard HS256 JWT without extra dependencies."""
+    if not secret:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="auth_secret_not_configured")
     header = _b64url_encode(json.dumps({"alg": "HS256", "typ": "JWT"}, separators=(",", ":")).encode("utf-8"))
     now = int(time.time())
-    payload = _b64url_encode(
-        json.dumps({"sub": user_id, "iss": issuer, "iat": now, "exp": now + ttl_s}, separators=(",", ":")).encode("utf-8")
-    )
+    body: dict[str, object] = {"sub": user_id, "iss": issuer, "iat": now, "exp": now + ttl_s}
+    if email:
+        body["email"] = email
+    payload = _b64url_encode(json.dumps(body, separators=(",", ":")).encode("utf-8"))
     signing_input = f"{header}.{payload}".encode("ascii")
     sig = _b64url_encode(hmac.new(secret.encode("utf-8"), signing_input, hashlib.sha256).digest())
     return f"{header}.{payload}.{sig}"

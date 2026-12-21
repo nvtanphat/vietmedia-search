@@ -6,7 +6,7 @@ from sqlalchemy.orm import Session
 
 from backend.api.schemas import QARequest, QAResponseOut
 from backend.db import get_db
-from backend.services.ai_runtime import InferenceTimeoutError
+from backend.services.ai_runtime import InferenceQueueFullError, InferenceTimeoutError
 from backend.services.auth import Principal, get_current_principal, require_workspace_role
 from backend.services.qa import execute_grounded_qa
 
@@ -35,6 +35,12 @@ def ask_visual_qa(
             asset_ids=body.asset_ids,
             top_k=body.top_k,
         )
+    except InferenceQueueFullError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=str(exc),
+            headers={"Retry-After": "2"},
+        ) from exc
     except InferenceTimeoutError as exc:
         raise HTTPException(status_code=status.HTTP_504_GATEWAY_TIMEOUT, detail=str(exc)) from exc
     return QAResponseOut(**res)

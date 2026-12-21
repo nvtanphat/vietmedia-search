@@ -76,22 +76,32 @@ class SiglipRetrievalEncoder:
         self.processor = None
         self.loaded_adapter_sha256 = None
 
-    def encode_images(self, image_paths: list[Path], batch_size: int | None = None) -> np.ndarray:
+    def encode_pil_images(self, images: list[Any], batch_size: int | None = None) -> np.ndarray:
+        """Encode in-memory PIL images using the locked processor and normalization contract."""
         if self.model is None or self.processor is None:
-            raise RuntimeError("Call load() before encode_images()")
+            raise RuntimeError("Call load() before encode_pil_images()")
+        if not images:
+            return np.zeros((0, self.config.embedding_dim), dtype=np.float32)
         import torch
-        from PIL import Image, ImageFile
 
-        ImageFile.LOAD_TRUNCATED_IMAGES = True
         bs = batch_size or self.config.batch_size
         chunks = []
-        for i in range(0, len(image_paths), bs):
-            imgs = [Image.open(p).convert("RGB") for p in image_paths[i : i + bs]]
+        for i in range(0, len(images), bs):
+            batch = [im.convert("RGB") for im in images[i : i + bs]]
             with torch.inference_mode():
-                inp = self.processor(images=imgs, return_tensors="pt").to(self.device)
+                inp = self.processor(images=batch, return_tensors="pt").to(self.device)
                 feat = unwrap_feature_tensor(self.model.get_image_features(**inp)).float()
                 chunks.append(feat.cpu().numpy())
         return validate_and_normalize_embeddings(np.concatenate(chunks, axis=0), expected_dim=self.config.embedding_dim)
+
+    def encode_images(self, image_paths: list[Path], batch_size: int | None = None) -> np.ndarray:
+        if self.model is None or self.processor is None:
+            raise RuntimeError("Call load() before encode_images()")
+        from PIL import Image, ImageFile
+
+        ImageFile.LOAD_TRUNCATED_IMAGES = True
+        imgs = [Image.open(p).convert("RGB") for p in image_paths]
+        return self.encode_pil_images(imgs, batch_size=batch_size)
 
     def encode_texts(
         self,

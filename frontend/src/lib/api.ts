@@ -1,9 +1,11 @@
 import type {
   AssetDetail,
+  AuthTokenResponse,
   JobStatus,
   QAResponse,
   SearchResponse,
   UploadIntentResponse,
+  UserProfile,
   Workspace,
 } from "./types";
 
@@ -25,7 +27,9 @@ export function getStoredToken(): string {
 
 export function setStoredToken(token: string): void {
   if (typeof window !== "undefined") {
-    window.localStorage.setItem("vms_bearer_token", token.trim());
+    const clean = token.trim();
+    if (clean) window.localStorage.setItem("vms_bearer_token", clean);
+    else window.localStorage.removeItem("vms_bearer_token");
   }
 }
 
@@ -36,8 +40,15 @@ export function getStoredWorkspaceId(): string {
 
 export function setStoredWorkspaceId(id: string): void {
   if (typeof window !== "undefined") {
-    window.localStorage.setItem("vms_workspace_id", id.trim());
+    const clean = id.trim();
+    if (clean) window.localStorage.setItem("vms_workspace_id", clean);
+    else window.localStorage.removeItem("vms_workspace_id");
   }
+}
+
+export function clearStoredSession(): void {
+  setStoredToken("");
+  setStoredWorkspaceId("");
 }
 
 async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
@@ -65,6 +76,11 @@ async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
 
 export const api = {
   healthReady: () => apiFetch<{ status: string; checks: Record<string, string> }>("/health/ready"),
+  register: (body: { email: string; password: string; display_name: string; workspace_name?: string }) =>
+    apiFetch<AuthTokenResponse>("/v1/auth/register", { method: "POST", body: JSON.stringify(body) }),
+  login: (body: { email: string; password: string }) =>
+    apiFetch<AuthTokenResponse>("/v1/auth/login", { method: "POST", body: JSON.stringify(body) }),
+  me: () => apiFetch<{ user: UserProfile; workspaces: Workspace[] }>("/v1/auth/me"),
   listWorkspaces: () => apiFetch<Workspace[]>("/v1/workspaces"),
   createWorkspace: (name: string) =>
     apiFetch<Workspace>("/v1/workspaces", { method: "POST", body: JSON.stringify({ name }) }),
@@ -97,6 +113,10 @@ export const api = {
     }),
   getJob: (workspaceId: string, jobId: string) =>
     apiFetch<JobStatus>(`/v1/jobs/${jobId}?workspace_id=${encodeURIComponent(workspaceId)}`),
+  retryJob: (workspaceId: string, jobId: string) =>
+    apiFetch<JobStatus>(`/v1/jobs/${jobId}/retry?workspace_id=${encodeURIComponent(workspaceId)}`, {
+      method: "POST",
+    }),
   search: (body: {
     workspace_id: string;
     query: string;

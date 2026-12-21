@@ -41,28 +41,35 @@ class Settings(BaseSettings):
     redis_url: str = "redis://redis:6379/0"
     search_cache_ttl_s: int = 120
 
-    # AuthZ (HMAC-SHA256 JWT secret; empty disables insecure fallback unless explicitly testing)
+    # AuthZ (HMAC-SHA256 JWT secret; always fails closed when empty or missing token)
     auth_jwt_secret: str = ""
     auth_jwt_algorithm: str = "HS256"
     auth_jwt_issuer: str = "vietmedia-search"
-    auth_require_token: bool = True
+    auth_token_ttl_s: int = Field(default=86400, ge=300, le=7 * 86400)
 
-    # Locked AI release bundle
+    # Locked AI release bundle & single-owner serving
     release_lock_path: Path = Path("configs/releases/release_lock.json")
     release_base_dir: Path = Path(".")
+    ai_service_url: str = ""
+    ai_service_token: str = ""
     ai_device: str = "cuda"
-    ai_inference_timeout_s: float = 60.0
-    ai_gpu_concurrency: int = 1
+    ai_inference_timeout_s: float = Field(default=60.0, gt=0.0)
+    ai_gpu_concurrency: int = Field(default=1, ge=1, le=8)
+    ai_queue_max_size: int = Field(default=8, ge=0, le=256)
     ai_verify_adapter_files: bool = True
     ai_enable_local_load: bool = True
 
-    # Upload / ingest limits
+    # Optional derived extraction (disabled by default until OCR quality is benchmarked)
+    enable_ocr: bool = False
+
+    # Upload / ingest / reliability limits
     max_upload_bytes: int = Field(default=500 * 1024 * 1024, gt=0)
     max_video_duration_ms: int = Field(default=30 * 60 * 1000, gt=0)
     max_top_k: int = Field(default=100, ge=1, le=500)
     default_top_k: int = Field(default=10, ge=1, le=100)
     job_max_attempts: int = Field(default=3, ge=1, le=10)
     job_lease_seconds: int = Field(default=300, ge=30)
+    outbox_lock_seconds: int = Field(default=60, ge=10)
 
     def cors_origin_list(self) -> list[str]:
         return [o.strip() for o in self.cors_origins.split(",") if o.strip()]

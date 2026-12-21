@@ -46,15 +46,18 @@ class _FakeStore:
 
 
 class _FakeQdrant:
-    def __init__(self, hits: list[dict] | None = None) -> None:
+    def __init__(self, hits: list[dict] | None = None, *, fail: bool = False) -> None:
         self.hits = hits or []
+        self.fail = fail
 
     def search_vectors(self, **kwargs) -> list[dict]:
+        if self.fail:
+            raise ConnectionError("qdrant down")
         ws = kwargs["workspace_id"]
         return [h for h in self.hits if h["payload"].get("workspace_id") == ws]
 
     def healthcheck(self) -> bool:
-        return True
+        return not self.fail
 
 
 class _FakeRuntime:
@@ -206,6 +209,37 @@ class TestBackendAPI(unittest.TestCase):
             events = list(db.scalars(select(OutboxEvent)))
             self.assertEqual([e.event_type for e in events], ["asset.ingest", "asset.reindex", "asset.delete"])
 
+    def test_auth_register_login_me_flow(self) -> None:
+        reg = self.client.post(
+            "/v1/auth/register",
+            json={"email": "alice@example.com", "password": "Password123!", "display_name": "Alice"},
+        )
+        self.assertEqual(reg.status_code, 201, reg.text)
+        token = reg.json()["access_token"]
+        self.assertEqual(len(reg.json()["workspaces"]), 1)
+
+        dup = self.client.post(
+            "/v1/auth/register",
+            json={"email": "alice@example.com", "password": "Password123!", "display_name": "Alice"},
+        )
+        self.assertEqual(dup.status_code, 409)
+
+        bad_login = self.client.post("/v1/auth/login", json={"email": "alice@example.com", "password": "wrong"})
+        self.assertEqual(bad_login.status_code, 401)
+
+        ok_login = self.client.post("/v1/auth/login", json={"email": "alice@example.com", "password": "Password123!"})
+        self.assertEqual(ok_login.status_code, 200)
+
+        me = self.client.get("/v1/auth/me", headers={"Authorization": f"Bearer {token}"})
+        self.assertEqual(me.status_code, 200)
+        self.assertEqual(me.json()["user"]["email"], "alice@example.com")
+
+    def test_health_ready_returns_503_when_runtime_not_ready(self) -> None:
+        self.runtime.ready = lambda: (False, {"status": "queue_saturated"})
+        ready = self.client.get("/health/ready")
+        self.assertEqual(ready.status_code, 503)
+        self.assertEqual(ready.json()["checks"]["ai_runtime"], "queue_saturated")
+
     def test_search_rechecks_pg_acl_and_keeps_contiguous_ranks(self) -> None:
         ws = self._create_workspace(self.alice)
         with self.Session() as db:
@@ -231,6 +265,16 @@ class TestBackendAPI(unittest.TestCase):
         self.assertEqual(len(items), 1)
         self.assertEqual(items[0]["asset_id"], a1_id)
         self.assertEqual(items[0]["rank"], 1)
+        self.assertEqual(res.json()["lexical_sources"], ["filename"])
+        self.assertIsNone(res.json()["degraded_reason"])
+
+        # Qdrant outage degrades cleanly and reports reason
+        self.qdrant.fail = True
+        deg = self.client.post("/v1/search", json={"workspace_id": ws, "query": "báo cáo", "mode": "hybrid", "top_k": 5}, headers=self.alice)
+        self.assertEqual(deg.status_code, 200)
+        self.assertTrue(deg.json()["degraded"])
+        self.assertEqual(deg.json()["degraded_reason"], "qdrant_unavailable")
+        self.qdrant.fail = False
 
         # QA insufficient evidence when Bob asks in an empty workspace
         ws_bob = self._create_workspace(self.bob, "Bob")
@@ -256,6 +300,15 @@ class TestBackendAPI(unittest.TestCase):
         qa_refuse = self.client.post("/v1/qa", json={"workspace_id": ws, "question": "Không có?", "asset_ids": [a1_id]}, headers=self.alice)
         self.assertEqual(qa_refuse.status_code, 200)
         self.assertEqual(qa_refuse.json()["citations"], [])
+
+        # Model claiming 'answered' with ZERO valid citations must NOT fabricate citations!
+        self.runtime.qa_response = QAResponse(status="answered", answer_vi="Bịa?", cited_evidence_ids=[])
+        qa_no_cite = self.client.post("/v1/qa", json={"workspace_id": ws, "question": "Có không?", "asset_ids": [a1_id]}, headers=self.alice)
+        self.assertEqual(qa_no_cite.status_code, 200)
+        self.assertEqual(qa_no_cite.json()["status"], "invalid_output")
+        self.assertEqual(qa_no_cite.json()["citations"], [])
+        self.assertFalse(qa_no_cite.json()["schema_valid"])
+        self.assertEqual(qa_no_cite.json()["validation_error"], "missing_valid_citations")
 
 
 if __name__ == "__main__":

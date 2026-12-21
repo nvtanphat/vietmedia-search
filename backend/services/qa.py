@@ -1,4 +1,4 @@
-"""Grounded Visual QA service reusing Qwen3VLAdapter and Option C citation validation."""
+"""Grounded Visual QA service reusing Qwen3VLAdapter and strict no-fabrication citation rules."""
 from __future__ import annotations
 
 import tempfile
@@ -11,7 +11,6 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from backend.db import Asset, AssetVersion, Segment
-from backend.services.ai_runtime import AIRuntime
 from backend.services.search import execute_search
 from backend.storage import ObjectStore, QdrantStore
 from src.vietmedia.grounding.validation import EvidenceItem
@@ -22,18 +21,24 @@ def execute_grounded_qa(
     db: Session,
     store: ObjectStore,
     qdrant: QdrantStore,
-    runtime: AIRuntime,
+    runtime: Any,
     *,
     workspace_id: str,
     question_vi: str,
     asset_ids: list[str] | None = None,
     top_k: int = 2,
 ) -> dict[str, Any]:
-    """Answer a Vietnamese visual question strictly from ACL-verified workspace media."""
+    """Answer a Vietnamese visual question strictly from ACL-verified workspace media.
+
+    NEVER fabricates citations when the model omits valid evidence references.
+    """
     request_id = str(uuid.uuid4())
     resolved_assets: list[Asset] = []
+    seen_ids: set[str] = set()
     if asset_ids:
         for aid in asset_ids[:4]:
+            if aid in seen_ids:
+                continue
             asset = db.scalar(
                 select(Asset).where(
                     Asset.id == aid,
@@ -44,6 +49,7 @@ def execute_grounded_qa(
             if asset is None:
                 raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"asset_not_found:{aid}")
             resolved_assets.append(asset)
+            seen_ids.add(aid)
         qa_mode = "QA-S"
     else:
         search_res = execute_search(
@@ -57,10 +63,17 @@ def execute_grounded_qa(
             mode="hybrid",
         )
         for hit in search_res["results"]:
-            asset = db.get(Asset, hit["asset_id"])
+            aid = hit["asset_id"]
+            if aid in seen_ids:
+                continue
+            asset = db.get(Asset, aid)
             if asset is not None and asset.workspace_id == workspace_id and asset.deleted_at is None:
                 resolved_assets.append(asset)
+                seen_ids.add(aid)
         qa_mode = "QA-C0"
+
+    model_version = f"{runtime.lock_spec.qa.model_id}@{runtime.lock_spec.qa.model_revision[:8]}"
+    adapter_sha = runtime.lock_spec.qa.adapter.sha256 if runtime.lock_spec.qa.adapter else None
 
     if not resolved_assets:
         return {
@@ -69,8 +82,11 @@ def execute_grounded_qa(
             "qa_mode": qa_mode,
             "answer_vi": "Không tìm thấy tài nguyên media phù hợp trong không gian làm việc để trả lời câu hỏi này.",
             "citations": [],
-            "model_version": f"{runtime.lock_spec.qa.model_id}@{runtime.lock_spec.qa.model_revision[:8]}",
-            "adapter_sha256": runtime.lock_spec.qa.adapter.sha256 if runtime.lock_spec.qa.adapter else None,
+            "schema_valid": True,
+            "validation_error": None,
+            "semantic_claim_support_status": "unannotated_not_evaluated",
+            "model_version": model_version,
+            "adapter_sha256": adapter_sha,
             "latency_ms": 0.0,
         }
 
@@ -114,8 +130,11 @@ def execute_grounded_qa(
                 "qa_mode": qa_mode,
                 "answer_vi": "Không có hình ảnh hợp lệ để trả lời câu hỏi này.",
                 "citations": [],
-                "model_version": f"{runtime.lock_spec.qa.model_id}@{runtime.lock_spec.qa.model_revision[:8]}",
-                "adapter_sha256": runtime.lock_spec.qa.adapter.sha256 if runtime.lock_spec.qa.adapter else None,
+                "schema_valid": True,
+                "validation_error": None,
+                "semantic_claim_support_status": "unannotated_not_evaluated",
+                "model_version": model_version,
+                "adapter_sha256": adapter_sha,
                 "latency_ms": 0.0,
             }
 
@@ -126,22 +145,35 @@ def execute_grounded_qa(
             qa_mode=qa_mode,
             annotated_relevant_sources={e.source_image_id for e in evidence},
         )
+        out_status = resp.status
+        out_answer = resp.answer_vi
+        validation_error = resp.validation_error
+        schema_valid = resp.validation_error is None
+        citations: list[dict[str, Any]] = []
+
         if resp.status == "answered":
-            cited_ids = [cid for cid in resp.cited_evidence_ids if cid in citation_meta]
-            if not cited_ids:
-                cited_ids = [ev.evidence_id for ev in evidence]
-            citations = [{"evidence_id": cid, **citation_meta[cid]} for cid in cited_ids]
-        else:
-            citations = []
+            # Strictly keep only citations actually referenced by the model AND present in supplied evidence.
+            seen_cites: set[str] = set()
+            for cid in resp.cited_evidence_ids:
+                if cid in citation_meta and cid not in seen_cites:
+                    citations.append({"evidence_id": cid, **citation_meta[cid]})
+                    seen_cites.add(cid)
+            if not citations:
+                out_status = "invalid_output"
+                out_answer = ""
+                schema_valid = False
+                validation_error = validation_error or "missing_valid_citations"
+
         return {
             "request_id": request_id,
-            "status": resp.status,
+            "status": out_status,
             "qa_mode": qa_mode,
-            "answer_vi": resp.answer_vi,
+            "answer_vi": out_answer,
             "citations": citations,
-            "schema_valid": resp.validation_error is None,
+            "schema_valid": schema_valid,
+            "validation_error": validation_error,
             "semantic_claim_support_status": "unannotated_not_evaluated",
-            "model_version": f"{runtime.lock_spec.qa.model_id}@{runtime.lock_spec.qa.model_revision[:8]}",
-            "adapter_sha256": runtime.lock_spec.qa.adapter.sha256 if runtime.lock_spec.qa.adapter else None,
+            "model_version": model_version,
+            "adapter_sha256": adapter_sha,
             "latency_ms": round(resp.latency_ms, 2),
         }

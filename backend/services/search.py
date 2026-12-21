@@ -2,14 +2,15 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 import time
+from collections import defaultdict
 from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from backend.db import Artifact, Asset, AssetVersion, SearchRun, Segment
-from backend.services.ai_runtime import AIRuntime
 from backend.storage import ObjectStore, QdrantStore
 from src.vietmedia.retrieval import (
     VietnameseBM25Index,
@@ -18,12 +19,15 @@ from src.vietmedia.retrieval import (
     rrf_fuse_rankings,
 )
 
+logger = logging.getLogger(__name__)
+_LEXICAL_MODALITIES = ("ocr", "caption", "transcript")
+
 
 def execute_search(
     db: Session,
     store: ObjectStore,
     qdrant: QdrantStore,
-    runtime: AIRuntime,
+    runtime: Any,
     *,
     workspace_id: str,
     query_vi: str,
@@ -41,6 +45,7 @@ def execute_search(
     dense_hits: list[dict[str, Any]] = []
     cache_hit = False
     degraded = False
+    degraded_reason: str | None = None
     if mode in ("dense", "hybrid"):
         qvec, cache_hit = runtime.encode_query_text(query_vi)
         try:
@@ -52,42 +57,60 @@ def execute_search(
                 limit=min(100, top_k * 5),
                 target_kind=target_kind,
             )
-        except Exception:
+        except Exception as exc:
+            logger.warning("qdrant_search_failed workspace=%s gen=%s err=%s", workspace_id, generation, exc)
             degraded = True
+            degraded_reason = "qdrant_unavailable"
             dense_hits = []
 
-    # 2. Lexical branch (Vietnamese BM25 over derived OCR/caption/transcript + filenames)
+    # 2. Lexical branch (Vietnamese BM25 with single batched Artifact query — no N+1)
     bm25_ranked: list[tuple[str, float]] = []
     seg_to_asset: dict[str, str] = {}
-    seg_meta: dict[str, dict[str, Any]] = {}
+    lexical_sources_used: set[str] = set()
     if mode in ("bm25", "hybrid"):
-        q_assets = select(Asset, AssetVersion, Segment).join(
-            AssetVersion, AssetVersion.asset_id == Asset.id
-        ).join(
-            Segment, Segment.asset_version_id == AssetVersion.id
-        ).where(
-            Asset.workspace_id == workspace_id,
-            Asset.deleted_at.is_(None),
-            Asset.status == "READY",
-            Segment.generation == generation,
+        q_assets = (
+            select(Asset, Segment)
+            .join(AssetVersion, AssetVersion.asset_id == Asset.id)
+            .join(Segment, Segment.asset_version_id == AssetVersion.id)
+            .where(
+                Asset.workspace_id == workspace_id,
+                Asset.deleted_at.is_(None),
+                Asset.status == "READY",
+                Segment.generation == generation,
+            )
         )
         if target_kind in ("image", "video"):
             q_assets = q_assets.where(Asset.kind == target_kind)
         rows = list(db.execute(q_assets).all())
+        seg_ids = [seg.id for _asset, seg in rows]
+
+        artifacts_by_seg: dict[str, list[tuple[str, str]]] = defaultdict(list)
+        if seg_ids:
+            art_rows = db.execute(
+                select(Artifact.segment_id, Artifact.modality, Artifact.text_content).where(
+                    Artifact.segment_id.in_(seg_ids),
+                    Artifact.modality.in_(_LEXICAL_MODALITIES),
+                    Artifact.text_content.is_not(None),
+                )
+            ).all()
+            for sid, mod, txt in art_rows:
+                if txt and txt.strip():
+                    artifacts_by_seg[sid].append((mod, txt.strip()))
+
         doc_ids: list[str] = []
         texts: list[str] = []
-        for asset, _ver, seg in rows:
-            art_texts = [
-                a.text_content
-                for a in db.scalars(select(Artifact).where(Artifact.segment_id == seg.id, Artifact.text_content.is_not(None)))
-                if a.text_content
-            ]
-            combined = " ".join([asset.filename, *art_texts]).strip()
+        for asset, seg in rows:
+            extra_texts = []
+            for mod, txt in artifacts_by_seg.get(seg.id, []):
+                extra_texts.append(txt)
+                lexical_sources_used.add(mod)
+            if asset.filename:
+                lexical_sources_used.add("filename")
+            combined = " ".join([asset.filename, *extra_texts]).strip()
             if combined:
                 doc_ids.append(seg.id)
                 texts.append(combined)
                 seg_to_asset[seg.id] = asset.id
-                seg_meta[seg.id] = {"asset": asset, "seg": seg}
         if doc_ids:
             bm25 = VietnameseBM25Index(doc_ids, texts)
             bm25_ranked = bm25.search(query_vi, top_k=min(100, top_k * 5))
@@ -129,6 +152,7 @@ def execute_search(
         sid = h["payload"].get("segment_id")
         if aid and sid and aid not in dense_best_seg:
             dense_best_seg[aid] = sid
+
     for asset_id, score in fused:
         asset = db.scalar(
             select(Asset).where(
@@ -155,18 +179,20 @@ def execute_search(
                 thumb_url = store.presign_get(seg.thumbnail_key)
             except Exception:
                 thumb_url = None
+        indexing_mode = "whole_clip" if asset.kind == "video" else "image"
         results.append(
             {
                 "asset_id": asset.id,
                 "segment_id": seg.id if seg else None,
                 "filename": asset.filename,
                 "kind": asset.kind,
+                "indexing_mode": indexing_mode,
                 "start_ms": seg.start_ms if seg else None,
                 "end_ms": seg.end_ms if seg else None,
                 "rank": len(results) + 1,
                 "ranking_score": round(float(score), 6),
                 "thumbnail_url": thumb_url,
-                "evidence": [{"type": "visual", "segment_id": seg.id}] if seg else [],
+                "evidence": [{"type": "visual", "segment_id": seg.id, "indexing_mode": indexing_mode}] if seg else [],
             }
         )
 
@@ -189,6 +215,8 @@ def execute_search(
         "index_generation": generation,
         "routed_intent": routed,
         "degraded": degraded,
+        "degraded_reason": degraded_reason,
+        "lexical_sources": sorted(lexical_sources_used),
         "results": results,
         "latency_ms": {"total": round(total_ms, 2), "retrieval": round(retrieval_ms, 2), "rerank": 0.0},
     }

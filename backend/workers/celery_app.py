@@ -1,4 +1,4 @@
-"""Celery application with dedicated CPU/GPU queues, acks_late, and Redis broker."""
+"""Celery application routing all tasks through CPU workers (GPU owned solely by ai-service)."""
 from __future__ import annotations
 
 from celery import Celery
@@ -20,14 +20,19 @@ celery_app.conf.update(
     worker_prefetch_multiplier=1,
     task_reject_on_worker_lost=True,
     task_routes={
-        "backend.workers.tasks.ingest_asset_task": {"queue": "gpu"},
+        "backend.workers.tasks.ingest_asset_task": {"queue": "cpu"},
         "backend.workers.tasks.delete_asset_purge_task": {"queue": "cpu"},
         "backend.workers.tasks.dispatch_outbox_task": {"queue": "cpu"},
+        "backend.workers.tasks.recover_expired_leases_task": {"queue": "cpu"},
     },
     beat_schedule={
         "dispatch-outbox-every-5s": {
             "task": "backend.workers.tasks.dispatch_outbox_task",
             "schedule": 5.0,
-        }
+        },
+        "recover-expired-leases-every-60s": {
+            "task": "backend.workers.tasks.recover_expired_leases_task",
+            "schedule": 60.0,
+        },
     },
 )

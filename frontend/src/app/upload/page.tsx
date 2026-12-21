@@ -76,6 +76,19 @@ export default function UploadPage() {
     }
   };
 
+  const retryEntry = async (idx: number) => {
+    const entry = entries[idx];
+    const ws = getStoredWorkspaceId();
+    if (!entry?.job || !ws) return;
+    try {
+      const job = await api.retryJob(ws, entry.job.id);
+      updateEntry(idx, { job, phase: job.state, error: undefined });
+      void pollJob(ws, job.id, idx);
+    } catch (err) {
+      updateEntry(idx, { error: err instanceof Error ? err.message : "Không retry được job." });
+    }
+  };
+
   return (
     <div className="max-w-3xl mx-auto space-y-6">
       <header>
@@ -116,6 +129,15 @@ export default function UploadPage() {
               </div>
               {entry.error && <p className="text-xs text-rose-300">{entry.error}</p>}
               {entry.job?.last_error && <p className="text-xs text-rose-300">{entry.job.last_error}</p>}
+              {entry.job?.retryable && entry.job.state.startsWith("FAILED") && (
+                <button
+                  type="button"
+                  onClick={() => void retryEntry(idx)}
+                  className="text-xs px-2.5 py-1 rounded-md border border-ink-700 text-ink-200 hover:bg-ink-800"
+                >
+                  Thử lại
+                </button>
+              )}
             </div>
           ))}
         </div>

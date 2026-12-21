@@ -11,10 +11,10 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from backend.api.routes import assets, health, jobs, qa, search, workspaces
+from backend.api.routes import assets, auth, health, jobs, qa, search, workspaces
 from backend.config import Settings, get_settings
 from backend.db import create_db_engine
-from backend.services.ai_runtime import AIRuntime
+from backend.services.ai_client import build_runtime
 from backend.storage import ObjectStore, QdrantStore
 
 logger = logging.getLogger("vietmedia.api")
@@ -53,7 +53,7 @@ def create_app(
     elif skip_runtime_init:
         app.state.runtime = None
     else:
-        app.state.runtime = AIRuntime(cfg)
+        app.state.runtime = build_runtime(cfg)
 
     app.add_middleware(
         CORSMiddleware,
@@ -80,6 +80,7 @@ def create_app(
         return response
 
     app.include_router(health.router)
+    app.include_router(auth.router)
     app.include_router(workspaces.router)
     app.include_router(assets.router)
     app.include_router(jobs.router)

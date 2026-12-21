@@ -12,6 +12,7 @@ from .models import (
     OutboxEvent,
     SearchRun,
     Segment,
+    User,
     Workspace,
 )
 
@@ -28,6 +29,7 @@ __all__ = [
     "OutboxEvent",
     "SearchRun",
     "Segment",
+    "User",
     "Workspace",
     "create_db_engine",
     "get_db",

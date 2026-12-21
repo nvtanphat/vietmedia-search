@@ -1,11 +1,25 @@
 export type MediaKind = "image" | "video";
 
+export interface UserProfile {
+  id: string;
+  email: string;
+  display_name: string;
+}
+
 export interface Workspace {
   id: string;
   name: string;
   quota_bytes: number;
   role: "owner" | "editor" | "viewer";
   created_at: string;
+}
+
+export interface AuthTokenResponse {
+  access_token: string;
+  token_type: string;
+  expires_in_s: number;
+  user: UserProfile;
+  workspaces: Workspace[];
 }
 
 export interface SegmentSummary {
@@ -64,12 +78,13 @@ export interface SearchResultItem {
   segment_id: string | null;
   filename: string;
   kind: MediaKind;
+  indexing_mode: string;
   start_ms: number | null;
   end_ms: number | null;
   rank: number;
   ranking_score: number;
   thumbnail_url: string | null;
-  evidence: Array<{ type: string; segment_id?: string }>;
+  evidence: Array<{ type: string; segment_id?: string; indexing_mode?: string }>;
 }
 
 export interface SearchResponse {
@@ -77,6 +92,8 @@ export interface SearchResponse {
   index_generation: string;
   routed_intent: string;
   degraded: boolean;
+  degraded_reason: string | null;
+  lexical_sources: string[];
   results: SearchResultItem[];
   latency_ms: { total: number; retrieval: number; rerank: number };
 }
@@ -93,11 +110,12 @@ export interface CitationItem {
 
 export interface QAResponse {
   request_id: string;
-  status: "answered" | "insufficient_evidence" | "degraded" | "invalid_output";
+  status: "answered" | "insufficient_evidence" | "refused" | "invalid_output" | "generation_error";
   qa_mode: string;
   answer_vi: string;
   citations: CitationItem[];
   schema_valid: boolean | null;
+  validation_error: string | null;
   semantic_claim_support_status: string;
   model_version: string;
   adapter_sha256: string | null;

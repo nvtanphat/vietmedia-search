@@ -1,6 +1,9 @@
 name: vietmedia-search
 
-x-backend-env: &backend-env
+# Single-GPU-owner architecture:
+# - `ai-service` (profile: gpu) is the ONLY process that loads SigLIP-2 + Qwen3-VL-8B.
+# - `api` and `worker-cpu` stay lightweight CPU processes calling `ai-service` over HTTP.
+x-common-env: &common-env
   VMS_ENVIRONMENT: ${VMS_ENVIRONMENT:-production}
   VMS_DATABASE_URL: ${VMS_DATABASE_URL:-postgresql+psycopg://vietmedia:vietmedia@postgres:5432/vietmedia}
   VMS_S3_ENDPOINT_URL: ${VMS_S3_ENDPOINT_URL:-http://minio:9000}
@@ -18,9 +21,12 @@ x-backend-env: &backend-env
   VMS_CORS_ORIGINS: ${VMS_CORS_ORIGINS:-http://localhost:3000}
   VMS_RELEASE_LOCK_PATH: /release/release_lock.json
   VMS_RELEASE_BASE_DIR: /release
-  VMS_AI_DEVICE: ${VMS_AI_DEVICE:-cpu}
-  VMS_AI_VERIFY_ADAPTER_FILES: ${VMS_AI_VERIFY_ADAPTER_FILES:-true}
-  VMS_AI_ENABLE_LOCAL_LOAD: ${VMS_AI_ENABLE_LOCAL_LOAD:-false}
+  VMS_AI_SERVICE_URL: ${VMS_AI_SERVICE_URL:-http://ai-service:8100}
+  VMS_AI_SERVICE_TOKEN: ${VMS_AI_SERVICE_TOKEN:-}
+  VMS_AI_INFERENCE_TIMEOUT_S: ${VMS_AI_INFERENCE_TIMEOUT_S:-60}
+  VMS_AI_GPU_CONCURRENCY: ${VMS_AI_GPU_CONCURRENCY:-1}
+  VMS_AI_QUEUE_MAX_SIZE: ${VMS_AI_QUEUE_MAX_SIZE:-8}
+  VMS_ENABLE_OCR: ${VMS_ENABLE_OCR:-false}
 
 services:
   postgres:
@@ -103,18 +109,53 @@ services:
       context: ..
       dockerfile: backend/Dockerfile.api
     command: ["alembic", "-c", "backend/migrations/alembic.ini", "upgrade", "head"]
-    environment: *backend-env
+    environment: *common-env
     depends_on:
       postgres:
         condition: service_healthy
     restart: "no"
+
+  ai-service:
+    profiles: ["gpu"]
+    build:
+      context: ..
+      dockerfile: backend/Dockerfile.worker
+      target: gpu
+    restart: unless-stopped
+    command: ["uvicorn", "backend.serving.app:get_serving_app", "--factory", "--host", "0.0.0.0", "--port", "8100"]
+    environment:
+      VMS_RELEASE_LOCK_PATH: /release/release_lock.json
+      VMS_RELEASE_BASE_DIR: /release
+      VMS_AI_DEVICE: ${VMS_AI_DEVICE:-cuda}
+      VMS_AI_ENABLE_LOCAL_LOAD: "true"
+      VMS_AI_VERIFY_ADAPTER_FILES: "true"
+      VMS_AI_SERVICE_TOKEN: ${VMS_AI_SERVICE_TOKEN:-}
+      VMS_AI_INFERENCE_TIMEOUT_S: ${VMS_AI_INFERENCE_TIMEOUT_S:-60}
+      VMS_AI_GPU_CONCURRENCY: ${VMS_AI_GPU_CONCURRENCY:-1}
+      VMS_AI_QUEUE_MAX_SIZE: ${VMS_AI_QUEUE_MAX_SIZE:-8}
+    volumes:
+      - ${VMS_RELEASE_BUNDLE_HOST_DIR:-../releases/vms-v2.1-g4-locked-fullcorpus-16119}:/release:ro
+      - hf_cache:/home/vms/.cache/huggingface
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8100/health/live', timeout=3)"]
+      interval: 20s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
 
   api:
     build:
       context: ..
       dockerfile: backend/Dockerfile.api
     restart: unless-stopped
-    environment: *backend-env
+    environment: *common-env
     ports:
       - "127.0.0.1:8000:8000"
     volumes:
@@ -141,38 +182,9 @@ services:
       dockerfile: backend/Dockerfile.worker
       target: cpu
     restart: unless-stopped
-    environment: *backend-env
+    environment: *common-env
     volumes:
       - ${VMS_RELEASE_BUNDLE_HOST_DIR:-../releases/vms-v2.1-g4-locked-fullcorpus-16119}:/release:ro
-    depends_on:
-      migrate:
-        condition: service_completed_successfully
-      minio-init:
-        condition: service_completed_successfully
-      redis:
-        condition: service_healthy
-
-  worker-gpu:
-    profiles: ["gpu"]
-    build:
-      context: ..
-      dockerfile: backend/Dockerfile.worker
-      target: gpu
-    restart: unless-stopped
-    environment:
-      <<: *backend-env
-      VMS_AI_DEVICE: cuda
-      VMS_AI_ENABLE_LOCAL_LOAD: "true"
-    volumes:
-      - ${VMS_RELEASE_BUNDLE_HOST_DIR:-../releases/vms-v2.1-g4-locked-fullcorpus-16119}:/release:ro
-      - hf_cache:/home/vms/.cache/huggingface
-    deploy:
-      resources:
-        reservations:
-          devices:
-            - driver: nvidia
-              count: all
-              capabilities: [gpu]
     depends_on:
       migrate:
         condition: service_completed_successfully
@@ -190,7 +202,7 @@ services:
       target: cpu
     restart: unless-stopped
     command: ["celery", "-A", "backend.workers.celery_app:celery_app", "beat", "--loglevel=INFO"]
-    environment: *backend-env
+    environment: *common-env
     depends_on:
       redis:
         condition: service_healthy

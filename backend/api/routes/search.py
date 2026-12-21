@@ -6,7 +6,7 @@ from sqlalchemy.orm import Session
 
 from backend.api.schemas import SearchRequest, SearchResponse
 from backend.db import get_db
-from backend.services.ai_runtime import InferenceTimeoutError
+from backend.services.ai_runtime import InferenceQueueFullError, InferenceTimeoutError
 from backend.services.auth import Principal, get_current_principal, require_workspace_role
 from backend.services.search import execute_search
 
@@ -36,6 +36,12 @@ def search_media(
             top_k=body.top_k,
             mode=body.mode,
         )
+    except InferenceQueueFullError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=str(exc),
+            headers={"Retry-After": "2"},
+        ) from exc
     except InferenceTimeoutError as exc:
         raise HTTPException(status_code=status.HTTP_504_GATEWAY_TIMEOUT, detail=str(exc)) from exc
     return SearchResponse(**res)

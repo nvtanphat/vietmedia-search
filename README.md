@@ -15,7 +15,7 @@ Vietnamese multimodal retrieval (text-to-image, text-to-video) and grounded info
 | **G2** | Retrieval baselines | **PASS** | OpenViIC dev (`2,006` images / `9,976` queries), MSVD-Vi dev (`188` clips / `940` queries). |
 | **G3** | Ablations, QLoRA & Retrieval FT | **PASS / LOCKED** | **Retrieval:** `R2_dual_lora` (`caps=4, lr=1e-4`, ep2) hits `R@1=0.6489` (`+13.40%`), `R@10=0.9043` on MSVD-Vi dev (`188/940`). **QA:** promoted `FullCorpus_final` (`16,119` eligible QA: `single=0.7861`, `paper_ANLS=0.7050`, `EM=0.5533`, `dev_60=0.7104`, latency `-17.4%`), keeping `ExpA_final` (`val_300=0.7084`, `multi=0.6658`) as rollback. |
 | **G4** | Frozen test & release bundle | **PASS** | **Retrieval frozen test:** `MSVD-Vi` **`R@1=67.20%`**, `UIT-OpenViIC` official test (zero-shot) T2I **`R@1=39.49%`** / I2T **`R@1=58.42%`**; serving parity FP16 vs FP32 cosine **`1.000000` / `0.999998`**. **QA frozen test (`50` items):** overall **ANLS `0.7447`**, **Paper ANLS `0.7470`**, `F1=0.7662`, `EM=0.5400`, `single=0.8760`, `multi=0.6134`, `100%` structural validity. Portable release bundle verified. |
-| **G5** | Backend, Frontend & Packaging | **SOURCE READY** | FastAPI, PostgreSQL/Alembic, Qdrant, MinIO, Redis/Celery, Next.js 15 studio UI, Dockerfiles, Compose, and GitHub Actions CI implemented with zero mock/fake AI responses. Local Docker startup pending G6. |
+| **G5** | Backend, Frontend & Packaging | **SOURCE READY** | Single-GPU-owner `ai-service` + bounded queue/deadline backpressure, CPU-only `api`/`worker-cpu`, atomic job claims/lease recovery/outbox, strict no-fabrication QA citations, honest whole-clip video indexing (`4f mean`), scrypt+JWT AuthZ (`/v1/auth/*`), Next.js `15.5.12` studio UI with lockfile, Docker Compose, and CI. Local Docker E2E pending G6. |
 | **G6** | Local Docker E2E & Hardening | Pending | Scheduled for local deployment validation (live upload/ingest/search/QA, load/security checks, ANN parity). |
 
 ## Models & Datasets
@@ -149,11 +149,12 @@ src/vietmedia/          # Shared AI core (imported directly by API & workers)
 backend/                # G5 production modular monolith
   api/                  # FastAPI entrypoint, Pydantic v2 schemas, versioned /v1/* routes, /health/*, /metrics
   db/                   # SQLAlchemy 2.0 portable schema (workspaces, ACL, assets, segments, jobs, outbox)
-  migrations/           # Alembic migrations (0001_initial_schema)
+  migrations/           # Alembic migrations (0001_initial_schema, 0002_auth_users_and_outbox_leases)
+  serving/              # Single-GPU-owner internal FastAPI AI service (SigLIP-2 + Qwen3-VL-8B)
   storage/              # MinIO/S3 presigned object store + versioned Qdrant named-vector store
-  services/             # JWT HS256 AuthZ, AIRuntime (ReleaseLock + timeout + cache), ingest, hybrid search, QA
-  workers/              # Celery app + idempotent outbox/ingest/purge tasks
-frontend/               # Next.js 15 + React 19 + TypeScript studio UI (Search, Library, Upload, Visual QA)
+  services/             # scrypt+JWT AuthZ, AIRuntime/RemoteAIRuntime (bounded queue), ingest, hybrid search, QA
+  workers/              # Celery CPU workers + atomic claim, outbox dispatch, lease recovery, multi-gen purge
+frontend/               # Next.js 15.5.12 + React 19 + TypeScript studio UI (login/register, Search, Library, Upload, QA)
 infra/                  # docker-compose.yml + GPU override example
 .github/workflows/      # CI: ruff, compileall, unit/API tests, frontend typecheck/lint/build, Docker builds
 scripts/data/           # Data audit and canonical ordered corpus manifest builder
@@ -182,9 +183,9 @@ To start the full stack locally after preparing `.env` (copied from `.env.exampl
 ```powershell
 Copy-Item .env.example .env
 # Edit .env with strong POSTGRES_PASSWORD, VMS_S3_ACCESS_KEY, VMS_S3_SECRET_KEY, and VMS_AUTH_JWT_SECRET
-docker compose -f infra/docker-compose.yml up --build -d
-# Optional GPU worker:
 docker compose -f infra/docker-compose.yml --profile gpu up --build -d
+# CPU-only API/infra smoke (ai-service disabled; /health/ready reports 503 until ai-service runs):
+docker compose -f infra/docker-compose.yml up --build -d
 ```
 
 Secrets, `.env`, `runs/`, `data/`, `releases/`, and model weights are excluded from Git.

@@ -2,9 +2,11 @@
 
 Enforces:
 - Strict SHA-256 + adapter_config.json integrity verification (no silent fallback to base).
-- GPU concurrency bounding via Semaphore and explicit inference timeouts.
+- True bounded admission queue (immediate backpressure with InferenceQueueFullError).
+- Single deadline covering queue wait + execution; execution slot is released ONLY when
+  the underlying GPU call actually exits (never prematurely on caller timeout).
 - Immutable generation ID derived from the locked release_lock.json config hash.
-- Optional embedding cache keyed by (generation, text_hash) to cut repeated query latency.
+- Bounded LRU text embedding cache keyed by (generation, normalized_text_hash).
 """
 from __future__ import annotations
 
@@ -12,7 +14,7 @@ import hashlib
 import threading
 import time
 from collections import OrderedDict
-from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeoutError
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Callable, TypeVar
 
@@ -28,11 +30,15 @@ T = TypeVar("T")
 
 
 class InferenceTimeoutError(TimeoutError):
-    """Raised when an AI inference call exceeds the configured timeout budget."""
+    """Raised when an AI inference call exceeds its single queue+execution deadline."""
+
+
+class InferenceQueueFullError(RuntimeError):
+    """Raised immediately when inflight + queued GPU work reaches the bounded capacity."""
 
 
 class AIRuntime:
-    """Thread-safe lazy singleton owning both locked local models."""
+    """Thread-safe lazy singleton owning both locked local models inside a single process."""
 
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
@@ -43,8 +49,13 @@ class AIRuntime:
             base_dir=settings.release_base_dir,
         )
         self._init_lock = threading.Lock()
-        self._gpu_sem = threading.BoundedSemaphore(max(1, settings.ai_gpu_concurrency))
-        self._executor = ThreadPoolExecutor(max_workers=max(1, settings.ai_gpu_concurrency), thread_name_prefix="vms-gpu")
+        self._admit_cond = threading.Condition()
+        self._max_concurrency = max(1, settings.ai_gpu_concurrency)
+        self._max_queue = max(0, settings.ai_queue_max_size)
+        self._inflight = 0
+        self._queued = 0
+        self._shutdown = False
+        self._executor = ThreadPoolExecutor(max_workers=self._max_concurrency, thread_name_prefix="vms-gpu")
         self._retrieval: SiglipRetrievalEncoder | None = None
         self._qa: Qwen3VLAdapter | None = None
         self._text_cache: OrderedDict[str, np.ndarray] = OrderedDict()
@@ -84,18 +95,79 @@ class AIRuntime:
             return self._qa
 
     def _run_bounded(self, fn: Callable[[], T], timeout_s: float | None = None) -> T:
-        budget = timeout_s or self.settings.ai_inference_timeout_s
-        acquired = self._gpu_sem.acquire(timeout=budget)
-        if not acquired:
-            raise InferenceTimeoutError(f"GPU semaphore busy beyond {budget:.1f}s")
-        try:
-            future = self._executor.submit(fn)
+        budget = timeout_s if timeout_s is not None else self.settings.ai_inference_timeout_s
+        deadline = time.monotonic() + budget
+        max_total = self._max_concurrency + self._max_queue
+
+        with self._admit_cond:
+            if self._shutdown:
+                raise InferenceQueueFullError("AI runtime is shutting down")
+            if self._inflight + self._queued >= max_total:
+                raise InferenceQueueFullError(
+                    f"AI queue saturated (inflight={self._inflight}, queued={self._queued}, capacity={max_total})"
+                )
+            self._queued += 1
             try:
-                return future.result(timeout=budget)
-            except FuturesTimeoutError as exc:
-                raise InferenceTimeoutError(f"Inference timed out after {budget:.1f}s") from exc
-        finally:
-            self._gpu_sem.release()
+                while self._inflight >= self._max_concurrency:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0.0:
+                        raise InferenceTimeoutError(f"Timed out waiting in AI queue after {budget:.1f}s")
+                    if self._shutdown:
+                        raise InferenceQueueFullError("AI runtime is shutting down")
+                    self._admit_cond.wait(timeout=remaining)
+            except BaseException:
+                self._queued -= 1
+                self._admit_cond.notify_all()
+                raise
+            # Promote atomically from queued -> inflight before releasing condition lock.
+            self._queued -= 1
+            self._inflight += 1
+
+        def _invoke() -> T:
+            try:
+                return fn()
+            finally:
+                with self._admit_cond:
+                    self._inflight -= 1
+                    self._admit_cond.notify()
+
+        future = self._executor.submit(_invoke)
+        remaining = deadline - time.monotonic()
+        if remaining <= 0.0:
+            # Best-effort cancel if still unstarted; otherwise _invoke releases slot when done.
+            future.cancel()
+            raise InferenceTimeoutError(f"Inference deadline expired before execution ({budget:.1f}s)")
+        try:
+            return future.result(timeout=remaining)
+        except TimeoutError as exc:
+            raise InferenceTimeoutError(f"Inference timed out after {budget:.1f}s") from exc
+
+    def queue_stats(self) -> dict[str, int]:
+        with self._admit_cond:
+            return {
+                "inflight": self._inflight,
+                "queued": self._queued,
+                "max_concurrency": self._max_concurrency,
+                "max_queue": self._max_queue,
+            }
+
+    def ready(self) -> tuple[bool, dict[str, Any]]:
+        stats = self.queue_stats()
+        saturated = stats["inflight"] + stats["queued"] >= stats["max_concurrency"] + stats["max_queue"]
+        if not self.settings.ai_enable_local_load:
+            return False, {"status": "local_load_disabled", "release_id": self.release_id, **stats}
+        if self._shutdown:
+            return False, {"status": "shutting_down", "release_id": self.release_id, **stats}
+        if saturated:
+            return False, {"status": "queue_saturated", "release_id": self.release_id, **stats}
+        return True, {
+            "status": "ok",
+            "mode": "local_single_process",
+            "release_id": self.release_id,
+            "retrieval_loaded": self._retrieval is not None,
+            "qa_loaded": self._qa is not None,
+            **stats,
+        }
 
     def encode_query_text(self, query_vi: str) -> tuple[np.ndarray, bool]:
         normed = normalize_query_vi(query_vi, lowercase=self.lock_spec.retrieval.lowercase)
@@ -116,9 +188,8 @@ class AIRuntime:
     def encode_images(self, image_paths: list[Path]) -> np.ndarray:
         return self._run_bounded(lambda: self.retrieval_encoder().encode_images(image_paths))
 
-    def encode_videos(self, video_paths: list[Path], num_frames: int | None = None) -> np.ndarray:
-        nf = num_frames or self.lock_spec.retrieval.num_video_frames
-        return self._run_bounded(lambda: self.retrieval_encoder().encode_videos(video_paths, num_frames=nf))
+    def encode_pil_images(self, images: list[Any]) -> np.ndarray:
+        return self._run_bounded(lambda: self.retrieval_encoder().encode_pil_images(images))
 
     def answer_qa(
         self,
@@ -151,10 +222,14 @@ class AIRuntime:
             "embedding_dim": self.embedding_dim,
             "retrieval_loaded": self._retrieval is not None,
             "qa_loaded": self._qa is not None,
+            **self.queue_stats(),
             "uptime_ts": round(time.time(), 2),
         }
 
     def shutdown(self) -> None:
+        with self._admit_cond:
+            self._shutdown = True
+            self._admit_cond.notify_all()
         if self._retrieval is not None:
             self._retrieval.unload()
         if self._qa is not None:

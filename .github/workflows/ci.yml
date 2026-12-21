@@ -25,6 +25,13 @@ jobs:
         run: ruff check src scripts kaggle backend tests --select F401,F841,F811,F821
       - name: Bytecode compile check
         run: python -m compileall -q src backend scripts
+      - name: Verify Alembic migration roundtrip (SQLite)
+        env:
+          VMS_DATABASE_URL: sqlite:///./ci_alembic_check.db
+        run: |
+          alembic -c backend/migrations/alembic.ini upgrade head
+          alembic -c backend/migrations/alembic.ini downgrade base
+          rm -f ci_alembic_check.db
       - name: Run unit and API integration tests
         run: python -m unittest discover -s tests -v
 
@@ -38,8 +45,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
-      - name: Install dependencies
-        run: npm install --no-audit --no-fund
+      - name: Install dependencies (locked)
+        run: npm ci --no-audit --no-fund
       - name: TypeScript check
         run: npm run typecheck
       - name: ESLint check
@@ -61,6 +68,7 @@ jobs:
           VMS_S3_ACCESS_KEY: ci-dummy-key
           VMS_S3_SECRET_KEY: ci-dummy-secret
           VMS_AUTH_JWT_SECRET: ci-dummy-jwt-secret
+          VMS_AI_SERVICE_TOKEN: ci-dummy-internal-token
         run: docker compose -f infra/docker-compose.yml config --quiet
       - name: Build API image
         run: docker build -f backend/Dockerfile.api -t vietmedia-api:ci .
