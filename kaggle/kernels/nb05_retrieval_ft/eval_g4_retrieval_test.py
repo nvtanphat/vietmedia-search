@@ -209,7 +209,14 @@ def main() -> None:
                         break
             if len(seen) >= 5:
                 break
-    ms_frames = [im for r in ms_rows for im in sample_uniform_frames(ms_root / "videos" / r["video"], num_frames=4)]
+    ms_frames = [
+        im
+        for r in ms_rows
+        for im in sample_uniform_frames(
+            ms_root / r["video"] if (ms_root / r["video"]).is_file() else ms_root / "videos" / r["video"],
+            num_frames=4,
+        )
+    ]
     print(f"[G4-ret] ov_test={len(ov_ids)}/{len(ov_qids)} ms_test={len(ms_ids)}/{len(ms_qids)}", flush=True)
 
     processor = AutoProcessor.from_pretrained(MODEL_ID, revision=MODEL_REV)
