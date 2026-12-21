@@ -30,10 +30,7 @@
     "adapter": {
       "path": "runs/b9181c698c3e4675/output/vms-output/best_lora_adapter/adapter_model.safetensors",
       "sha256": "1c3c3ee1e85d7b17a80b0fedcf7534d53afd3e20eb1fa0f856036603df5bda9e",
-      "base_model_id": "google/siglip2-so400m-patch14-384",
-      "training_dataset": "NTQAI/MSVD-Video-Captioning-Vi",
-      "training_run_id": "b9181c698c3e4675",
-      "variant": "r2_dual_lora_4f_mean_epoch2"
+      "base_model_id": "google/siglip2-so400m-patch14-384"
     }
   },
   "qa": {

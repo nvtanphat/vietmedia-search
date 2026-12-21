@@ -35,6 +35,7 @@ class RetrievalConfig:
     num_video_frames: int = 4
     video_pooling: str = "mean"
     similarity: str = "cosine_exact"
+    adapter: LoRAAdapterSpec | None = None
 
     def validate(self) -> None:
         if not self.model_id or not self.model_revision:
@@ -163,7 +164,9 @@ class ReleaseLock:
         if not path.is_file():
             raise FileNotFoundError(f"Release lock file not found: {path}")
         raw = json.loads(path.read_text(encoding="utf-8"))
-        ret_raw = raw["retrieval"]
+        ret_raw = dict(raw["retrieval"])
+        ret_adapter_raw = ret_raw.pop("adapter", None)
+        ret_adapter = LoRAAdapterSpec(**ret_adapter_raw) if ret_adapter_raw else None
         qa_raw = dict(raw["qa"])
         adapter_raw = qa_raw.pop("adapter", None)
         adapter = LoRAAdapterSpec(**adapter_raw) if adapter_raw else None
@@ -173,7 +176,7 @@ class ReleaseLock:
             status=raw["status"],
             dataset_revisions=dict(raw["dataset_revisions"]),
             split_hashes=dict(raw.get("split_hashes", {})),
-            retrieval=RetrievalConfig(**ret_raw),
+            retrieval=RetrievalConfig(**ret_raw, adapter=ret_adapter),
             qa=QAConfig(**qa_raw, adapter=adapter),
             metric_version=raw["metric_version"],
             grounding_policy_version=raw["grounding_policy_version"],
