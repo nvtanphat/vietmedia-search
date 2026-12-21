@@ -26,17 +26,24 @@ from .qlora_trainer import (
     save_resumable_checkpoint,
 )
 
+from .unseen_corpus import (
+    build_canonical_unseen_manifest,
+    download_viinfographic_annotations,
+)
+
 __all__ = [
     "CheckpointMetadata",
     "SessionTimeBudget",
     "TrainingRunResult",
     "atomic_write_text",
+    "build_canonical_unseen_manifest",
     "build_cosine_warmup_scheduler",
     "build_multimodal_sft_batch",
     "collect_per_device_vram",
     "commit_checkpoint_directory",
     "compute_config_hash",
     "compute_dataset_hash",
+    "download_viinfographic_annotations",
     "evaluate_qa_subset",
     "extract_canonical_qa_pair",
     "load_jsonl",

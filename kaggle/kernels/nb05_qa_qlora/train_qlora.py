@@ -29,11 +29,13 @@ from src.vietmedia.configuration import QAConfig
 from src.vietmedia.qa.qlora_config import QLoRAConfig
 from src.vietmedia.training import (
     SessionTimeBudget,
+    build_canonical_unseen_manifest,
     build_cosine_warmup_scheduler,
     build_multimodal_sft_batch,
     collect_per_device_vram,
     compute_config_hash,
     compute_dataset_hash,
+    download_viinfographic_annotations,
     load_jsonl,
     run_training_loop,
 )
@@ -113,8 +115,25 @@ def main() -> None:
     random.seed(seed)
     torch.manual_seed(seed)
 
-    manifest_path = _find_manifest(manifest_name)
-    data_root = manifest_path.parent
+    reconstruct_unseen = os.environ.get("VMS_RECONSTRUCT_UNSEEN", "0").strip().lower() in ("1", "true", "yes")
+    if reconstruct_unseen:
+        dev60_path = _find_manifest("dev_60.jsonl")
+        pilot_path = _find_manifest("train_pilot_1600.jsonl")
+        image_root = dev60_path.parent
+        raw_dir = download_viinfographic_annotations(Path("/tmp/viinfographic_ann"))
+        manifest_path, built_manifest = build_canonical_unseen_manifest(
+            raw_dir,
+            dev60_path,
+            pilot_path,
+            out_dir / "_canonical_manifest",
+        )
+        data_root = manifest_path.parent
+        train_split_name = "unseen_remaining.jsonl"
+        print(f"[train_qlora] reconstructed canonical manifest counts={built_manifest['counts']}", flush=True)
+    else:
+        manifest_path = _find_manifest(manifest_name)
+        data_root = manifest_path.parent
+        image_root = data_root
     dataset_hash = compute_dataset_hash(manifest_path)
     all_rows = load_jsonl(data_root / train_split_name)
     limit = int(max_samples_env) if max_samples_env else len(all_rows)
@@ -208,7 +227,7 @@ def main() -> None:
     def _loss_fn(row: dict[str, Any]) -> Any:
         batch, _, _ = build_multimodal_sft_batch(
             processor,
-            data_root,
+            image_root,
             row,
             qa_cfg.max_image_side,
             model.device,
