@@ -20,10 +20,6 @@ from backend.services.auth import Principal, get_current_principal, require_work
 router = APIRouter(prefix="/v1/assets", tags=["assets"])
 
 
-def _job_out(job) -> JobOut:
-    return JobOut.from_model(job)
-
-
 @router.post("/uploads", response_model=UploadIntentResponse, status_code=status.HTTP_201_CREATED)
 def upload_intent(
     body: UploadIntentRequest,
@@ -59,7 +55,9 @@ def finalize_upload(
 ) -> JobOut:
     require_workspace_role(db, principal, workspace_id, min_role="editor")
     gen = request.app.state.runtime.active_generation if request.app.state.runtime else "uninitialized"
-    return _job_out(complete_upload(db, request.app.state.store, workspace_id=workspace_id, asset_id=asset_id, generation=gen))
+    return JobOut.from_model(
+        complete_upload(db, request.app.state.store, workspace_id=workspace_id, asset_id=asset_id, generation=gen)
+    )
 
 
 @router.get("")
@@ -112,7 +110,7 @@ def reindex_asset(
 ) -> JobOut:
     require_workspace_role(db, principal, workspace_id, min_role="editor")
     gen = request.app.state.runtime.active_generation if request.app.state.runtime else "uninitialized"
-    return _job_out(request_reindex(db, workspace_id=workspace_id, asset_id=asset_id, generation=gen))
+    return JobOut.from_model(request_reindex(db, workspace_id=workspace_id, asset_id=asset_id, generation=gen))
 
 
 @router.delete("/{asset_id}", response_model=JobOut, status_code=status.HTTP_202_ACCEPTED)
@@ -125,4 +123,4 @@ def delete_asset(
 ) -> JobOut:
     require_workspace_role(db, principal, workspace_id, min_role="editor")
     gen = request.app.state.runtime.active_generation if request.app.state.runtime else "uninitialized"
-    return _job_out(request_delete(db, workspace_id=workspace_id, asset_id=asset_id, generation=gen))
+    return JobOut.from_model(request_delete(db, workspace_id=workspace_id, asset_id=asset_id, generation=gen))

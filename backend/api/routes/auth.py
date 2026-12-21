@@ -26,10 +26,6 @@ from backend.services.auth import (
 router = APIRouter(prefix="/v1/auth", tags=["auth"])
 
 
-def _user_workspaces(db: Session, user_id: str) -> list[WorkspaceOut]:
-    return [WorkspaceOut(**row) for row in list_user_workspaces(db, user_id)]
-
-
 @router.post("/register", response_model=AuthTokenResponse, status_code=status.HTTP_201_CREATED)
 def register(
     body: AuthRegisterRequest,
@@ -58,7 +54,7 @@ def register(
         access_token=token,
         expires_in_s=settings.auth_token_ttl_s,
         user=UserOut(id=user.id, email=user.email, display_name=user.display_name),
-        workspaces=_user_workspaces(db, user.id),
+        workspaces=[WorkspaceOut(**row) for row in list_user_workspaces(db, user.id)],
     )
 
 
@@ -80,7 +76,7 @@ def login(
         access_token=token,
         expires_in_s=settings.auth_token_ttl_s,
         user=UserOut(id=user.id, email=user.email, display_name=user.display_name),
-        workspaces=_user_workspaces(db, user.id),
+        workspaces=[WorkspaceOut(**row) for row in list_user_workspaces(db, user.id)],
     )
 
 
@@ -95,4 +91,4 @@ def me(
         if user is not None
         else {"id": principal.user_id, "email": principal.email, "display_name": principal.email or principal.user_id}
     )
-    return {"user": user_out, "workspaces": [w.model_dump() for w in _user_workspaces(db, principal.user_id)]}
+    return {"user": user_out, "workspaces": list_user_workspaces(db, principal.user_id)}

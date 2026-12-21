@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from scripts.release.build_release_bundle import build_bundle, verify_bundle
+from scripts.release.build_bundle import build_bundle, verify_bundle
 from src.vietmedia.configuration import LoRAAdapterSpec, QAConfig, ReleaseLock, RetrievalConfig
 
 

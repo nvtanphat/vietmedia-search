@@ -6,7 +6,7 @@
       "gate": "infra",
       "device": "cpu",
       "internet": false,
-      "entrypoint": "kaggle/kernels/smoke_infra/smoke.py",
+      "entrypoint": "kaggle/kernels/smoke/infra.py",
       "description": "Remote runtime connectivity and artifact round-trip only"
     },
     "data-audit": {
@@ -22,7 +22,7 @@
       "gate": "G1",
       "device": "t4",
       "internet": true,
-      "entrypoint": "kaggle/kernels/smoke_serving/retrieval_smoke.py",
+      "entrypoint": "kaggle/kernels/smoke/retrieval.py",
       "description": "SigLIP-2 retrieval encoder smoke on T4"
     },
     "serving-smoke": {
@@ -30,7 +30,7 @@
       "gate": "G5",
       "device": "t4",
       "internet": true,
-      "entrypoint": "kaggle/kernels/smoke_serving/serving_integration_smoke.py",
+      "entrypoint": "kaggle/kernels/smoke/serving.py",
       "description": "Combined locked SigLIP-2 + Qwen3-VL-8B end-to-end serving smoke on T4"
     },
     "qa-smoke": {
@@ -38,7 +38,7 @@
       "gate": "G1",
       "device": "t4",
       "internet": true,
-      "entrypoint": "kaggle/kernels/smoke_qa/qwen_qa_smoke.py",
+      "entrypoint": "kaggle/kernels/smoke/qa.py",
       "description": "Qwen3-VL-8B-Instruct 4-bit NF4 FP16 smoke on T4"
     },
     "image-baseline": {
@@ -46,7 +46,7 @@
       "gate": "G2",
       "device": "t4",
       "internet": true,
-      "entrypoint": "kaggle/kernels/baselines/image_retrieval_baseline.py",
+      "entrypoint": "kaggle/kernels/baselines/image_retrieval.py",
       "description": "UIT-OpenViIC image retrieval baseline"
     },
     "video-baseline": {
@@ -54,7 +54,7 @@
       "gate": "G2",
       "device": "t4",
       "internet": true,
-      "entrypoint": "kaggle/kernels/baselines/video_retrieval_baseline.py",
+      "entrypoint": "kaggle/kernels/baselines/video_retrieval.py",
       "description": "MSVD-Vi clip retrieval baseline"
     },
     "derived-features": {
@@ -62,7 +62,7 @@
       "gate": "G3",
       "device": "t4",
       "internet": true,
-      "entrypoint": "kaggle/kernels/perception/derived_features.py",
+      "entrypoint": "kaggle/kernels/perception/features.py",
       "description": "Derived features (shots, adaptive keyframes, ASR silent-audio handling)"
     },
     "dev-ablation": {
@@ -70,7 +70,7 @@
       "gate": "G3",
       "device": "t4",
       "internet": true,
-      "entrypoint": "kaggle/kernels/ablation/dev_ablation.py",
+      "entrypoint": "kaggle/kernels/ablation/retrieval_dev.py",
       "description": "Retrieval dev ablations"
     },
     "retrieval-ft": {
@@ -78,7 +78,7 @@
       "gate": "G3",
       "device": "t4",
       "internet": true,
-      "entrypoint": "kaggle/kernels/training_retrieval/train_siglip2.py",
+      "entrypoint": "kaggle/kernels/training/siglip2.py",
       "description": "SigLIP-2 dual-tower LoRA fine-tuning"
     },
     "qa-dev": {
@@ -86,7 +86,7 @@
       "gate": "G3",
       "device": "t4",
       "internet": true,
-      "entrypoint": "kaggle/kernels/ablation/viinfographic_dev_qa.py",
+      "entrypoint": "kaggle/kernels/ablation/qa_dev.py",
       "description": "ViInfographicVQA dev evaluation (Qwen3-VL-8B-Instruct)"
     },
     "qa-qlora": {
@@ -94,7 +94,7 @@
       "gate": "G3",
       "device": "t4",
       "internet": true,
-      "entrypoint": "kaggle/kernels/training_qa/train_qlora.py",
+      "entrypoint": "kaggle/kernels/training/qwen_qlora.py",
       "description": "Canonical Qwen3-VL-8B-Instruct QLoRA trainer (fresh, warm_start, exact_resume, graceful stop)"
     },
     "frozen-retrieval-eval": {
@@ -102,7 +102,7 @@
       "gate": "G4",
       "device": "t4",
       "internet": true,
-      "entrypoint": "kaggle/kernels/evaluation/frozen_retrieval_eval.py",
+      "entrypoint": "kaggle/kernels/evaluation/retrieval_frozen.py",
       "description": "Canonical G4 frozen retrieval evaluation (locked SigLIP-2 + LoRA adapter)"
     },
     "frozen-qa-eval": {
@@ -110,7 +110,7 @@
       "gate": "G4",
       "device": "t4",
       "internet": true,
-      "entrypoint": "kaggle/kernels/evaluation/frozen_qa_eval.py",
+      "entrypoint": "kaggle/kernels/evaluation/qa_frozen.py",
       "description": "Canonical G4 frozen QA evaluation (locked Qwen3-VL-8B + FullCorpus_final adapter)"
     }
   }

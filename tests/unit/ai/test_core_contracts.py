@@ -233,15 +233,15 @@ class CoreRefactorTests(unittest.TestCase):
 
     def test_migrated_kernels_import_shared_core_and_have_no_legacy_duplicates(self):
         migrated = [
-            "kaggle/kernels/smoke_serving/retrieval_smoke.py",
-            "kaggle/kernels/smoke_qa/qwen_qa_smoke.py",
-            "kaggle/kernels/baselines/image_retrieval_baseline.py",
-            "kaggle/kernels/baselines/video_retrieval_baseline.py",
-            "kaggle/kernels/ablation/dev_ablation.py",
-            "kaggle/kernels/ablation/viinfographic_dev_qa.py",
-            "kaggle/kernels/training_qa/train_qlora.py",
-            "kaggle/kernels/evaluation/frozen_retrieval_eval.py",
-            "kaggle/kernels/evaluation/frozen_qa_eval.py",
+            "kaggle/kernels/smoke/retrieval.py",
+            "kaggle/kernels/smoke/qa.py",
+            "kaggle/kernels/baselines/image_retrieval.py",
+            "kaggle/kernels/baselines/video_retrieval.py",
+            "kaggle/kernels/ablation/retrieval_dev.py",
+            "kaggle/kernels/ablation/qa_dev.py",
+            "kaggle/kernels/training/qwen_qlora.py",
+            "kaggle/kernels/evaluation/retrieval_frozen.py",
+            "kaggle/kernels/evaluation/qa_frozen.py",
         ]
         forbidden = ("def _to_tensor(", "def _lev(", "def _evaluate(", "def _sample_frames(", "def _build_sft_batch(", "def _eval_subset(")
         for rel in migrated:

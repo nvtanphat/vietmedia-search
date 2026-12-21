@@ -25,7 +25,7 @@ class ControllerTests(unittest.TestCase):
         output = self.root / "output"
         env = dict(os.environ, VMS_RUN_ID=spec["run_id"], VMS_DEVICE="cpu",
                    VMS_SOURCE_SHA256=spec["source_sha256"], VMS_OUTPUT_DIR=str(output))
-        subprocess.run([sys.executable, str(cli.ROOT / "kaggle/kernels/smoke_infra/smoke.py")],
+        subprocess.run([sys.executable, str(cli.ROOT / "kaggle/kernels/smoke/infra.py")],
                        env=env, check=True, capture_output=True)
         return output, spec
 
