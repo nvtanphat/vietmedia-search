@@ -1,6 +1,13 @@
-# VietMedia Search — Đặc tả triển khai Production v1.5 — Kaggle-first, 3 datasets, Qwen3-VL-8B-Instruct QA
+# VietMedia Search — Đặc tả triển khai Production v2.1 — G4 Final Release Lock
 
-> **Cập nhật kiến trúc v1.5 (19/12/2026 — thay thế Gemini API):** `Qwen/Qwen3-VL-8B-Instruct` (Hugging Face Transformers, BitsAndBytes 4-bit NF4, compute dtype FP16, Kaggle NVIDIA T4, không fine-tuning, không API LLM trả phí) là mô hình multimodal QA **duy nhất**. Toàn bộ yêu cầu grounding, citation provenance, structured JSON output, refusal và benchmark protocol giữ nguyên độc lập với provider. Cấu hình model pinned tại `configs/models.json`.
+> **Trạng thái v2.1 (21/12/2026 — supersedes v1.4/v1.5 legacy QA API notes):**
+> - **Retrieval (locked):** `google/siglip2-so400m-patch14-384` @ `e8e487298228002f3d8a82e0cd5c8ea9c567f57f` + dual-tower LoRA `R2_dual_lora` (`caps_per_clip=4`, `lr=1e-4`, ep2, `4f mean`, `padding="max_length"`, `max_length=64`, `lowercase=True`, adapter SHA-256 `ba3d0ceeb0529ac1c18326e8970f9bf4c8a8df2619a692d3d72b101177c08386`, run `4081c1525ab14172`). Nạp bắt buộc qua `SiglipRetrievalEncoder` có kiểm tra SHA-256 + `adapter_config.json` (không silent fallback).
+> - **Multimodal QA (locked):** `Qwen/Qwen3-VL-8B-Instruct` @ `0c351dd01ed87e9c1b53cbc748cba10e6187ff3b` (4-bit NF4, double quant, FP16 compute, `sdpa`, frozen vision encoder, language-only LoRA `r=16, alpha=32, dropout=0.05`, inference `1.2M` dynamic pixel budget + `option_c_direct_wrapper`). **Promoted:** `FullCorpus_final` (`16,119` eligible QA, run `57611e13e2bd4e85`, adapter SHA-256 `7a76c467108ee69ab344c1930a6444323f669aacb981ebdf0ff13d7dc83698e8`). **Rollback:** `ExpA_final` (`4,800` balanced 50/50, run `48460896e55541ae`, SHA-256 `a47564ae1f3814f2b18e3a7b9e919fc194a7b81d6f6fc0de8df6a3e915b43834`) và `E1` (`7a02f0a0e9b04cf4`).
+> - **Hạn chế minh bạch:** `FullCorpus_final` đạt `single=0.7861 (+3.51%)`, `paper_ANLS=0.7050`, `Token-F1=0.7231`, `EM=0.5533`, `dev_60=0.7104 (+3.19%)`, latency `-17.4%`, nhưng `val_300 multi=0.6254 (-4.05%)` do độ lệch tự nhiên `76.2%/23.8%` single/multi trong tập `unseen_remaining`. Không có nhãn claim-level span nên `semantic_claim_support_status="unannotated_not_evaluated"`.
+> - **Canonical G4 entrypoints:** `kaggle/kernels/nb06/frozen_retrieval_eval.py` và `kaggle/kernels/nb06_qa/frozen_qa_eval.py` (không dùng API LLM trả phí, không mở rộng dataset, không triển khai G5 trước khi chốt G4).
+> - **Release lock:** `configs/releases/release_lock.json` (`vms-v2.1-g4-locked-fullcorpus-16119`, `config_hash=172a9af201421dbd99071d72e440925b7ba3b318431437d5e5062b842ea36461`). Portable bundle: `scripts/release/build_release_bundle.py`.
+
+> **Lưu trữ lịch sử (v1.5, 19/12/2026):** `Qwen/Qwen3-VL-8B-Instruct` thay thế hoàn toàn Gemini API. Toàn bộ yêu cầu grounding, citation provenance, structured output và benchmark protocol giữ nguyên.
 
 **Vietnamese Multimodal Media Retrieval & Intelligence Platform**
 

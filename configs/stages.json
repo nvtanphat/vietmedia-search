@@ -12,7 +12,7 @@
     "nb05-retrieval-ft": {"state": "implemented", "gate": "G3", "device": "t4", "internet": true, "entrypoint": "kaggle/kernels/nb05_retrieval_ft/train_siglip2.py", "description": "G3-Retrieval SigLIP-2 fine-tuning (multi-positive sigmoid, SIGROT, temporal attention pool)"},
     "nb05-qa": {"state": "implemented", "gate": "G3", "device": "t4", "internet": true, "entrypoint": "kaggle/kernels/nb05_qa/viinfographic_dev_qa.py", "description": "ViInfographicVQA dev (Qwen3-VL-8B-Instruct)"},
     "nb05-qa-qlora": {"state": "implemented", "gate": "G3", "device": "t4", "internet": true, "entrypoint": "kaggle/kernels/nb05_qa_qlora/train_qlora.py", "description": "Canonical Qwen3-VL-8B-Instruct QLoRA trainer (fresh, warm_start, exact_resume, graceful stop)"},
-    "nb06": {"state": "implemented", "gate": "G4", "device": "t4", "internet": true, "entrypoint": "kaggle/kernels/nb06/frozen_retrieval_eval.py", "description": "Frozen retrieval evaluation and QA gallery"},
-    "nb06-qa": {"state": "implemented", "gate": "G4", "device": "t4", "internet": true, "entrypoint": "kaggle/kernels/nb06_qa/frozen_qa_eval.py", "description": "Frozen QA evaluation (Qwen3-VL-8B-Instruct)"}
+    "nb06": {"state": "implemented", "gate": "G4", "device": "t4", "internet": true, "entrypoint": "kaggle/kernels/nb06/frozen_retrieval_eval.py", "description": "Canonical G4 frozen retrieval evaluation (enforces locked SigLIP-2 + LoRA adapter)"},
+    "nb06-qa": {"state": "implemented", "gate": "G4", "device": "t4", "internet": true, "entrypoint": "kaggle/kernels/nb06_qa/frozen_qa_eval.py", "description": "Canonical G4 frozen QA evaluation (enforces locked Qwen3-VL-8B + FullCorpus_final adapter)"}
   }
 }
