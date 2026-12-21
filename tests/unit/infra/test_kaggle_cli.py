@@ -142,5 +142,49 @@ class ControllerTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Invalid checkpoint"):
             cli.resume(prev, checkpoint="../evil")
 
+    def test_resume_migrates_legacy_pre_refactor_stage_and_entrypoint(self):
+        legacy_run = self.root / "legacy_run"
+        legacy_run.mkdir(parents=True)
+        entry_bytes = b"# legacy wrapper\n"
+        meta = {
+            "id": "demo_user/vms-nb05-qa-qlora-1111222233334444",
+            "title": "VMS NB05-QA-QLORA",
+            "code_file": "entrypoint.py",
+            "language": "python",
+            "kernel_type": "script",
+            "is_private": True,
+            "enable_gpu": True,
+            "enable_internet": True,
+            "dataset_sources": ["demo_user/vms-qlora-corpus-v2"],
+            "kernel_sources": [],
+        }
+        (legacy_run / "entrypoint.py").write_bytes(entry_bytes)
+        cli.dump(legacy_run / "kernel-metadata.json", meta)
+        run_spec = {
+            "schema_version": 1,
+            "run_id": "1111222233334444",
+            "stage": "nb05-qa-qlora",
+            "kernel": meta["id"],
+            "device": "t4",
+            "entrypoint_path": "kaggle/kernels/nb05_qa_qlora/train_qlora.py",
+            "extra_env": {"VMS_TRAIN_MODE": "warm_start", "VMS_LR": "3e-5"},
+            "source_sha256": cli.sha(entry_bytes),
+            "entrypoint_sha256": cli.sha(entry_bytes),
+            "metadata_sha256": cli.sha((legacy_run / "kernel-metadata.json").read_bytes()),
+        }
+        cli.dump(legacy_run / "run.json", run_spec)
+
+        resumed = cli.resume(legacy_run, checkpoint="checkpoint_step_6080")
+        resumed_spec = cli.load(resumed / "run.json")
+        self.assertEqual(resumed_spec["stage"], "qa-qlora")
+        self.assertEqual(resumed_spec["entrypoint_path"], "kaggle/kernels/training/qwen_qlora.py")
+        self.assertEqual(resumed_spec["resumed_from_legacy_stage"], "nb05-qa-qlora")
+        self.assertEqual(resumed_spec["resumed_from_legacy_entrypoint"], "kaggle/kernels/nb05_qa_qlora/train_qlora.py")
+        self.assertEqual(resumed_spec["extra_env"]["VMS_TRAIN_MODE"], "exact_resume")
+        self.assertEqual(resumed_spec["extra_env"]["VMS_LR"], "3e-5")
+
+        with self.assertRaisesRegex(ValueError, "Unknown stage"):
+            cli.resolve_stage_and_entrypoint("nonexistent-stage", None)
+
 if __name__ == "__main__":
     unittest.main()

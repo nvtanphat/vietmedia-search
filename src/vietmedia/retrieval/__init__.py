@@ -1,9 +1,11 @@
 """Shared retrieval engine, SigLIP encoder, BM25, RRF fusion, and query routing exports."""
 from .engine import (
     chunked_exact_topk,
+    extract_unique_captions,
     normalize_query_vi,
     sample_uniform_frames,
     sample_uniform_frames_with_timestamps,
+    split_msvd_by_url_group,
     unwrap_feature_tensor,
     validate_and_normalize_embeddings,
     validate_unique_ids,
@@ -31,6 +33,7 @@ __all__ = [
     "build_temporal_attention_pool",
     "chunked_exact_topk",
     "deduplicate_by_parent_asset",
+    "extract_unique_captions",
     "multi_positive_sigmoid_loss",
     "normalize_query_vi",
     "route_query",
@@ -38,6 +41,7 @@ __all__ = [
     "sample_uniform_frames",
     "sample_uniform_frames_with_timestamps",
     "sigrot_unbalanced_ot_loss",
+    "split_msvd_by_url_group",
     "tokenize_vi",
     "unwrap_feature_tensor",
     "validate_and_normalize_embeddings",

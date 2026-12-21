@@ -73,13 +73,37 @@
       "entrypoint": "kaggle/kernels/ablation/retrieval_dev.py",
       "description": "Retrieval dev ablations"
     },
-    "retrieval-ft": {
+    "retrieval-pilot": {
       "state": "implemented",
       "gate": "G3",
       "device": "t4",
       "internet": true,
       "entrypoint": "kaggle/kernels/training/siglip2.py",
-      "description": "SigLIP-2 dual-tower LoRA fine-tuning"
+      "description": "SigLIP-2 pilot/smoke training (multi-positive sigmoid, SIGROT, temporal attention pool)"
+    },
+    "retrieval-ft": {
+      "state": "implemented",
+      "gate": "G3",
+      "device": "t4",
+      "internet": true,
+      "entrypoint": "kaggle/kernels/training/msvd_full_train.py",
+      "description": "Canonical G3/G4 SigLIP-2 dual-tower LoRA fine-tuning (produced locked R2 adapter 4081c1525ab14172)"
+    },
+    "video-pooling-ablation": {
+      "state": "implemented",
+      "gate": "G3",
+      "device": "t4",
+      "internet": true,
+      "entrypoint": "kaggle/kernels/ablation/video_pooling.py",
+      "description": "MSVD-Vi frame count and pooling ablation (4f/8f x mean/max) + SIGROT smoke"
+    },
+    "openviic-transfer-eval": {
+      "state": "implemented",
+      "gate": "G3",
+      "device": "t4",
+      "internet": true,
+      "entrypoint": "kaggle/kernels/evaluation/openviic_transfer.py",
+      "description": "Zero-shot cross-dataset transfer evaluation of locked MSVD-Vi LoRA on UIT-OpenViIC dev"
     },
     "qa-dev": {
       "state": "implemented",
@@ -96,6 +120,14 @@
       "internet": true,
       "entrypoint": "kaggle/kernels/training/qwen_qlora.py",
       "description": "Canonical Qwen3-VL-8B-Instruct QLoRA trainer (fresh, warm_start, exact_resume, graceful stop)"
+    },
+    "qa-eval": {
+      "state": "implemented",
+      "gate": "G3",
+      "device": "t4",
+      "internet": true,
+      "entrypoint": "kaggle/kernels/evaluation/qwen_eval.py",
+      "description": "Canonical Qwen3-VL-8B val_300/dev_60 checkpoint evaluation and paired bootstrap"
     },
     "frozen-retrieval-eval": {
       "state": "implemented",

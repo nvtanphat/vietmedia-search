@@ -91,7 +91,7 @@ def _eval_openviic(
 def main() -> None:
     t0 = time.perf_counter()
     run_id = os.environ["VMS_RUN_ID"]
-    stage = os.environ.get("VMS_STAGE", "nb05-retrieval-ft")
+    stage = os.environ.get("VMS_STAGE", "openviic-transfer-eval")
     source_sha = os.environ["VMS_SOURCE_SHA256"]
     out = Path(os.environ["VMS_OUTPUT_DIR"])
     out.mkdir(parents=True, exist_ok=True)

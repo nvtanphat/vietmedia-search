@@ -21,9 +21,14 @@ from backend.db import Artifact, Asset, AssetVersion, Base, EmbeddingRef, Job, O
 from backend.services.ai_client import RemoteAIRuntime
 from backend.services.ai_runtime import AIRuntime, InferenceQueueFullError, InferenceTimeoutError
 from backend.serving.app import create_serving_app
+from backend.services.indexing import preprocess_and_index_asset
 from backend.services.jobs import (
+    JobSupersededError,
+    cancel_active_asset_jobs,
     claim_job_atomic,
+    complete_job_fenced,
     dispatch_outbox_batch,
+    fail_job_fenced,
     purge_asset_data,
     recover_expired_job_leases,
 )
@@ -232,8 +237,9 @@ class TestPipelineReliability(unittest.TestCase):
             jid = j.id
 
         with self.Session() as db1, self.Session() as db2:
-            self.assertTrue(claim_job_atomic(db1, jid, lease_seconds=60, now=now))
-            self.assertFalse(claim_job_atomic(db2, jid, lease_seconds=60, now=now + timedelta(seconds=10)))
+            fence1 = claim_job_atomic(db1, jid, lease_seconds=60, now=now)
+            self.assertEqual(fence1, 1)
+            self.assertIsNone(claim_job_atomic(db2, jid, lease_seconds=60, now=now + timedelta(seconds=10)))
             # After lease expires, recovery requeues it with an outbox event
             res = recover_expired_job_leases(db2, max_attempts=3, now=now + timedelta(seconds=120))
             self.assertEqual(res, {"requeued": 1, "terminated": 0})
@@ -241,13 +247,121 @@ class TestPipelineReliability(unittest.TestCase):
             self.assertEqual(db2.get(Job, jid).state, "FAILED_RETRYABLE")
             self.assertEqual(len(list(db2.scalars(select(OutboxEvent)))), 1)
 
-            # Reclaim twice more and exhaust max_attempts -> FAILED_TERMINAL
-            self.assertTrue(claim_job_atomic(db1, jid, lease_seconds=60, now=now + timedelta(seconds=125)))
-            self.assertTrue(claim_job_atomic(db1, jid, lease_seconds=60, now=now + timedelta(seconds=200)))
+            # Worker B claims attempt=2; stale Worker A (fence=1) cannot fail or complete attempt=2!
+            fence2 = claim_job_atomic(db1, jid, lease_seconds=60, now=now + timedelta(seconds=125))
+            self.assertEqual(fence2, 2)
+            self.assertFalse(fail_job_fenced(db2, jid, fence_attempt=1, error="stale failure", terminal=True))
+            self.assertFalse(complete_job_fenced(db2, jid, fence_attempt=1))
+            db2.expire_all()
+            self.assertEqual(db2.get(Job, jid).state, "PREPROCESSING")
+
+            # Reclaim attempt=3 and exhaust max_attempts -> FAILED_TERMINAL
+            fence3 = claim_job_atomic(db1, jid, lease_seconds=60, now=now + timedelta(seconds=200))
+            self.assertEqual(fence3, 3)
             res2 = recover_expired_job_leases(db2, max_attempts=3, now=now + timedelta(seconds=300))
             self.assertEqual(res2, {"requeued": 0, "terminated": 1})
             db2.expire_all()
             self.assertEqual(db2.get(Job, jid).state, "FAILED_TERMINAL")
+
+    def test_midflight_delete_during_indexing_compensates_and_never_resurrects_asset(self) -> None:
+        import hashlib
+        import io
+        from PIL import Image
+
+        buf = io.BytesIO()
+        Image.new("RGB", (8, 8), color=(0, 128, 255)).save(buf, format="PNG")
+        png_bytes = buf.getvalue()
+        png_sha = hashlib.sha256(png_bytes).hexdigest()
+
+        with self.Session() as db:
+            a = Asset(workspace_id="w1", kind="image", filename="race.png", status="PREPROCESSING")
+            db.add(a)
+            db.flush()
+            v = AssetVersion(asset_id=a.id, sha256=png_sha, blob_key="workspaces/w1/race.png", mime="image/png", bytes=len(png_bytes))
+            db.add(v)
+            db.flush()
+            j = Job(workspace_id="w1", asset_id=a.id, asset_version_id=v.id, generation="g_test", job_type="ingest", state="QUEUED", stage="QUEUED")
+            db.add(j)
+            db.commit()
+            aid, vid, jid = a.id, v.id, j.id
+
+        with self.Session() as db:
+            fence = claim_job_atomic(db, jid, lease_seconds=60)
+            self.assertEqual(fence, 1)
+
+        points: dict[str, dict] = {}
+        compensating_deletes: list[str] = []
+
+        class _RacingQdrant:
+            VECTOR_NAME = "visual_vi"
+
+            def upsert_segment_vector(self, **kw) -> str:
+                points[kw["segment_id"]] = kw
+                # Simulate DELETE /v1/assets/{id} committing right during Qdrant upsert!
+                with self.outer_session() as del_db:
+                    asset = del_db.get(Asset, aid)
+                    asset.deleted_at = datetime.now(timezone.utc)
+                    asset.status = "DELETING"
+                    cancel_active_asset_jobs(del_db, aid, reason="asset_deleted")
+                    del_db.commit()
+                return "pt-1"
+
+            def delete_asset_points(self, **kw) -> None:
+                compensating_deletes.append(kw["asset_id"])
+                for sid in [k for k, v in points.items() if v["payload"]["asset_id"] == kw["asset_id"]]:
+                    points.pop(sid, None)
+
+        rq = _RacingQdrant()
+        rq.outer_session = self.Session
+
+        def _dl(key: str, dest: Path) -> str:
+            dest.write_bytes(png_bytes)
+            return png_sha
+
+        store = SimpleNamespace(download_to_file=_dl)
+        fake_rt = SimpleNamespace(
+            settings=None,
+            embedding_dim=4,
+            lock_spec=SimpleNamespace(
+                retrieval=SimpleNamespace(model_id="google/siglip2-so400m-patch14-384", model_revision="e8e487298228002f3d8a82e0cd5c8ea9c567f57f", num_video_frames=4, video_pooling="mean")
+            ),
+            encode_images=lambda paths: np.array([[1.0, 0.0, 0.0, 0.0]], dtype=np.float32),
+        )
+        with self.Session() as db:
+            asset = db.get(Asset, aid)
+            ver = db.get(AssetVersion, vid)
+            with self.assertRaises(JobSupersededError):
+                preprocess_and_index_asset(
+                    db, store, rq, fake_rt, asset=asset, version=ver, generation="g_test", job_id=jid, fence_attempt=fence
+                )
+
+        # Zero orphan vectors AND deleted asset was NOT resurrected back to READY!
+        self.assertEqual(points, {})
+        self.assertEqual(compensating_deletes, [aid])
+        with self.Session() as db:
+            self.assertEqual(db.get(Asset, aid).status, "DELETING")
+            self.assertEqual(db.get(Job, jid).state, "CANCELLED")
+
+    def test_static_stage_registry_and_compose_single_gpu_owner(self) -> None:
+        import json
+        import yaml
+
+        stages = json.loads(Path("configs/stages.json").read_text(encoding="utf-8"))["stages"]
+        self.assertEqual(stages["retrieval-ft"]["entrypoint"], "kaggle/kernels/training/msvd_full_train.py")
+        self.assertEqual(stages["qa-qlora"]["entrypoint"], "kaggle/kernels/training/qwen_qlora.py")
+        self.assertEqual(stages["video-pooling-ablation"]["entrypoint"], "kaggle/kernels/ablation/video_pooling.py")
+        self.assertEqual(stages["openviic-transfer-eval"]["entrypoint"], "kaggle/kernels/evaluation/openviic_transfer.py")
+        self.assertEqual(stages["qa-eval"]["entrypoint"], "kaggle/kernels/evaluation/qwen_eval.py")
+        for key, spec in stages.items():
+            ep = Path(spec["entrypoint"])
+            self.assertTrue(ep.is_file(), f"Missing entrypoint for stage {key}: {ep}")
+            compile(ep.read_bytes(), str(ep), "exec")
+
+        compose = yaml.safe_load(Path("infra/docker-compose.yml").read_text(encoding="utf-8"))
+        svcs = compose["services"]
+        self.assertIn("ai-service", svcs)
+        self.assertNotIn("worker-gpu", svcs)
+        self.assertEqual(svcs["api"]["environment"]["VMS_AI_SERVICE_URL"], "${VMS_AI_SERVICE_URL:-http://ai-service:8100}")
 
     def test_outbox_dispatch_isolates_failures_and_never_republishes(self) -> None:
         with self.Session() as db:

@@ -18,6 +18,71 @@ ROOT = Path(__file__).resolve().parents[1]
 CATALOG = ROOT / "configs/stages.json"
 TEMPLATE = ROOT / "kaggle/templates/kernel-metadata.json"
 
+# Read-only aliases allowing `resume` on historical pre-migration run directories
+# without rewriting historical run.json or breaking checkpoint provenance.
+_LEGACY_STAGE_ALIASES: dict[str, str] = {
+    "smoke": "infra-smoke",
+    "nb00": "data-audit",
+    "nb01": "retrieval-smoke",
+    "nb01-qa": "qa-smoke",
+    "nb02": "image-baseline",
+    "nb03": "video-baseline",
+    "nb04": "derived-features",
+    "nb05": "dev-ablation",
+    "nb05-retrieval-ft": "retrieval-ft",
+    "nb05-qa": "qa-dev",
+    "nb05-qa-qlora": "qa-qlora",
+    "nb06": "frozen-retrieval-eval",
+    "nb06-qa": "frozen-qa-eval",
+}
+
+_LEGACY_ENTRYPOINT_ALIASES: dict[str, str] = {
+    "kaggle/kernels/smoke/smoke.py": "kaggle/kernels/smoke/infra.py",
+    "kaggle/kernels/smoke_infra/smoke.py": "kaggle/kernels/smoke/infra.py",
+    "kaggle/kernels/nb01/retrieval_smoke.py": "kaggle/kernels/smoke/retrieval.py",
+    "kaggle/kernels/nb01/retrieval_lora_parity_smoke.py": "kaggle/kernels/smoke/retrieval_parity.py",
+    "kaggle/kernels/nb01/g5_serving_integration_smoke.py": "kaggle/kernels/smoke/serving.py",
+    "kaggle/kernels/nb01_qa/qwen_qa_smoke.py": "kaggle/kernels/smoke/qa.py",
+    "kaggle/kernels/nb02/image_retrieval_baseline.py": "kaggle/kernels/baselines/image_retrieval.py",
+    "kaggle/kernels/nb03/video_retrieval_baseline.py": "kaggle/kernels/baselines/video_retrieval.py",
+    "kaggle/kernels/nb04/derived_features.py": "kaggle/kernels/perception/features.py",
+    "kaggle/kernels/nb05/dev_ablation.py": "kaggle/kernels/ablation/retrieval_dev.py",
+    "kaggle/kernels/nb05_qa/viinfographic_dev_qa.py": "kaggle/kernels/ablation/qa_dev.py",
+    "kaggle/kernels/nb05_qa_diag/diagnostic_2x2_and_ocr.py": "kaggle/kernels/ablation/qa_resolution_ocr.py",
+    "kaggle/kernels/nb05_qa_qlora/train_qlora.py": "kaggle/kernels/training/qwen_qlora.py",
+    "kaggle/kernels/nb05_qa_qlora/eval_final_qa.py": "kaggle/kernels/evaluation/qwen_eval.py",
+    "kaggle/kernels/nb05_retrieval_ft/train_siglip2.py": "kaggle/kernels/training/siglip2.py",
+    "kaggle/kernels/nb05_retrieval_ft/msvd_full_train_hf.py": "kaggle/kernels/training/msvd_full_train.py",
+    "kaggle/kernels/nb05_retrieval_ft/msvd_lora_pilot_hf.py": "kaggle/kernels/training/msvd_lora_pilot.py",
+    "kaggle/kernels/nb05_retrieval_ft/eval_openviic_transfer.py": "kaggle/kernels/evaluation/openviic_transfer.py",
+    "kaggle/kernels/nb05_retrieval_ft/video_ablation_hf.py": "kaggle/kernels/ablation/video_pooling.py",
+    "kaggle/kernels/nb06/frozen_retrieval_eval.py": "kaggle/kernels/evaluation/retrieval_frozen.py",
+    "kaggle/kernels/nb06_qa/frozen_qa_eval.py": "kaggle/kernels/evaluation/qa_frozen.py",
+    "kaggle/kernels/training_qa/train_qlora.py": "kaggle/kernels/training/qwen_qlora.py",
+    "kaggle/kernels/training_qa/eval_final_qa.py": "kaggle/kernels/evaluation/qwen_eval.py",
+    "kaggle/kernels/training_retrieval/train_siglip2.py": "kaggle/kernels/training/siglip2.py",
+    "kaggle/kernels/training_retrieval/msvd_full_train_hf.py": "kaggle/kernels/training/msvd_full_train.py",
+    "kaggle/kernels/training_retrieval/msvd_lora_pilot_hf.py": "kaggle/kernels/training/msvd_lora_pilot.py",
+    "kaggle/kernels/training_retrieval/eval_openviic_transfer.py": "kaggle/kernels/evaluation/openviic_transfer.py",
+    "kaggle/kernels/training_retrieval/video_ablation_hf.py": "kaggle/kernels/ablation/video_pooling.py",
+    "kaggle/kernels/training/openviic_transfer.py": "kaggle/kernels/evaluation/openviic_transfer.py",
+    "kaggle/kernels/training/qwen_eval.py": "kaggle/kernels/evaluation/qwen_eval.py",
+    "kaggle/kernels/training/video_pooling.py": "kaggle/kernels/ablation/video_pooling.py",
+}
+
+
+def resolve_stage_and_entrypoint(raw_stage: str, raw_entrypoint: str | None) -> tuple[str, str | None]:
+    """Resolve legacy pre-migration stage keys and entrypoint paths strictly against stages.json."""
+    stages = load(CATALOG)["stages"]
+    stage = _LEGACY_STAGE_ALIASES.get(raw_stage, raw_stage)
+    if stage not in stages:
+        raise ValueError(f"Unknown stage {raw_stage!r} (resolved={stage!r}); not in {CATALOG.name}")
+    if raw_entrypoint is None:
+        return stage, None
+    norm = raw_entrypoint.replace("\\", "/")
+    mapped = _LEGACY_ENTRYPOINT_ALIASES.get(norm, norm)
+    return stage, mapped
+
 def sha(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
@@ -151,13 +216,17 @@ def resume(prev_run, checkpoint, owner=None, mode=None, max_samples=None, entryp
     kernel_sources = list(dict.fromkeys([*prev_meta.get("kernel_sources", []), prev_spec["kernel"]]))
     dataset_sources = list(prev_meta.get("dataset_sources", []))
 
+    prev_stage_raw = prev_spec["stage"]
+    prev_ep_raw = prev_spec.get("entrypoint_path")
+    target_stage, mapped_ep = resolve_stage_and_entrypoint(prev_stage_raw, prev_ep_raw)
+
     resolved_entrypoint = entrypoint
-    if resolved_entrypoint is None and prev_spec.get("entrypoint_path"):
-        cand = Path(prev_spec["entrypoint_path"])
+    if resolved_entrypoint is None and mapped_ep:
+        cand = Path(mapped_ep)
         if not cand.is_absolute():
             cand = ROOT / cand
         if not cand.is_file():
-            raise FileNotFoundError(f"Inherited entrypoint not found: {cand}")
+            raise FileNotFoundError(f"Inherited entrypoint not found: {cand} (from {prev_ep_raw!r})")
         resolved_entrypoint = cand
 
     # Exact resume must always force VMS_TRAIN_MODE=exact_resume (never accidentally inherit warm_start).
@@ -170,8 +239,17 @@ def resume(prev_run, checkpoint, owner=None, mode=None, max_samples=None, entryp
     if max_samples is not None:
         env_map["VMS_MAX_TRAIN_SAMPLES"] = str(max_samples)
     out_workdir = workdir or prev_run.parent
+    resume_meta = {
+        "resumed_from_run_id": prev_spec["run_id"],
+        "resumed_from_kernel": prev_spec["kernel"],
+        "resumed_checkpoint": ckpt,
+    }
+    if target_stage != prev_stage_raw:
+        resume_meta["resumed_from_legacy_stage"] = prev_stage_raw
+    if prev_ep_raw and mapped_ep and mapped_ep != prev_ep_raw.replace("\\", "/"):
+        resume_meta["resumed_from_legacy_entrypoint"] = prev_ep_raw
     return prepare(
-        stage=prev_spec["stage"],
+        stage=target_stage,
         owner=target_owner,
         device=prev_spec["device"],
         workdir=out_workdir,
@@ -180,11 +258,7 @@ def resume(prev_run, checkpoint, owner=None, mode=None, max_samples=None, entryp
         dataset_sources=dataset_sources,
         kernel_sources=kernel_sources,
         extra_env=env_map,
-        resume_from={
-            "resumed_from_run_id": prev_spec["run_id"],
-            "resumed_from_kernel": prev_spec["kernel"],
-            "resumed_checkpoint": ckpt,
-        },
+        resume_from=resume_meta,
     )
 
 def validate_run(run):

@@ -23,10 +23,12 @@ import numpy as np
 from src.vietmedia.eval import aggregate_frame_embeddings, compute_similarity_matrix, evaluate_rankings
 from src.vietmedia.retrieval import (
     build_temporal_attention_pool,
+    extract_unique_captions,
     multi_positive_sigmoid_loss,
     normalize_query_vi,
     sample_uniform_frames,
     sigrot_unbalanced_ot_loss,
+    split_msvd_by_url_group,
     unwrap_feature_tensor,
     validate_unique_ids,
 )
@@ -55,7 +57,7 @@ def _install_deps() -> None:
 
 def main() -> None:
     run_id = os.environ["VMS_RUN_ID"]
-    stage = os.environ.get("VMS_STAGE", "nb05")
+    stage = os.environ.get("VMS_STAGE", "video-pooling-ablation")
     source_sha = os.environ["VMS_SOURCE_SHA256"]
     out = Path(os.environ["VMS_OUTPUT_DIR"])
     out.mkdir(parents=True, exist_ok=True)
@@ -79,29 +81,14 @@ def main() -> None:
         for r in df.to_dict(orient="records")
     ]
 
-    # Reproduce project's source-URL-grouped deterministic dev split (seed=42, int(0.15 * N) = 128 URLs -> 188 clips)
-    urls = sorted({r.get("url", r["video"]) for r in all_rows})
-    rng = random.Random(SEED)
-    rng.shuffle(urls)
-    n_dev_urls = int(0.15 * len(urls))
-    dev_url_set = set(urls[:n_dev_urls])
-    dev_rows = [r for r in all_rows if r.get("url", r["video"]) in dev_url_set]
+    _, dev_rows, _ = split_msvd_by_url_group(all_rows, seed=SEED, dev_ratio=0.15, test_ratio=0.15)
     ms_ids = [r["video"] for r in dev_rows]
     validate_unique_ids(ms_ids, "ms_dev_ids")
 
     ms_queries = []
     for r in dev_rows:
-        seen: set[str] = set()
-        for raw in r.get("captions", []):
-            for line in raw.splitlines():
-                txt = " ".join(line.strip().split())
-                if txt and txt.lower() not in seen:
-                    seen.add(txt.lower())
-                    ms_queries.append((f"{r['video']}::q{len(seen)}", r["video"], txt))
-                    if len(seen) >= 5:
-                        break
-            if len(seen) >= 5:
-                break
+        for idx, txt in enumerate(extract_unique_captions(r.get("captions", []), limit=5), start=1):
+            ms_queries.append((f"{r['video']}::q{idx}", r["video"], txt))
     ms_qids = [q[0] for q in ms_queries]
     ms_texts = [q[2] for q in ms_queries]
     ms_qrels = {q[0]: {q[1]} for q in ms_queries}

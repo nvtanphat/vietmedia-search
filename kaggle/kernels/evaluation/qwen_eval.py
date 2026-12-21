@@ -121,7 +121,7 @@ def _enrich_and_summarize(eval_res: dict[str, Any], items: list[dict[str, Any]])
 def main() -> None:
     t0 = time.perf_counter()
     run_id = os.environ["VMS_RUN_ID"]
-    stage = os.environ.get("VMS_STAGE", "nb05-qa-qlora")
+    stage = os.environ.get("VMS_STAGE", "qa-eval")
     source_sha = os.environ["VMS_SOURCE_SHA256"]
     out_dir = Path(os.environ["VMS_OUTPUT_DIR"])
     out_dir.mkdir(parents=True, exist_ok=True)

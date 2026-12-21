@@ -9,8 +9,10 @@ import torch.nn.functional as F
 from src.vietmedia.retrieval import (
     build_positive_mask,
     build_temporal_attention_pool,
+    extract_unique_captions,
     multi_positive_sigmoid_loss,
     sigrot_unbalanced_ot_loss,
+    split_msvd_by_url_group,
 )
 
 
@@ -88,6 +90,21 @@ class RetrievalTrainingTests(unittest.TestCase):
         self.assertTrue(torch.allclose(out_m[1], ref_1, atol=1e-6))
         out_m.sum().backward()
         self.assertIsNotNone(pool.score_proj.weight.grad)
+
+    def test_extract_unique_captions_and_url_grouped_split(self):
+        caps = extract_unique_captions(["  Người đi\nngười  đi  ", "Mèo ngồi", "Chó chạy"], limit=2)
+        self.assertEqual(caps, ["Người đi", "Mèo ngồi"])
+
+        rows = [{"video": f"v{i}", "url": f"u{i // 2}", "captions": ["c"]} for i in range(20)]
+        tr, dv, te = split_msvd_by_url_group(rows, seed=42, dev_ratio=0.2, test_ratio=0.2)
+        tr_u = {r["url"] for r in tr}
+        dv_u = {r["url"] for r in dv}
+        te_u = {r["url"] for r in te}
+        self.assertEqual(len(tr_u & dv_u), 0)
+        self.assertEqual(len(tr_u & te_u), 0)
+        self.assertEqual(len(dv_u & te_u), 0)
+        self.assertEqual(len(tr) + len(dv) + len(te), 20)
+        self.assertEqual(split_msvd_by_url_group(rows, seed=42, dev_ratio=0.2, test_ratio=0.2), (tr, dv, te))
 
 
 if __name__ == "__main__":

@@ -1,6 +1,7 @@
 """Shared retrieval engine: normalization, embedding validation, frame sampling, exact search."""
 from __future__ import annotations
 
+import random
 import re
 import unicodedata
 from pathlib import Path
@@ -15,6 +16,42 @@ def normalize_query_vi(text: str, lowercase: bool = True) -> str:
     """Canonical Vietnamese query normalization (NFC, whitespace collapse, optional lowercase)."""
     out = _WS_RE.sub(" ", unicodedata.normalize("NFC", text)).strip()
     return out.lower() if lowercase else out
+
+
+def extract_unique_captions(captions: list[str], limit: int = 5) -> list[str]:
+    """Split multiline captions, collapse whitespace, and deduplicate case-insensitively."""
+    seen: set[str] = set()
+    out: list[str] = []
+    for raw in captions:
+        for line in str(raw).splitlines():
+            txt = " ".join(line.strip().split())
+            if txt and txt.lower() not in seen:
+                seen.add(txt.lower())
+                out.append(txt)
+                if len(out) >= limit:
+                    return out
+    return out
+
+
+def split_msvd_by_url_group(
+    rows: list[dict[str, Any]],
+    *,
+    seed: int = 42,
+    dev_ratio: float = 0.15,
+    test_ratio: float = 0.15,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
+    """Canonical source-URL-grouped deterministic split matching G2/G3/G4 locked MSVD-Vi protocol."""
+    urls = sorted({str(r.get("url") or r["video"]) for r in rows})
+    rng = random.Random(seed)
+    rng.shuffle(urls)
+    n_dev = int(dev_ratio * len(urls))
+    n_test = int(test_ratio * len(urls))
+    dev_urls = set(urls[:n_dev])
+    test_urls = set(urls[n_dev : n_dev + n_test])
+    dev_rows = [r for r in rows if str(r.get("url") or r["video"]) in dev_urls]
+    test_rows = [r for r in rows if str(r.get("url") or r["video"]) in test_urls]
+    train_rows = [r for r in rows if str(r.get("url") or r["video"]) not in dev_urls and str(r.get("url") or r["video"]) not in test_urls]
+    return train_rows, dev_rows, test_rows
 
 
 def validate_and_normalize_embeddings(vectors: np.ndarray, expected_dim: int | None = None) -> np.ndarray:

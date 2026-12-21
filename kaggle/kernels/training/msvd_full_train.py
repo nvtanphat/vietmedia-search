@@ -29,10 +29,12 @@ import numpy as np
 from src.vietmedia.eval import aggregate_frame_embeddings, compute_similarity_matrix, evaluate_rankings
 from src.vietmedia.retrieval import (
     build_temporal_attention_pool,
+    extract_unique_captions,
     multi_positive_sigmoid_loss,
     normalize_query_vi,
     sample_uniform_frames,
     sigrot_unbalanced_ot_loss,
+    split_msvd_by_url_group,
     unwrap_feature_tensor,
     validate_unique_ids,
 )
@@ -61,17 +63,7 @@ def _install_deps() -> None:
 
 
 def _extract_caps(row: dict[str, Any], limit: int = 5) -> list[str]:
-    seen: set[str] = set()
-    out: list[str] = []
-    for raw in row.get("captions", []):
-        for line in raw.splitlines():
-            txt = " ".join(line.strip().split())
-            if txt and txt.lower() not in seen:
-                seen.add(txt.lower())
-                out.append(txt)
-                if len(out) >= limit:
-                    return out
-    return out
+    return extract_unique_captions(row.get("captions", []), limit=limit)
 
 
 def _eval_msvd(
@@ -130,7 +122,7 @@ def _cosine_lr(step: int, total_steps: int, base_lr: float, warmup_ratio: float 
 def main() -> None:
     t_start = time.perf_counter()
     run_id = os.environ["VMS_RUN_ID"]
-    stage = os.environ.get("VMS_STAGE", "nb05-retrieval-ft")
+    stage = os.environ.get("VMS_STAGE", "retrieval-ft")
     source_sha = os.environ["VMS_SOURCE_SHA256"]
     out = Path(os.environ["VMS_OUTPUT_DIR"])
     out.mkdir(parents=True, exist_ok=True)
@@ -163,16 +155,7 @@ def main() -> None:
         for r in df.to_dict(orient="records")
     ]
 
-    # Exact canonical source-URL-grouped split (seed=42, int(0.15 * 858) = 128 dev/test URLs -> 188 dev clips / 940 queries)
-    urls = sorted({r.get("url", r["video"]) for r in all_rows})
-    rng_split = random.Random(SEED)
-    rng_split.shuffle(urls)
-    n_dev = int(0.15 * len(urls))
-    n_test = int(0.15 * len(urls))
-    dev_urls = set(urls[:n_dev])
-    test_urls = set(urls[n_dev : n_dev + n_test])
-    train_rows = [r for r in all_rows if r.get("url", r["video"]) not in (dev_urls | test_urls)]
-    dev_rows = [r for r in all_rows if r.get("url", r["video"]) in dev_urls]
+    train_rows, dev_rows, _ = split_msvd_by_url_group(all_rows, seed=SEED, dev_ratio=0.15, test_ratio=0.15)
     dev_ids = [r["video"] for r in dev_rows]
     validate_unique_ids(dev_ids, "ms_dev_ids")
 

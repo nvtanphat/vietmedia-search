@@ -1,4 +1,4 @@
-"""Thin Celery task wrappers delegating lifecycle logic to backend.services.jobs."""
+"""Thin Celery task wrappers delegating fenced lifecycle logic to backend.services.jobs."""
 from __future__ import annotations
 
 import logging
@@ -9,8 +9,11 @@ from backend.db import Asset, AssetVersion, Job, get_session_factory
 from backend.services.ai_client import build_runtime
 from backend.services.indexing import preprocess_and_index_asset
 from backend.services.jobs import (
+    JobSupersededError,
     claim_job_atomic,
+    complete_job_fenced,
     dispatch_outbox_batch,
+    fail_job_fenced,
     purge_asset_data,
     recover_expired_job_leases,
 )
@@ -71,26 +74,26 @@ def recover_expired_leases_task() -> dict[str, int]:
     max_retries=3,
 )
 def ingest_asset_task(self, job_id: str) -> dict:
-    """Idempotent ingest/reindex task using atomic claim + single-owner ai-service client."""
+    """Idempotent ingest/reindex task using monotonic fencing tokens + tombstone compensation."""
     settings = get_settings()
     session = get_session_factory()()
+    fence: int | None = None
     try:
         job = session.get(Job, job_id)
         if job is None:
             return {"status": "missing_job", "job_id": job_id}
         if job.state == "READY":
             return {"status": "already_ready", "job_id": job_id}
-        if not claim_job_atomic(session, job_id, lease_seconds=settings.job_lease_seconds):
+        fence = claim_job_atomic(session, job_id, lease_seconds=settings.job_lease_seconds)
+        if fence is None:
             return {"status": "already_claimed_or_terminal", "job_id": job_id}
 
         session.refresh(job)
         asset = session.get(Asset, job.asset_id)
         version = session.get(AssetVersion, job.asset_version_id) if job.asset_version_id else None
         if asset is None or version is None or asset.deleted_at is not None:
-            job.state = "CANCELLED"
-            job.stage = "CANCELLED"
-            job.lease_until = None
-            session.commit()
+            session.rollback()
+            fail_job_fenced(session, job_id, fence_attempt=fence, error="asset_missing_or_deleted", terminal=True)
             return {"status": "cancelled", "job_id": job_id}
 
         asset.status = "PREPROCESSING"
@@ -105,38 +108,29 @@ def ingest_asset_task(self, job_id: str) -> dict:
             version=version,
             generation=job.generation,
             settings=settings,
+            job_id=job.id,
+            fence_attempt=fence,
         )
-        job.state = "READY"
-        job.stage = "READY"
-        job.progress_pct = 100
-        job.lease_until = None
-        job.last_error = None
-        session.commit()
         return {"status": "READY", "job_id": job_id, **result}
+    except JobSupersededError as exc:
+        logger.info("ingest_superseded job_id=%s fence=%s reason=%s", job_id, fence, exc)
+        return {"status": "superseded_or_deleted", "job_id": job_id, "reason": str(exc)}
     except ValueError as exc:
         session.rollback()
-        job = session.get(Job, job_id)
-        if job is not None:
-            job.state = "FAILED_TERMINAL"
-            job.stage = "FAILED_TERMINAL"
-            job.retryable = False
-            job.lease_until = None
-            job.last_error = str(exc)[:1000]
-            asset = session.get(Asset, job.asset_id)
-            if asset is not None:
-                asset.status = "FAILED_TERMINAL"
-            session.commit()
+        if fence is not None:
+            updated = fail_job_fenced(session, job_id, fence_attempt=fence, error=str(exc), terminal=True)
+            if updated:
+                job = session.get(Job, job_id)
+                asset = session.get(Asset, job.asset_id) if job is not None else None
+                if asset is not None and asset.deleted_at is None:
+                    asset.status = "FAILED_TERMINAL"
+                    session.commit()
         return {"status": "FAILED_TERMINAL", "error": str(exc)}
     except Exception as exc:
         session.rollback()
-        job = session.get(Job, job_id)
-        if job is not None:
+        if fence is not None:
             terminal = self.request.retries >= self.max_retries
-            job.state = "FAILED_TERMINAL" if terminal else "FAILED_RETRYABLE"
-            job.retryable = not terminal
-            job.lease_until = None
-            job.last_error = str(exc)[:1000]
-            session.commit()
+            fail_job_fenced(session, job_id, fence_attempt=fence, error=str(exc), terminal=terminal)
         raise
     finally:
         session.close()
@@ -154,13 +148,15 @@ def delete_asset_purge_task(self, job_id: str) -> dict:
     """Purge Qdrant vectors across all generations, MinIO objects, and derived rows after tombstone."""
     settings = get_settings()
     session = get_session_factory()()
+    fence: int | None = None
     try:
         job = session.get(Job, job_id)
         if job is None:
             return {"status": "missing_job"}
         if job.state == "READY":
             return {"status": "already_deleted"}
-        if not claim_job_atomic(session, job_id, lease_seconds=settings.job_lease_seconds):
+        fence = claim_job_atomic(session, job_id, lease_seconds=settings.job_lease_seconds)
+        if fence is None:
             return {"status": "already_claimed_or_terminal"}
         session.refresh(job)
         summary = purge_asset_data(
@@ -171,11 +167,7 @@ def delete_asset_purge_task(self, job_id: str) -> dict:
             asset_id=job.asset_id,
             fallback_generation=job.generation,
         )
-        job.state = "READY"
-        job.stage = "DELETED"
-        job.progress_pct = 100
-        job.lease_until = None
-        session.commit()
+        complete_job_fenced(session, job_id, fence_attempt=fence, stage="DELETED")
         return {"status": "DELETED", **summary}
     finally:
         session.close()

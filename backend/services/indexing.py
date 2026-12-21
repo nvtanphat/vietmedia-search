@@ -1,17 +1,23 @@
-"""Shared media preprocessing and honest whole-clip / image indexing reusing src/vietmedia."""
+"""Shared media preprocessing and fenced whole-clip / image indexing reusing src/vietmedia."""
 from __future__ import annotations
 
 import hashlib
+import logging
 import tempfile
 from pathlib import Path
 from typing import Any
 
 import numpy as np
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from backend.config import Settings
 from backend.db import Artifact, Asset, AssetVersion, EmbeddingRef, Segment
+from backend.services.jobs import (
+    JobSupersededError,
+    assert_job_fence_and_asset_live,
+    complete_job_fenced,
+)
 from backend.storage import ObjectStore, QdrantStore, build_object_key
 from src.vietmedia.eval import aggregate_frame_embeddings
 from src.vietmedia.perception.derived import (
@@ -21,6 +27,7 @@ from src.vietmedia.perception.derived import (
 )
 from src.vietmedia.retrieval import sample_uniform_frames_with_timestamps
 
+logger = logging.getLogger(__name__)
 _OCR_ADAPTER: VietnameseOCRAdapter | None = None
 
 
@@ -55,23 +62,36 @@ def preprocess_and_index_asset(
     version: AssetVersion,
     generation: str,
     settings: Settings | None = None,
+    job_id: str | None = None,
+    fence_attempt: int | None = None,
 ) -> dict[str, Any]:
-    """Download raw media, probe metadata, decode video ONCE, embed via runtime, and upsert Qdrant.
+    """Download raw media, decode video ONCE, embed, and upsert Qdrant with fencing/tombstone safety.
 
-    Uses the locked G4 retrieval contract: whole-clip uniform 4-frame mean pooling for videos
-    (`indexing_mode="whole_clip"`). Shot-level segmentation is intentionally NOT claimed here.
+    If the asset is deleted or the job lease is superseded mid-flight:
+    - Aborts before Qdrant upsert whenever possible.
+    - Runs compensating Qdrant delete if deleted/superseded during the upsert window.
+    - Never resurrects a deleted asset back to READY.
     """
     cfg = settings or getattr(runtime, "settings", None)
+    workspace_id = asset.workspace_id
+    asset_id = asset.id
+    version_id = version.id
+    blob_key = version.blob_key
+    expected_sha = version.sha256
+
     with tempfile.TemporaryDirectory(prefix="vms_ingest_") as td:
         tmp_dir = Path(td)
-        ext = Path(version.blob_key).suffix or ".bin"
+        ext = Path(blob_key).suffix or ".bin"
         raw_path = tmp_dir / f"raw{ext}"
-        actual_sha = store.download_to_file(version.blob_key, raw_path)
-        if actual_sha != version.sha256:
-            raise ValueError(f"Raw blob SHA-256 mismatch: expected {version.sha256}, got {actual_sha}")
+        actual_sha = store.download_to_file(blob_key, raw_path)
+        if actual_sha != expected_sha:
+            raise ValueError(f"Raw blob SHA-256 mismatch: expected {expected_sha}, got {actual_sha}")
 
         meta = probe_media_metadata(raw_path)
         indexing_mode = "whole_clip" if asset.kind == "video" else "image"
+
+        assert_job_fence_and_asset_live(db, asset_id=asset_id, job_id=job_id, fence_attempt=fence_attempt)
+
         version.metadata_json = {
             **dict(version.metadata_json or {}),
             "probe": meta,
@@ -90,12 +110,12 @@ def preprocess_and_index_asset(
             thumb_path = tmp_dir / "thumb.jpg"
             frames[0].save(thumb_path, format="JPEG", quality=88)
             thumb_sha = _sha256_bytes(thumb_path.read_bytes())
-            thumb_key = build_object_key(asset.workspace_id, asset.id, version.sha256, "thumb", thumb_sha, "jpg")
+            thumb_key = build_object_key(workspace_id, asset_id, expected_sha, "thumb", thumb_sha, "jpg")
             store.upload_file(thumb_path, thumb_key, "image/jpeg")
 
             seg = _upsert_segment(
                 db,
-                asset_version_id=version.id,
+                asset_version_id=version_id,
                 generation=generation,
                 kind="clip",
                 start_ms=0,
@@ -110,69 +130,109 @@ def preprocess_and_index_asset(
             version.has_audio = False
             seg = _upsert_segment(
                 db,
-                asset_version_id=version.id,
+                asset_version_id=version_id,
                 generation=generation,
                 kind="image",
                 start_ms=None,
                 end_ms=None,
-                thumbnail_key=version.blob_key,
+                thumbnail_key=blob_key,
             )
             vec = runtime.encode_images([raw_path])[0]
             ocr_source_path = raw_path
 
+        # Guard again right before making segment durable and touching Qdrant.
+        assert_job_fence_and_asset_live(db, asset_id=asset_id, job_id=job_id, fence_attempt=fence_attempt)
+        seg_id = seg.id
+        seg_thumb = seg.thumbnail_key
+        seg_start = seg.start_ms
+        seg_end = seg.end_ms
+        has_audio = version.has_audio
         # Persist segment ID BEFORE Qdrant upsert so retries reuse the exact UUIDv5 point ID.
         db.commit()
+
         point_id = qdrant.upsert_segment_vector(
             generation=generation,
             embedding_dim=runtime.embedding_dim,
-            segment_id=seg.id,
+            segment_id=seg_id,
             vector=vec,
             payload={
-                "workspace_id": asset.workspace_id,
-                "asset_id": asset.id,
-                "asset_version_id": version.id,
+                "workspace_id": workspace_id,
+                "asset_id": asset_id,
+                "asset_version_id": version_id,
                 "kind": asset.kind,
                 "indexing_mode": indexing_mode,
-                "start_ms": seg.start_ms,
-                "end_ms": seg.end_ms,
+                "start_ms": seg_start,
+                "end_ms": seg_end,
             },
         )
+
+        # Verify fence + tombstone AFTER Qdrant upsert; compensate immediately if superseded/deleted.
+        try:
+            assert_job_fence_and_asset_live(db, asset_id=asset_id, job_id=job_id, fence_attempt=fence_attempt)
+        except JobSupersededError:
+            logger.warning("compensating_qdrant_delete asset=%s gen=%s", asset_id, generation)
+            qdrant.delete_asset_points(generation=generation, workspace_id=workspace_id, asset_id=asset_id)
+            db.rollback()
+            raise
+
         emb_hash = _sha256_bytes(vec.astype(np.float32).tobytes())
-        _upsert_embedding_ref(db, seg.id, generation, QdrantStore.VECTOR_NAME, point_id, emb_hash)
+        _upsert_embedding_ref(db, seg_id, generation, QdrantStore.VECTOR_NAME, point_id, emb_hash)
         _upsert_artifact(
             db,
-            segment_id=seg.id,
+            segment_id=seg_id,
             modality="visual",
-            object_key=seg.thumbnail_key,
+            object_key=seg_thumb,
             text_content=None,
             confidence=None,
             producer_version=f"{runtime.lock_spec.retrieval.model_id}@{runtime.lock_spec.retrieval.model_revision[:8]}",
-            source_hash=version.sha256,
+            source_hash=expected_sha,
         )
         if cfg is not None and ocr_source_path is not None:
-            ocr_res = _extract_optional_ocr(ocr_source_path, asset.id, cfg)
+            ocr_res = _extract_optional_ocr(ocr_source_path, asset_id, cfg)
             if ocr_res is not None:
                 ocr_text, ocr_conf = ocr_res
                 _upsert_artifact(
                     db,
-                    segment_id=seg.id,
+                    segment_id=seg_id,
                     modality="ocr",
                     object_key=None,
                     text_content=ocr_text,
                     confidence=ocr_conf,
                     producer_version="paddleocr-vi",
-                    source_hash=version.sha256,
+                    source_hash=expected_sha,
                 )
-        seg.feature_state = "ready"
-        asset.active_generation = generation
-        asset.status = "READY"
+
+        # Atomic conditional asset activation: never resurrect a tombstoned asset.
+        upd = db.execute(
+            update(Asset)
+            .where(Asset.id == asset_id, Asset.deleted_at.is_(None))
+            .values(active_generation=generation, status="READY")
+            .execution_options(synchronize_session=False)
+        )
+        if (upd.rowcount or 0) != 1:
+            db.rollback()
+            qdrant.delete_asset_points(generation=generation, workspace_id=workspace_id, asset_id=asset_id)
+            raise JobSupersededError(f"Asset {asset_id} deleted before READY transition")
+
+        db.execute(
+            update(Segment)
+            .where(Segment.id == seg_id)
+            .values(feature_state="ready")
+            .execution_options(synchronize_session=False)
+        )
         db.commit()
+
+        if job_id is not None and fence_attempt is not None:
+            if not complete_job_fenced(db, job_id, fence_attempt=fence_attempt, stage="READY"):
+                qdrant.delete_asset_points(generation=generation, workspace_id=workspace_id, asset_id=asset_id)
+                raise JobSupersededError(f"Job {job_id} lost fence before final READY commit")
+
         return {
-            "segment_id": seg.id,
+            "segment_id": seg_id,
             "point_id": point_id,
             "generation": generation,
             "indexing_mode": indexing_mode,
-            "has_audio": version.has_audio,
+            "has_audio": has_audio,
         }
 
 

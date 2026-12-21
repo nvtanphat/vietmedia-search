@@ -80,7 +80,7 @@ def main() -> None:
     session_start = time.perf_counter()
     os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
     run_id = os.environ["VMS_RUN_ID"]
-    stage = os.environ.get("VMS_STAGE", "nb05-qa-qlora")
+    stage = os.environ.get("VMS_STAGE", "qa-qlora")
     source_sha = os.environ["VMS_SOURCE_SHA256"]
     out_dir = Path(os.environ["VMS_OUTPUT_DIR"])
     out_dir.mkdir(parents=True, exist_ok=True)

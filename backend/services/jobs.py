@@ -1,4 +1,4 @@
-"""Reusable DB-backed job lifecycle, outbox dispatch, lease recovery, and full-asset purge."""
+"""Reusable DB-backed job lifecycle with fencing tokens, outbox dispatch, lease recovery, and full purge."""
 from __future__ import annotations
 
 import logging
@@ -22,8 +22,12 @@ logger = logging.getLogger(__name__)
 ACTIVE_JOB_STATES = ("PREPROCESSING", "EMBEDDING", "INDEXING")
 
 
-def claim_job_atomic(db: Session, job_id: str, *, lease_seconds: int, now: datetime | None = None) -> bool:
-    """Atomically transition a job into PREPROCESSING if queued, retryable, or lease-expired.
+class JobSupersededError(RuntimeError):
+    """Raised when an in-flight worker loses its lease fence or its asset was deleted."""
+
+
+def claim_job_atomic(db: Session, job_id: str, *, lease_seconds: int, now: datetime | None = None) -> int | None:
+    """Atomically claim a job and return its monotonic fencing token (`attempt`), or None if unavailable.
 
     Safe across concurrent Celery workers on both PostgreSQL and SQLite.
     """
@@ -49,7 +53,119 @@ def claim_job_atomic(db: Session, job_id: str, *, lease_seconds: int, now: datet
     )
     res = db.execute(stmt.execution_options(synchronize_session=False))
     db.commit()
+    if (res.rowcount or 0) != 1:
+        return None
+    db.expire_all()
+    job = db.get(Job, job_id)
+    return int(job.attempt) if job is not None else None
+
+
+def complete_job_fenced(
+    db: Session,
+    job_id: str,
+    *,
+    fence_attempt: int,
+    stage: str = "READY",
+    now: datetime | None = None,
+) -> bool:
+    """Mark a job READY only if this worker still holds the exact fencing token and active state."""
+    ts = now or datetime.now(timezone.utc)
+    res = db.execute(
+        update(Job)
+        .where(
+            Job.id == job_id,
+            Job.attempt == fence_attempt,
+            Job.state.in_(ACTIVE_JOB_STATES),
+        )
+        .values(
+            state="READY",
+            stage=stage,
+            progress_pct=100,
+            lease_until=None,
+            last_error=None,
+            updated_at=ts,
+        )
+        .execution_options(synchronize_session=False)
+    )
+    db.commit()
     return (res.rowcount or 0) == 1
+
+
+def fail_job_fenced(
+    db: Session,
+    job_id: str,
+    *,
+    fence_attempt: int,
+    error: str,
+    terminal: bool,
+    now: datetime | None = None,
+) -> bool:
+    """Record job failure ONLY if this worker still holds the active fence (never clobbers newer attempts)."""
+    ts = now or datetime.now(timezone.utc)
+    res = db.execute(
+        update(Job)
+        .where(
+            Job.id == job_id,
+            Job.attempt == fence_attempt,
+            Job.state.in_(ACTIVE_JOB_STATES),
+        )
+        .values(
+            state="FAILED_TERMINAL" if terminal else "FAILED_RETRYABLE",
+            stage="FAILED_TERMINAL" if terminal else "FAILED_RETRYABLE",
+            retryable=not terminal,
+            lease_until=None,
+            last_error=error[:1000],
+            updated_at=ts,
+        )
+        .execution_options(synchronize_session=False)
+    )
+    db.commit()
+    return (res.rowcount or 0) == 1
+
+
+def cancel_active_asset_jobs(db: Session, asset_id: str, *, reason: str = "asset_deleted") -> int:
+    """Immediately fence out any in-flight ingest/reindex jobs for a tombstoned asset."""
+    ts = datetime.now(timezone.utc)
+    res = db.execute(
+        update(Job)
+        .where(
+            Job.asset_id == asset_id,
+            Job.job_type.in_(("ingest", "reindex")),
+            Job.state.in_(("QUEUED", "FAILED_RETRYABLE", *ACTIVE_JOB_STATES)),
+        )
+        .values(
+            state="CANCELLED",
+            stage="CANCELLED",
+            retryable=False,
+            lease_until=None,
+            last_error=reason,
+            updated_at=ts,
+        )
+        .execution_options(synchronize_session=False)
+    )
+    return int(res.rowcount or 0)
+
+
+def assert_job_fence_and_asset_live(
+    db: Session,
+    *,
+    asset_id: str,
+    job_id: str | None,
+    fence_attempt: int | None,
+) -> None:
+    """Verify the asset has not been deleted and the caller still owns the job's fencing token."""
+    asset = db.scalar(select(Asset.deleted_at).where(Asset.id == asset_id))
+    if asset is not None:
+        raise JobSupersededError(f"Asset {asset_id} was deleted while indexing")
+    exists = db.scalar(select(Asset.id).where(Asset.id == asset_id))
+    if exists is None:
+        raise JobSupersededError(f"Asset {asset_id} no longer exists")
+    if job_id is not None and fence_attempt is not None:
+        row = db.execute(select(Job.state, Job.attempt).where(Job.id == job_id)).first()
+        if row is None or int(row.attempt) != fence_attempt or row.state not in ACTIVE_JOB_STATES:
+            raise JobSupersededError(
+                f"Job {job_id} superseded (expected attempt={fence_attempt}, got={row})"
+            )
 
 
 def recover_expired_job_leases(
@@ -182,7 +298,10 @@ def purge_asset_data(
     asset_id: str,
     fallback_generation: str,
 ) -> dict[str, Any]:
-    """Purge Qdrant vectors across ALL generations, MinIO prefix, and derived DB records."""
+    """Fence out active ingest jobs, purge Qdrant vectors across ALL generations, MinIO, and DB rows."""
+    cancel_active_asset_jobs(db, asset_id, reason="asset_deleted")
+    db.commit()
+
     ver_ids = list(db.scalars(select(AssetVersion.id).where(AssetVersion.asset_id == asset_id)))
     generations = {fallback_generation}
     seg_ids: list[str] = []

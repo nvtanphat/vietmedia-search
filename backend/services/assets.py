@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 
 from backend.config import Settings
 from backend.db import Asset, AssetVersion, Job, OutboxEvent, Segment
+from backend.services.jobs import cancel_active_asset_jobs
 from backend.storage import ObjectStore, build_object_key
 
 _ALLOWED_MIMES = {
@@ -204,6 +205,8 @@ def request_delete(db: Session, *, workspace_id: str, asset_id: str, generation:
     if asset.deleted_at is None:
         asset.deleted_at = datetime.now(timezone.utc)
         asset.status = "DELETING"
+    # Immediately fence out any live ingest/reindex workers inside the same transaction.
+    cancel_active_asset_jobs(db, asset.id, reason="asset_deleted")
     ver = db.scalar(select(AssetVersion).where(AssetVersion.asset_id == asset.id).order_by(AssetVersion.created_at.desc()))
     existing = db.scalar(select(Job).where(Job.asset_id == asset.id, Job.job_type == "delete"))
     if existing is not None:
