@@ -15,7 +15,8 @@ Vietnamese multimodal retrieval (text-to-image, text-to-video) and grounded info
 | **G2** | Retrieval baselines | **PASS** | OpenViIC dev (`2,006` images / `9,976` queries), MSVD-Vi dev (`188` clips / `940` queries). |
 | **G3** | Ablations, QLoRA & Retrieval FT | **PASS / LOCKED** | **Retrieval:** `R2_dual_lora` (`caps=4, lr=1e-4`, ep2) hits `R@1=0.6489` (`+13.40%`), `R@10=0.9043` on MSVD-Vi dev (`188/940`). **QA:** promoted `FullCorpus_final` (`16,119` eligible QA: `single=0.7861`, `paper_ANLS=0.7050`, `EM=0.5533`, `dev_60=0.7104`, latency `-17.4%`), keeping `ExpA_final` (`val_300=0.7084`, `multi=0.6658`) as rollback. |
 | **G4** | Frozen test & release bundle | **PASS** | **Retrieval frozen test:** `MSVD-Vi` **`R@1=67.20%`**, `UIT-OpenViIC` official test (zero-shot) T2I **`R@1=39.49%`** / I2T **`R@1=58.42%`**; serving parity FP16 vs FP32 cosine **`1.000000` / `0.999998`**. **QA frozen test (`50` items):** overall **ANLS `0.7447`**, **Paper ANLS `0.7470`**, `F1=0.7662`, `EM=0.5400`, `single=0.8760`, `multi=0.6134`, `100%` structural validity. Portable release bundle verified. |
-| **G5–G6** | Docker / API / UI | Pending | Not started. |
+| **G5** | Backend, Frontend & Packaging | **SOURCE READY** | FastAPI, PostgreSQL/Alembic, Qdrant, MinIO, Redis/Celery, Next.js 15 studio UI, Dockerfiles, Compose, and GitHub Actions CI implemented with zero mock/fake AI responses. Local Docker startup pending G6. |
+| **G6** | Local Docker E2E & Hardening | Pending | Scheduled for local deployment validation (live upload/ingest/search/QA, load/security checks, ANN parity). |
 
 ## Models & Datasets
 
@@ -137,7 +138,7 @@ Evaluated via canonical `nb06_qa/frozen_qa_eval.py` (`Qwen3VLAdapter` with SHA-2
 ## Architecture
 
 ```text
-src/vietmedia/          # Shared AI core
+src/vietmedia/          # Shared AI core (imported directly by API & workers)
   configuration/        # Typed configs (RetrievalConfig, QAConfig, LoRAAdapterSpec, ReleaseLock)
   retrieval/            # SigLIP2 encoder, Vietnamese normalization, PTS video sampling, BM25, RRF, losses, temporal pool
   perception/           # ffprobe metadata/audio detection, shot boundaries, adaptive keyframes, OCR/ASR adapters
@@ -145,9 +146,19 @@ src/vietmedia/          # Shared AI core
   qa/                   # Preprocessing, QA contracts, Option C wrapper, Qwen3-VL adapter, QA-S/C0/C1 pipelines
   training/             # Unified training engine, atomic v2 checkpoint transactions, multimodal SFT collation
   eval/                 # Retrieval metrics (R@K, MRR, mAP, nDCG@10) and QA metrics (VietMedia/Paper ANLS, F1, EM)
+backend/                # G5 production modular monolith
+  api/                  # FastAPI entrypoint, Pydantic v2 schemas, versioned /v1/* routes, /health/*, /metrics
+  db/                   # SQLAlchemy 2.0 portable schema (workspaces, ACL, assets, segments, jobs, outbox)
+  migrations/           # Alembic migrations (0001_initial_schema)
+  storage/              # MinIO/S3 presigned object store + versioned Qdrant named-vector store
+  services/             # JWT HS256 AuthZ, AIRuntime (ReleaseLock + timeout + cache), ingest, hybrid search, QA
+  workers/              # Celery app + idempotent outbox/ingest/purge tasks
+frontend/               # Next.js 15 + React 19 + TypeScript studio UI (Search, Library, Upload, Visual QA)
+infra/                  # docker-compose.yml + GPU override example
+.github/workflows/      # CI: ruff, compileall, unit/API tests, frontend typecheck/lint/build, Docker builds
 scripts/data/           # Data audit and canonical ordered corpus manifest builder
 configs/                # stages.json, datasets.plan.json, models.json, finetune_config.json, releases/release_lock.json
-tests/                  # 71 unit & real PyTorch integration tests
+tests/                  # Unit, PyTorch integration, and FastAPI/SQLite API tests
 docs/                   # Technical specification and operational docs
 ```
 
@@ -157,13 +168,23 @@ docs/                   # Technical specification and operational docs
 - **Frozen QA test scope:** `frozen_qa.json` contains `50` items (`25` single + `25` multi), not the full `2,010`-item official `ViInfographicVQA` test split.
 - **Answer-level SFT only:** `ViInfographicVQA` provides question-answer pairs without claim-level evidence spans, so `semantic_claim_support_status` is reported as `unannotated_not_evaluated`.
 - **No audio in MSVD-Vi:** clips lack audio streams; Vietnamese ASR is implemented and tested structurally, not benchmarked for WER.
-- **Frozen test status:** G4 frozen evaluation is complete across all 3 datasets (`MSVD-Vi`, `UIT-OpenViIC`, `ViInfographicVQA` 50-item subset); G5 Docker deployment has not started.
+- **Deployment status:** G4 frozen evaluation is complete across all 3 datasets (`MSVD-Vi`, `UIT-OpenViIC`, `ViInfographicVQA` 50-item subset); G5 backend/frontend/Docker/CI artifacts are implemented and unit/API-tested, while live Docker deployment and end-to-end validation (G6) have not yet been executed.
 
-## Local Verification
+## Local Verification & Startup
 
 ```powershell
-ruff check src scripts kaggle tests --select F401,F841,F811,F821
+ruff check src scripts kaggle backend tests --select F401,F841,F811,F821
 python -m unittest discover -s tests -v
 ```
 
-Secrets, `.env`, `runs/`, `data/`, and model weights are excluded from Git.
+To start the full stack locally after preparing `.env` (copied from `.env.example`) and ensuring the portable release bundle exists at `releases/vms-v2.1-g4-locked-fullcorpus-16119/`:
+
+```powershell
+Copy-Item .env.example .env
+# Edit .env with strong POSTGRES_PASSWORD, VMS_S3_ACCESS_KEY, VMS_S3_SECRET_KEY, and VMS_AUTH_JWT_SECRET
+docker compose -f infra/docker-compose.yml up --build -d
+# Optional GPU worker:
+docker compose -f infra/docker-compose.yml --profile gpu up --build -d
+```
+
+Secrets, `.env`, `runs/`, `data/`, `releases/`, and model weights are excluded from Git.

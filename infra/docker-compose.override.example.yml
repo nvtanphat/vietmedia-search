@@ -1,0 +1,21 @@
+# Copy to infra/docker-compose.override.yml for local GPU-enabled API serving.
+# Never commit real credentials or override files containing secrets.
+services:
+  api:
+    build:
+      context: ..
+      dockerfile: backend/Dockerfile.worker
+      target: gpu
+    command: ["uvicorn", "backend.api.main:get_app", "--factory", "--host", "0.0.0.0", "--port", "8000"]
+    environment:
+      VMS_AI_DEVICE: cuda
+      VMS_AI_ENABLE_LOCAL_LOAD: "true"
+    volumes:
+      - hf_cache:/home/vms/.cache/huggingface
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]

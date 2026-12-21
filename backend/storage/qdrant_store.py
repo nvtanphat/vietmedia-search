@@ -1,0 +1,151 @@
+"""Versioned Qdrant vector store adapter with workspace + generation isolation."""
+from __future__ import annotations
+
+import uuid
+from typing import Any
+
+import numpy as np
+
+from backend.config import Settings
+from src.vietmedia.retrieval.engine import validate_and_normalize_embeddings
+
+_POINT_NAMESPACE = uuid.UUID("7f3b5c1a-4c8d-4f3b-9b2a-9a1b2c3d4e5f")
+
+
+def deterministic_point_id(segment_id: str, generation: str, vector_name: str = "visual_vi") -> str:
+    """Stable UUIDv5 point ID guaranteeing idempotent upserts on retries and reindex."""
+    return str(uuid.uuid5(_POINT_NAMESPACE, f"{generation}:{vector_name}:{segment_id}"))
+
+
+class QdrantStore:
+    """Single-node Qdrant adapter enforcing named vectors, payload indexes, and tenant filtering."""
+
+    VECTOR_NAME = "visual_vi"
+
+    def __init__(self, settings: Settings) -> None:
+        self.settings = settings
+        self._client: Any = None
+
+    @property
+    def client(self) -> Any:
+        if self._client is None:
+            from qdrant_client import QdrantClient
+
+            self._client = QdrantClient(
+                url=self.settings.qdrant_url,
+                api_key=self.settings.qdrant_api_key or None,
+                timeout=30.0,
+            )
+        return self._client
+
+    def collection_name(self, generation: str) -> str:
+        safe_gen = generation.replace("/", "_").replace(":", "_")
+        return f"{self.settings.qdrant_collection_prefix}_{safe_gen}"
+
+    def ensure_collection(self, generation: str, embedding_dim: int) -> str:
+        from qdrant_client import models
+
+        name = self.collection_name(generation)
+        existing = {c.name for c in self.client.get_collections().collections}
+        if name not in existing:
+            self.client.create_collection(
+                collection_name=name,
+                vectors_config={
+                    self.VECTOR_NAME: models.VectorParams(size=embedding_dim, distance=models.Distance.COSINE)
+                },
+            )
+            for field in ("workspace_id", "asset_id", "generation", "kind"):
+                self.client.create_payload_index(
+                    collection_name=name,
+                    field_name=field,
+                    field_schema=models.PayloadSchemaType.KEYWORD,
+                )
+        return name
+
+    def upsert_segment_vector(
+        self,
+        *,
+        generation: str,
+        embedding_dim: int,
+        segment_id: str,
+        vector: np.ndarray,
+        payload: dict[str, Any],
+    ) -> str:
+        from qdrant_client import models
+
+        name = self.ensure_collection(generation, embedding_dim)
+        normed = validate_and_normalize_embeddings(vector.reshape(1, -1), expected_dim=embedding_dim)[0]
+        pid = deterministic_point_id(segment_id, generation, self.VECTOR_NAME)
+        self.client.upsert(
+            collection_name=name,
+            wait=True,
+            points=[
+                models.PointStruct(
+                    id=pid,
+                    vector={self.VECTOR_NAME: normed.tolist()},
+                    payload={**payload, "segment_id": segment_id, "generation": generation},
+                )
+            ],
+        )
+        return pid
+
+    def search_vectors(
+        self,
+        *,
+        generation: str,
+        workspace_id: str,
+        query_vector: np.ndarray,
+        embedding_dim: int,
+        limit: int = 50,
+        target_kind: str | None = None,
+    ) -> list[dict[str, Any]]:
+        from qdrant_client import models
+
+        name = self.collection_name(generation)
+        normed = validate_and_normalize_embeddings(query_vector.reshape(1, -1), expected_dim=embedding_dim)[0]
+        must = [
+            models.FieldCondition(key="workspace_id", match=models.MatchValue(value=workspace_id)),
+            models.FieldCondition(key="generation", match=models.MatchValue(value=generation)),
+        ]
+        if target_kind in ("image", "video"):
+            must.append(models.FieldCondition(key="kind", match=models.MatchValue(value=target_kind)))
+        res = self.client.query_points(
+            collection_name=name,
+            query=normed.tolist(),
+            using=self.VECTOR_NAME,
+            query_filter=models.Filter(must=must),
+            limit=limit,
+            with_payload=True,
+        )
+        return [
+            {
+                "point_id": str(pt.id),
+                "score": float(pt.score),
+                "payload": dict(pt.payload or {}),
+            }
+            for pt in res.points
+        ]
+
+    def delete_asset_points(self, *, generation: str, workspace_id: str, asset_id: str) -> None:
+        from qdrant_client import models
+
+        name = self.collection_name(generation)
+        existing = {c.name for c in self.client.get_collections().collections}
+        if name not in existing:
+            return
+        self.client.delete(
+            collection_name=name,
+            wait=True,
+            points_selector=models.FilterSelector(
+                filter=models.Filter(
+                    must=[
+                        models.FieldCondition(key="workspace_id", match=models.MatchValue(value=workspace_id)),
+                        models.FieldCondition(key="asset_id", match=models.MatchValue(value=asset_id)),
+                    ]
+                )
+            ),
+        )
+
+    def healthcheck(self) -> bool:
+        self.client.get_collections()
+        return True

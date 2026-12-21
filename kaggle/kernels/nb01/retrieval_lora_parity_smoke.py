@@ -115,6 +115,7 @@ def main() -> None:
             {
                 "schema_version": 2,
                 "kind": "siglip2_lora_serving_parity_smoke",
+                "stage": os.environ.get("VMS_STAGE", "nb01"),
                 "run_id": run_id,
                 "source_sha256": source_sha,
                 "files": {"parity_report.json": _sha256_file(rp)},

@@ -1,0 +1,35 @@
+# syntax=docker/dockerfile:1.7
+FROM python:3.12-slim AS cpu
+
+ENV PIP_NO_CACHE_DIR=1 PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PYTHONPATH=/app
+RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg libglib2.0-0 libgl1 \
+    && rm -rf /var/lib/apt/lists/* \
+    && useradd -r -u 10001 -m vms
+
+WORKDIR /app
+COPY backend/requirements.txt /tmp/requirements.txt
+RUN pip install --no-cache-dir -r /tmp/requirements.txt
+COPY src /app/src
+COPY backend /app/backend
+COPY configs /app/configs
+
+USER vms
+CMD ["celery", "-A", "backend.workers.celery_app:celery_app", "worker", "-Q", "cpu", "--loglevel=INFO", "--concurrency=2"]
+
+FROM nvidia/cuda:12.4.1-runtime-ubuntu22.04 AS gpu
+
+ENV PIP_NO_CACHE_DIR=1 PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PYTHONPATH=/app DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y --no-install-recommends python3 python3-pip ffmpeg libglib2.0-0 libgl1 \
+    && rm -rf /var/lib/apt/lists/* \
+    && useradd -r -u 10001 -m vms
+
+WORKDIR /app
+COPY backend/requirements.txt backend/requirements-gpu.txt /tmp/
+RUN pip3 install --no-cache-dir --index-url https://download.pytorch.org/whl/cu124 torch torchvision \
+    && pip3 install --no-cache-dir -r /tmp/requirements-gpu.txt
+COPY src /app/src
+COPY backend /app/backend
+COPY configs /app/configs
+
+USER vms
+CMD ["celery", "-A", "backend.workers.celery_app:celery_app", "worker", "-Q", "gpu", "--loglevel=INFO", "--concurrency=1"]

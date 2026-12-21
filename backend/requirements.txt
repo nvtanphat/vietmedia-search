@@ -1,0 +1,15 @@
+fastapi==0.115.6
+uvicorn[standard]==0.34.0
+pydantic==2.10.4
+pydantic-settings==2.7.1
+sqlalchemy==2.0.36
+alembic==1.14.0
+psycopg[binary]==3.2.3
+boto3==1.35.90
+qdrant-client==1.12.2
+redis==5.2.1
+celery==5.4.0
+numpy>=1.26.4,<3.0
+pillow>=10.4.0
+opencv-python-headless>=4.10.0
+httpx==0.28.1

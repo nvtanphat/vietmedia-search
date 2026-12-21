@@ -1,0 +1,40 @@
+"""Grounded Visual QA endpoint returning strict answers + source citations."""
+from __future__ import annotations
+
+from fastapi import APIRouter, Depends, HTTPException, Request, status
+from sqlalchemy.orm import Session
+
+from backend.api.schemas import QARequest, QAResponseOut
+from backend.db import get_db
+from backend.services.ai_runtime import InferenceTimeoutError
+from backend.services.auth import Principal, get_current_principal, require_workspace_role
+from backend.services.qa import execute_grounded_qa
+
+router = APIRouter(prefix="/v1/qa", tags=["qa"])
+
+
+@router.post("", response_model=QAResponseOut)
+def ask_visual_qa(
+    body: QARequest,
+    request: Request,
+    db: Session = Depends(get_db),
+    principal: Principal = Depends(get_current_principal),
+) -> QAResponseOut:
+    require_workspace_role(db, principal, body.workspace_id, min_role="viewer")
+    runtime = request.app.state.runtime
+    if runtime is None:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="ai_runtime_unavailable")
+    try:
+        res = execute_grounded_qa(
+            db,
+            request.app.state.store,
+            request.app.state.qdrant,
+            runtime,
+            workspace_id=body.workspace_id,
+            question_vi=body.question,
+            asset_ids=body.asset_ids,
+            top_k=body.top_k,
+        )
+    except InferenceTimeoutError as exc:
+        raise HTTPException(status_code=status.HTTP_504_GATEWAY_TIMEOUT, detail=str(exc)) from exc
+    return QAResponseOut(**res)
