@@ -140,6 +140,7 @@ def main() -> None:
     max_steps_env = os.environ.get("VMS_FT_STEPS", "").strip()
     batch_clips = int(os.environ.get("VMS_BATCH_CLIPS", "8"))
     base_lr = float(os.environ.get("VMS_LR", "5e-5"))
+    caps_per_clip = int(os.environ.get("VMS_CAPS_PER_CLIP", "2"))
     sigrot_weight = float(os.environ.get("VMS_SIGROT_WEIGHT", "0.5"))
     if variant not in ("r2_full_mean", "r3_sigrot", "r4_attn_pool"):
         raise ValueError(f"Unsupported VMS_MSVD_VARIANT={variant!r}")
@@ -244,7 +245,7 @@ def main() -> None:
         txts: list[str] = []
         first_txts: list[str] = []
         for r in chosen:
-            caps = _extract_caps(r, limit=2)
+            caps = _extract_caps(r, limit=caps_per_clip)
             first_txts.append(normalize_query_vi(caps[0], lowercase=True))
             for c in caps:
                 t_ids.append(r["video"])
@@ -320,6 +321,7 @@ def main() -> None:
         "epochs": epochs,
         "total_steps": total_steps,
         "batch_clips": batch_clips,
+        "caps_per_clip": caps_per_clip,
         "base_lr": base_lr,
         "sigrot_weight": sigrot_weight if variant == "r3_sigrot" else 0.0,
         "trainable_params": trainable,
