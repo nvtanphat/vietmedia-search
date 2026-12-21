@@ -14,7 +14,6 @@ Zero hardcoded run IDs, adapter SHAs, or sample counts.
 from __future__ import annotations
 
 import hashlib
-import json
 import math
 import os
 import platform
@@ -26,6 +25,7 @@ from pathlib import Path
 from typing import Any
 
 from src.vietmedia.configuration import QAConfig
+from src.vietmedia.eval import sha256_file, write_json
 from src.vietmedia.qa.qlora_config import QLoRAConfig
 from src.vietmedia.training import (
     SessionTimeBudget,
@@ -39,16 +39,6 @@ from src.vietmedia.training import (
     load_jsonl,
     run_training_loop,
 )
-
-
-def _sha256_file(path: Path) -> str:
-    with path.open("rb") as f:
-        return hashlib.file_digest(f, "sha256").hexdigest()
-
-
-def _write_json(path: Path, data: Any) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
 
 def _install_deps() -> None:
@@ -193,7 +183,7 @@ def main() -> None:
         if not warmstart_env:
             raise ValueError("warm_start requires VMS_WARMSTART_ADAPTER")
         ws_path = Path(warmstart_env)
-        if warmstart_sha and _sha256_file(ws_path) != warmstart_sha:
+        if warmstart_sha and sha256_file(ws_path) != warmstart_sha:
             raise ValueError(f"Warm-start adapter SHA mismatch for {ws_path}")
         model = PeftModel.from_pretrained(base_model, str(ws_path.parent), is_trainable=True)
     else:
@@ -290,14 +280,14 @@ def main() -> None:
         "losses": result.losses,
     }
     rp = out_dir / "train_report.json"
-    _write_json(rp, report)
-    files: dict[str, str] = {"train_report.json": _sha256_file(rp)}
+    write_json(rp, report)
+    files: dict[str, str] = {"train_report.json": sha256_file(rp)}
     for ckpt_dir in sorted(out_dir.glob("checkpoint_*")):
         if ckpt_dir.is_dir():
             for fp in sorted(ckpt_dir.rglob("*")):
                 if fp.is_file():
-                    files[fp.relative_to(out_dir).as_posix()] = _sha256_file(fp)
-    _write_json(
+                    files[fp.relative_to(out_dir).as_posix()] = sha256_file(fp)
+    write_json(
         out_dir / "manifest.json",
         {
             "schema_version": 2,

@@ -193,6 +193,20 @@ class ControllerTests(unittest.TestCase):
         self.assertEqual(ep_ret, "kaggle/kernels/training/msvd_siglip2.py")
         _, ep_smoke = cli.resolve_stage_and_entrypoint("retrieval-pilot", "kaggle/kernels/training/siglip2.py")
         self.assertEqual(ep_smoke, "kaggle/kernels/smoke/retrieval_ft.py")
+        for old_ret in (
+            "kaggle/kernels/evaluation/retrieval_frozen.py",
+            "kaggle/kernels/evaluation/openviic_transfer.py",
+            "kaggle/kernels/nb06/frozen_retrieval_eval.py",
+        ):
+            _, ep = cli.resolve_stage_and_entrypoint("frozen-retrieval-eval", old_ret)
+            self.assertEqual(ep, "kaggle/kernels/evaluation/retrieval.py")
+        for old_qa in (
+            "kaggle/kernels/evaluation/qa_frozen.py",
+            "kaggle/kernels/evaluation/qwen_eval.py",
+            "kaggle/kernels/nb06_qa/frozen_qa_eval.py",
+        ):
+            _, ep = cli.resolve_stage_and_entrypoint("frozen-qa-eval", old_qa)
+            self.assertEqual(ep, "kaggle/kernels/evaluation/qa.py")
 
 if __name__ == "__main__":
     unittest.main()

@@ -6,8 +6,6 @@ SIGROT UOT solver, and TemporalAttentionPool gradient smoke on Tesla T4.
 """
 from __future__ import annotations
 
-import hashlib
-import json
 import math
 import os
 import platform
@@ -20,17 +18,22 @@ from typing import Any
 
 import numpy as np
 
-from src.vietmedia.eval import aggregate_frame_embeddings, compute_similarity_matrix, evaluate_rankings
+from src.vietmedia.eval import (
+    aggregate_frame_embeddings,
+    compute_similarity_matrix,
+    evaluate_rankings,
+    load_msvd_queries,
+    write_eval_manifest,
+    write_json,
+)
 from src.vietmedia.retrieval import (
     build_temporal_attention_pool,
-    extract_unique_captions,
     multi_positive_sigmoid_loss,
     normalize_query_vi,
     sample_uniform_frames,
     sigrot_unbalanced_ot_loss,
     split_msvd_by_url_group,
     unwrap_feature_tensor,
-    validate_unique_ids,
 )
 
 MODEL_ID = "google/siglip2-so400m-patch14-384"
@@ -38,16 +41,6 @@ MODEL_REV = "e8e487298228002f3d8a82e0cd5c8ea9c567f57f"
 MSVD_REPO = "NTQAI/MSVD-Video-Captioning-Vi"
 MSVD_REV = "aebe0f58168ce426ead23bb41c87dee3e6e1dd37"
 SEED = 42
-
-
-def _sha256_file(path: Path) -> str:
-    with path.open("rb") as f:
-        return hashlib.file_digest(f, "sha256").hexdigest()
-
-
-def _write_json(path: Path, data: Any) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
 
 def _install_deps() -> None:
@@ -82,16 +75,7 @@ def main() -> None:
     ]
 
     _, dev_rows, _ = split_msvd_by_url_group(all_rows, seed=SEED, dev_ratio=0.15, test_ratio=0.15)
-    ms_ids = [r["video"] for r in dev_rows]
-    validate_unique_ids(ms_ids, "ms_dev_ids")
-
-    ms_queries = []
-    for r in dev_rows:
-        for idx, txt in enumerate(extract_unique_captions(r.get("captions", []), limit=5), start=1):
-            ms_queries.append((f"{r['video']}::q{idx}", r["video"], txt))
-    ms_qids = [q[0] for q in ms_queries]
-    ms_texts = [q[2] for q in ms_queries]
-    ms_qrels = {q[0]: {q[1]} for q in ms_queries}
+    ms_ids, ms_qids, ms_texts, ms_qrels = load_msvd_queries(dev_rows, max_captions_per_clip=5)
     print(f"MSVD-Vi dev subset: clips={len(ms_ids)} queries={len(ms_qids)}", flush=True)
 
     processor = AutoProcessor.from_pretrained(MODEL_ID, revision=MODEL_REV)
@@ -135,12 +119,13 @@ def main() -> None:
     vid_ids_s = ms_ids[:4]
     vid_frames = [im for cid in vid_ids_s for im in sample_uniform_frames(ms_root / cid, num_frames=4)]
     inp_vf = processor(images=vid_frames, return_tensors="pt").to(device)
-    inp_ts = processor(text=[normalize_query_vi(q[2], lowercase=True) for q in ms_queries[:4]], padding="max_length", max_length=64, truncation=True, return_tensors="pt").to(device)
+    inp_ts = processor(text=[normalize_query_vi(t, lowercase=True) for t in ms_texts[:4]], padding="max_length", max_length=64, truncation=True, return_tensors="pt").to(device)
     vf_emb = unwrap_feature_tensor(model.get_image_features(**inp_vf)).view(4, 4, -1)
     ts_emb = unwrap_feature_tensor(model.get_text_features(**inp_ts))
     pool = build_temporal_attention_pool(vf_emb.shape[-1]).to(device)
     clip_s = pool(vf_emb)
-    mp_res = multi_positive_sigmoid_loss(clip_s, ts_emb, vid_ids_s, [q[1] for q in ms_queries[:4]], model.logit_scale, model.logit_bias)
+    smoke_text_owners = [next(iter(ms_qrels[qid])) for qid in ms_qids[:4]]
+    mp_res = multi_positive_sigmoid_loss(clip_s, ts_emb, vid_ids_s, smoke_text_owners, model.logit_scale, model.logit_bias)
     sigrot_res = sigrot_unbalanced_ot_loss(clip_s, ts_emb, clip_s.detach(), ts_emb.detach(), eps=0.05, reg_m=0.5, max_iter=50)
     loss = 0.1 * mp_res["loss"] + sigrot_res["loss"]
     if not torch.isfinite(loss):
@@ -152,7 +137,7 @@ def main() -> None:
 
     peak_vram_mb = round(torch.cuda.max_memory_allocated() / (1024 * 1024), 1) if torch.cuda.is_available() else 0.0
     rp = out / "msvd_video_ablation_report.json"
-    _write_json(
+    write_json(
         rp,
         {
             "schema_version": 2,
@@ -177,18 +162,14 @@ def main() -> None:
             "torch": torch.__version__,
         },
     )
-    _write_json(
-        out / "manifest.json",
-        {
-            "schema_version": 2,
-            "kind": "g3_retrieval_msvd_video_ablation",
-            "stage": stage,
-            "run_id": run_id,
-            "source_sha256": source_sha,
-            "files": {"msvd_video_ablation_report.json": _sha256_file(rp)},
-        },
+    write_eval_manifest(
+        out,
+        kind="g3_retrieval_msvd_video_ablation",
+        stage=stage,
+        run_id=run_id,
+        source_sha256=source_sha,
+        file_paths=[rp],
     )
-    (out / "SUCCESS").write_text(f"{run_id}\n", encoding="utf-8")
     print("MSVD-VI VIDEO ABLATION + SIGROT SMOKE COMPLETE", flush=True)
 
 

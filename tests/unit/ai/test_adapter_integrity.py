@@ -105,7 +105,7 @@ class AdapterIntegrityAndParityTests(unittest.TestCase):
     def test_canonical_g4_entrypoints_import_cleanly(self) -> None:
         sys.path.insert(0, ".")
         for idx, path in enumerate(
-            ("kaggle/kernels/evaluation/retrieval_frozen.py", "kaggle/kernels/evaluation/qa_frozen.py")
+            ("kaggle/kernels/evaluation/retrieval.py", "kaggle/kernels/evaluation/qa.py")
         ):
             spec = importlib.util.spec_from_file_location(f"vms_g4_ep_{idx}", path)
             assert spec is not None and spec.loader is not None

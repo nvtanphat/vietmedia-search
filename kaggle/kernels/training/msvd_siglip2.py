@@ -14,8 +14,6 @@ Variants via env VMS_MSVD_VARIANT:
 """
 from __future__ import annotations
 
-import hashlib
-import json
 import math
 import os
 import platform
@@ -28,7 +26,13 @@ from typing import Any
 
 import numpy as np
 
-from src.vietmedia.eval import aggregate_frame_embeddings, compute_similarity_matrix, evaluate_rankings
+from src.vietmedia.eval import (
+    aggregate_frame_embeddings,
+    compute_similarity_matrix,
+    evaluate_rankings,
+    sha256_file,
+    write_json,
+)
 from src.vietmedia.retrieval import (
     build_temporal_attention_pool,
     extract_unique_captions,
@@ -47,16 +51,6 @@ MSVD_REPO = "NTQAI/MSVD-Video-Captioning-Vi"
 MSVD_REV = "aebe0f58168ce426ead23bb41c87dee3e6e1dd37"
 SEED = 42
 SUPPORTED_VARIANTS = ("r2_full_mean", "r3_sigrot", "r4_attn_pool", "pilot_r1_vs_r2")
-
-
-def _sha256_file(path: Path) -> str:
-    with path.open("rb") as f:
-        return hashlib.file_digest(f, "sha256").hexdigest()
-
-
-def _write_json(path: Path, data: Any) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
 
 def _install_deps() -> None:
@@ -328,12 +322,12 @@ def _write_manifest(out: Path, kind: str, stage: str, run_id: str, source_sha: s
     files: dict[str, str] = {}
     for fp in extra_paths:
         if fp.is_file():
-            files[fp.relative_to(out).as_posix()] = _sha256_file(fp)
+            files[fp.relative_to(out).as_posix()] = sha256_file(fp)
         elif fp.is_dir():
             for child in sorted(fp.rglob("*")):
                 if child.is_file():
-                    files[child.relative_to(out).as_posix()] = _sha256_file(child)
-    _write_json(
+                    files[child.relative_to(out).as_posix()] = sha256_file(child)
+    write_json(
         out / "manifest.json",
         {
             "schema_version": 2,
@@ -420,7 +414,7 @@ def main() -> None:
             use_attn_pool=False, save_best_dir=None, sim_out_path=None, eval_r0=False, **common,
         )
         rp = out / "msvd_lora_pilot_report.json"
-        _write_json(rp, {
+        write_json(rp, {
             "schema_version": 2, "kind": "g3_retrieval_msvd_lora_pilot", "stage": stage, "run_id": run_id,
             "model_id": MODEL_ID, "model_revision": MODEL_REV, "dataset_repo": MSVD_REPO, "dataset_revision": MSVD_REV,
             "train_clips": len(train_rows), "dev_clips": len(dev_rows), "dev_queries": len(dev_qids),
@@ -443,8 +437,8 @@ def main() -> None:
     )
     rp = out / "train_report.json"
     dev_ids_path = out / "dev_ids.json"
-    _write_json(dev_ids_path, {"dev_ids": dev_ids, "dev_qids": dev_qids})
-    _write_json(rp, {
+    write_json(dev_ids_path, {"dev_ids": dev_ids, "dev_qids": dev_qids})
+    write_json(rp, {
         "schema_version": 2, "kind": "msvd_vi_siglip2_ft", "stage": stage, "run_id": run_id, "variant": variant,
         "model_id": MODEL_ID, "model_revision": MODEL_REV, "dataset_repo": MSVD_REPO, "dataset_revision": MSVD_REV,
         "train_clips": len(train_rows), "dev_clips": len(dev_ids), "dev_queries": len(dev_qids), "epochs": epochs,

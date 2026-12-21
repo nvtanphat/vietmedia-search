@@ -15,7 +15,7 @@ from sqlalchemy.pool import StaticPool
 
 from backend.api.main import create_app
 from backend.config import Settings, get_settings
-from backend.db import Asset, AssetVersion, Base, OutboxEvent, Segment, get_db
+from backend.db import Asset, AssetVersion, Base, EmbeddingRef, OutboxEvent, Segment, get_db
 from backend.services.auth import issue_jwt
 from src.vietmedia.qa import QAResponse
 
@@ -251,6 +251,16 @@ class TestBackendAPI(unittest.TestCase):
             db.flush()
             s1 = Segment(asset_version_id=v1.id, generation=self.runtime.active_generation, kind="image", feature_state="indexed")
             db.add(s1)
+            db.flush()
+            db.add(
+                EmbeddingRef(
+                    segment_id=s1.id,
+                    generation=self.runtime.active_generation,
+                    vector_name="visual_vi",
+                    point_id="live",
+                    embedding_hash="0" * 64,
+                )
+            )
             db.commit()
             a1_id, s1_id, blob_key = a1.id, s1.id, v1.blob_key
 

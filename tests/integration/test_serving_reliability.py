@@ -437,8 +437,10 @@ class TestPipelineReliability(unittest.TestCase):
         self.assertEqual(stages["retrieval-pilot"]["entrypoint"], "kaggle/kernels/smoke/retrieval_ft.py")
         self.assertEqual(stages["qa-qlora"]["entrypoint"], "kaggle/kernels/training/qwen_qlora.py")
         self.assertEqual(stages["video-pooling-ablation"]["entrypoint"], "kaggle/kernels/ablation/video_pooling.py")
-        self.assertEqual(stages["openviic-transfer-eval"]["entrypoint"], "kaggle/kernels/evaluation/openviic_transfer.py")
-        self.assertEqual(stages["qa-eval"]["entrypoint"], "kaggle/kernels/evaluation/qwen_eval.py")
+        self.assertEqual(stages["openviic-transfer-eval"]["entrypoint"], "kaggle/kernels/evaluation/retrieval.py")
+        self.assertEqual(stages["frozen-retrieval-eval"]["entrypoint"], "kaggle/kernels/evaluation/retrieval.py")
+        self.assertEqual(stages["qa-eval"]["entrypoint"], "kaggle/kernels/evaluation/qa.py")
+        self.assertEqual(stages["frozen-qa-eval"]["entrypoint"], "kaggle/kernels/evaluation/qa.py")
         for key, spec in stages.items():
             ep = Path(spec["entrypoint"])
             self.assertTrue(ep.is_file(), f"Missing entrypoint for stage {key}: {ep}")
@@ -457,6 +459,170 @@ class TestPipelineReliability(unittest.TestCase):
 
         ci = yaml.safe_load(Path(".github/workflows/ci.yml").read_text(encoding="utf-8"))
         self.assertIn("gpu-serving-image", ci["jobs"])
+        py_steps = " ".join(str(s.get("run", "")) for s in ci["jobs"]["python-lint-and-test"]["steps"])
+        self.assertIn("torch==2.11.0", py_steps)
+        self.assertIn("download.pytorch.org/whl/cpu", py_steps)
+
+    def test_qdrant_order1_and_order2_stale_writes_and_search_pointer_filter(self) -> None:
+        import hashlib
+        import io
+        from backend.services.search import execute_search
+        from backend.storage.qdrant import deterministic_point_id
+
+        buf = io.BytesIO()
+        Image.new("RGB", (8, 8), color=(30, 60, 90)).save(buf, format="PNG")
+        png_bytes = buf.getvalue()
+        png_sha = hashlib.sha256(png_bytes).hexdigest()
+
+        class _DisjointQdrant:
+            VECTOR_NAME = "visual_vi"
+
+            def __init__(self) -> None:
+                self.points: dict[str, dict] = {}
+                self.hook = None
+
+            def upsert_segment_vector(self, **kw) -> str:
+                pid = deterministic_point_id(
+                    kw["segment_id"], kw["generation"], self.VECTOR_NAME, fence_attempt=kw.get("fence_attempt")
+                )
+                self.points[pid] = {
+                    "point_id": pid,
+                    "vector": np.asarray(kw["vector"], dtype=np.float32).tolist(),
+                    "payload": {**kw["payload"], "segment_id": kw["segment_id"], "generation": kw["generation"]},
+                }
+                if self.hook is not None:
+                    h = self.hook
+                    self.hook = None
+                    h()
+                return pid
+
+            def delete_point_by_id(self, **kw) -> None:
+                self.points.pop(kw["point_id"], None)
+
+            def delete_asset_points(self, **kw) -> None:
+                raise AssertionError("Fenced retry must delete only its isolated point_id")
+
+            def search_vectors(self, **kw) -> list[dict]:
+                return [
+                    {"point_id": p["point_id"], "score": 0.9, "payload": p["payload"]}
+                    for p in self.points.values()
+                    if p["payload"].get("workspace_id") == kw["workspace_id"]
+                ]
+
+        store = SimpleNamespace(
+            download_to_file=lambda key, dest: (dest.write_bytes(png_bytes), png_sha)[1],
+            presign_get=lambda key: f"https://minio.local/{key}",
+        )
+        lock_stub = SimpleNamespace(
+            config_hash=lambda: "0" * 64,
+            retrieval=SimpleNamespace(
+                model_id="google/siglip2-so400m-patch14-384",
+                model_revision="e8e487298228002f3d8a82e0cd5c8ea9c567f57f",
+                num_video_frames=4,
+                video_pooling="mean",
+            ),
+        )
+        rt_a = SimpleNamespace(
+            settings=None,
+            active_generation="g_test",
+            embedding_dim=4,
+            lock_spec=lock_stub,
+            encode_images=lambda paths: np.array([[1.0, 0.0, 0.0, 0.0]], dtype=np.float32),
+            encode_query_text=lambda q: (np.array([0.0, 1.0, 0.0, 0.0], dtype=np.float32), False),
+        )
+        rt_b = SimpleNamespace(
+            settings=None,
+            active_generation="g_test",
+            embedding_dim=4,
+            lock_spec=lock_stub,
+            encode_images=lambda paths: np.array([[0.0, 1.0, 0.0, 0.0]], dtype=np.float32),
+        )
+
+        def _seed_asset(fname: str) -> tuple[str, str, str]:
+            with self.Session() as db:
+                a = Asset(workspace_id="w1", kind="image", filename=fname, status="PREPROCESSING")
+                db.add(a)
+                db.flush()
+                v = AssetVersion(asset_id=a.id, sha256=png_sha, blob_key=f"workspaces/w1/{fname}", mime="image/png", bytes=len(png_bytes))
+                db.add(v)
+                db.flush()
+                j = Job(workspace_id="w1", asset_id=a.id, asset_version_id=v.id, generation="g_test", job_type="ingest", state="QUEUED", stage="QUEUED")
+                db.add(j)
+                db.commit()
+                return a.id, v.id, j.id
+
+        # Order 1: A upserts pt_1 -> B steals lease, upserts pt_2 & commits READY -> A fails fence & deletes ONLY pt_1
+        aid1, vid1, jid1 = _seed_asset("order1.png")
+        dq1 = _DisjointQdrant()
+        with self.Session() as db:
+            f1 = claim_job_atomic(db, jid1, lease_seconds=60)
+        def _run_b_order1() -> None:
+            with self.Session() as db_b:
+                db_b.execute(Job.__table__.update().where(Job.id == jid1).values(attempt=2, state="PREPROCESSING"))
+                db_b.commit()
+                preprocess_and_index_asset(
+                    db_b, store, dq1, rt_b,
+                    asset=db_b.get(Asset, aid1), version=db_b.get(AssetVersion, vid1),
+                    generation="g_test", job_id=jid1, fence_attempt=2,
+                )
+        dq1.hook = _run_b_order1
+        with self.Session() as db_a:
+            with self.assertRaises(JobSupersededError):
+                preprocess_and_index_asset(
+                    db_a, store, dq1, rt_a,
+                    asset=db_a.get(Asset, aid1), version=db_a.get(AssetVersion, vid1),
+                    generation="g_test", job_id=jid1, fence_attempt=f1,
+                )
+        with self.Session() as db:
+            seg1 = db.scalar(select(Segment).where(Segment.asset_version_id == vid1))
+            ref1 = db.scalar(select(EmbeddingRef).where(EmbeddingRef.segment_id == seg1.id))
+            pt_a1 = deterministic_point_id(seg1.id, "g_test", "visual_vi", fence_attempt=1)
+            pt_b1 = deterministic_point_id(seg1.id, "g_test", "visual_vi", fence_attempt=2)
+            self.assertNotIn(pt_a1, dq1.points)
+            self.assertIn(pt_b1, dq1.points)
+            self.assertEqual(dq1.points[pt_b1]["vector"], [0.0, 1.0, 0.0, 0.0])
+            self.assertEqual(ref1.point_id, pt_b1)
+            self.assertEqual(db.get(Asset, aid1).status, "READY")
+
+        # Order 2: B upserts pt_2 & commits READY FIRST -> stale A wakes up, upserts pt_1 -> cannot overwrite or delete pt_2
+        aid2, vid2, jid2 = _seed_asset("order2.png")
+        dq2 = _DisjointQdrant()
+        with self.Session() as db:
+            f1 = claim_job_atomic(db, jid2, lease_seconds=60)
+            db.execute(Job.__table__.update().where(Job.id == jid2).values(attempt=2, state="PREPROCESSING"))
+            db.commit()
+            preprocess_and_index_asset(
+                db, store, dq2, rt_b,
+                asset=db.get(Asset, aid2), version=db.get(AssetVersion, vid2),
+                generation="g_test", job_id=jid2, fence_attempt=2,
+            )
+        with self.Session() as db_a:
+            with self.assertRaises(JobSupersededError):
+                preprocess_and_index_asset(
+                    db_a, store, dq2, rt_a,
+                    asset=db_a.get(Asset, aid2), version=db_a.get(AssetVersion, vid2),
+                    generation="g_test", job_id=jid2, fence_attempt=f1,
+                )
+        with self.Session() as db:
+            seg2 = db.scalar(select(Segment).where(Segment.asset_version_id == vid2))
+            ref2 = db.scalar(select(EmbeddingRef).where(EmbeddingRef.segment_id == seg2.id))
+            pt_a2 = deterministic_point_id(seg2.id, "g_test", "visual_vi", fence_attempt=1)
+            pt_b2 = deterministic_point_id(seg2.id, "g_test", "visual_vi", fence_attempt=2)
+            self.assertNotIn(pt_a2, dq2.points)
+            self.assertIn(pt_b2, dq2.points)
+            self.assertEqual(dq2.points[pt_b2]["vector"], [0.0, 1.0, 0.0, 0.0])
+            self.assertEqual(ref2.point_id, pt_b2)
+            self.assertEqual(db.get(Asset, aid2).status, "READY")
+
+            # Search pointer filter: even if an un-GC'd stale orphan point exists, dense search ignores it.
+            dq2.points.clear()
+            dq2.points["orphan_stale"] = {
+                "point_id": "orphan_stale",
+                "vector": [1.0, 0.0, 0.0, 0.0],
+                "payload": {"workspace_id": "w1", "asset_id": aid2, "segment_id": seg2.id, "generation": "g_test"},
+            }
+            res_orphan = execute_search(db, store, dq2, rt_a, workspace_id="w1", query_vi="missing", mode="dense")
+            self.assertEqual(res_orphan["results"], [])
 
     def test_outbox_dispatch_isolates_failures_and_never_republishes(self) -> None:
         with self.Session() as db:

@@ -1,8 +1,6 @@
 """NB01 — Thin Kaggle orchestrator for retrieval model smoke (uses src.vietmedia)."""
 from __future__ import annotations
 
-import hashlib
-import json
 import os
 import platform
 import subprocess
@@ -11,17 +9,13 @@ import time
 from pathlib import Path
 
 from src.vietmedia.configuration import RetrievalConfig
+from src.vietmedia.eval import write_eval_manifest, write_json
 from src.vietmedia.retrieval import SiglipRetrievalEncoder, validate_and_normalize_embeddings
 
-
-def _sha256_file(path: Path) -> str:
-    with path.open("rb") as f:
-        return hashlib.file_digest(f, "sha256").hexdigest()
-
-
-def _write_json(path: Path, data) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+MODEL_REVISIONS = {
+    "google/siglip2-so400m-patch14-384": "e8e487298228002f3d8a82e0cd5c8ea9c567f57f",
+    "google/siglip-so400m-patch14-384": "main",
+}
 
 
 def main() -> None:
@@ -40,8 +34,8 @@ def main() -> None:
         raise RuntimeError("NB01 requires CUDA GPU (NVIDIA T4)")
 
     results = []
-    for model_id in ("google/siglip2-so400m-patch14-384", "google/siglip-so400m-patch14-384"):
-        cfg = RetrievalConfig(model_id=model_id, model_revision="main", processor_revision="main")
+    for model_id, rev in MODEL_REVISIONS.items():
+        cfg = RetrievalConfig(model_id=model_id, model_revision=rev, processor_revision=rev)
         enc = SiglipRetrievalEncoder(cfg, device="cuda")
         enc.load()
         tmp_imgs = []
@@ -82,13 +76,16 @@ def main() -> None:
         "status": "PASS" if all(m["status"] == "PASS" for m in results) else "FAIL",
     }
     rp = out / "nb01_retrieval_report.json"
-    _write_json(rp, report)
-    _write_json(
-        out / "manifest.json",
-        {"schema_version": 1, "kind": "g1_retrieval_smoke", "stage": stage, "run_id": run_id,
-         "source_sha256": source_sha, "files": {"nb01_retrieval_report.json": _sha256_file(rp)}},
+    write_json(rp, report)
+    write_eval_manifest(
+        out,
+        kind="g1_retrieval_smoke",
+        stage=stage,
+        run_id=run_id,
+        source_sha256=source_sha,
+        file_paths=[rp],
+        extra_meta={"core_sha256": os.environ.get("VMS_CORE_SHA256")},
     )
-    (out / "SUCCESS").write_text(run_id + "\n", encoding="utf-8")
 
 
 if __name__ == "__main__":

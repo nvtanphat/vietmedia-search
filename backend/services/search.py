@@ -10,7 +10,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from backend.db import Artifact, Asset, AssetVersion, SearchRun, Segment
+from backend.db import Artifact, Asset, AssetVersion, EmbeddingRef, SearchRun, Segment
 from backend.storage import ObjectStore, QdrantStore
 from src.vietmedia.retrieval import (
     VietnameseBM25Index,
@@ -62,6 +62,25 @@ def execute_search(
             degraded = True
             degraded_reason = "qdrant_unavailable"
             dense_hits = []
+        if dense_hits:
+            hit_seg_ids = {h["payload"]["segment_id"] for h in dense_hits if h.get("payload", {}).get("segment_id")}
+            auth_points: dict[str, str] = {}
+            if hit_seg_ids:
+                ref_rows = db.execute(
+                    select(EmbeddingRef.segment_id, EmbeddingRef.point_id).where(
+                        EmbeddingRef.segment_id.in_(hit_seg_ids),
+                        EmbeddingRef.generation == generation,
+                        EmbeddingRef.vector_name == QdrantStore.VECTOR_NAME,
+                    )
+                ).all()
+                auth_points = {sid: pid for sid, pid in ref_rows}
+            dense_hits = [
+                h
+                for h in dense_hits
+                if (sid := h.get("payload", {}).get("segment_id"))
+                and sid in auth_points
+                and h.get("point_id") == auth_points[sid]
+            ]
 
     # 2. Lexical branch (Vietnamese BM25 with single batched Artifact query — no N+1)
     bm25_ranked: list[tuple[str, float]] = []

@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import csv
-import hashlib
 import json
 import os
 import subprocess
@@ -12,18 +11,20 @@ from pathlib import Path
 import numpy as np
 
 from src.vietmedia.configuration import RetrievalConfig
-from src.vietmedia.eval import aggregate_frame_embeddings, compute_similarity_matrix, evaluate_rankings
-from src.vietmedia.retrieval import SiglipRetrievalEncoder, validate_unique_ids
+from src.vietmedia.eval import (
+    aggregate_frame_embeddings,
+    compute_similarity_matrix,
+    evaluate_rankings,
+    load_msvd_queries,
+    load_openviic_split,
+    write_eval_manifest,
+)
+from src.vietmedia.retrieval import SiglipRetrievalEncoder
 
-
-def _sha256_file(path: Path) -> str:
-    with path.open("rb") as f:
-        return hashlib.file_digest(f, "sha256").hexdigest()
-
-
-def _write_json(path: Path, data) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+MODEL_REVISIONS = {
+    "google/siglip2-so400m-patch14-384": "e8e487298228002f3d8a82e0cd5c8ea9c567f57f",
+    "google/siglip-so400m-patch14-384": "main",
+}
 
 
 def _rrf_fuse(sim_a: np.ndarray, sim_b: np.ndarray, k: int = 60) -> np.ndarray:
@@ -58,53 +59,20 @@ def main() -> None:
     ov_root = _find_dir("VMS_OPENVIIC_ROOT", "dev.json", "images")
     ms_root = _find_dir("VMS_MSVD_ROOT", "rows.json", "videos")
 
-    ov_dev = json.loads((ov_root / "dev.json").read_text(encoding="utf-8"))
-    ov_ids = sorted(ov_dev.keys())
-    validate_unique_ids(ov_ids, "ov_dev_ids")
-    ov_caps = []
-    for iid in ov_ids:
-        entry = ov_dev[iid]
-        raw_list = entry["captions"] if isinstance(entry, dict) else entry
-        seen = set()
-        for idx, raw in enumerate(raw_list):
-            for line in raw.splitlines():
-                txt = " ".join(line.strip().split())
-                if txt and txt.lower() not in seen:
-                    seen.add(txt.lower())
-                    ov_caps.append((f"{iid}::c{idx}::{len(seen)}", iid, txt))
-    ov_qids = [c[0] for c in ov_caps]
-    ov_texts = [c[2] for c in ov_caps]
-    ov_qrels = {c[0]: {c[1]} for c in ov_caps}
-
+    ov_ids, ov_paths, ov_qids, ov_texts, ov_qrels, _ = load_openviic_split(ov_root / "dev.json", ov_root / "images")
     ms_rows = json.loads((ms_root / "rows.json").read_text(encoding="utf-8"))
-    ms_ids = [r["video"] for r in ms_rows]
-    validate_unique_ids(ms_ids, "ms_dev_ids")
-    ms_queries = []
-    for r in ms_rows:
-        seen = set()
-        for raw in r.get("captions", []):
-            for line in raw.splitlines():
-                txt = " ".join(line.strip().split())
-                if txt and txt.lower() not in seen:
-                    seen.add(txt.lower())
-                    ms_queries.append((f"{r['video']}::q{len(seen)}", r["video"], txt))
-                    if len(seen) >= 5:
-                        break
-            if len(seen) >= 5:
-                break
-    ms_qids = [q[0] for q in ms_queries]
-    ms_texts = [q[2] for q in ms_queries]
-    ms_qrels = {q[0]: {q[1]} for q in ms_queries}
+    ms_ids, ms_qids, ms_texts, ms_qrels = load_msvd_queries(ms_rows, max_captions_per_clip=5)
 
     rows = []
     best_sims: dict[str, dict[str, np.ndarray]] = {"openviic_dev": {}, "msvd_vi_dev": {}}
-    models = ("google/siglip2-so400m-patch14-384", "google/siglip-so400m-patch14-384")
+    models = tuple(MODEL_REVISIONS.keys())
 
     for model_id in models:
-        cfg = RetrievalConfig(model_id=model_id, model_revision="main", processor_revision="main")
+        rev = MODEL_REVISIONS[model_id]
+        cfg = RetrievalConfig(model_id=model_id, model_revision=rev, processor_revision=rev)
         enc = SiglipRetrievalEncoder(cfg, device="cuda")
         enc.load()
-        ov_img = enc.encode_images([ov_root / "images" / iid for iid in ov_ids])
+        ov_img = enc.encode_images(ov_paths)
         ms_f = enc.encode_videos([ms_root / cid for cid in ms_ids], num_frames=4)
         ms_clip = np.stack([aggregate_frame_embeddings(ms_f[i], method="mean") for i in range(len(ms_ids))])
 
@@ -136,13 +104,15 @@ def main() -> None:
         w = csv.DictWriter(f, fieldnames=list(rows[0].keys()))
         w.writeheader()
         w.writerows(rows)
-    _write_json(
-        out / "manifest.json",
-        {"schema_version": 1, "kind": "g3_nb05_ablation", "stage": stage, "run_id": run_id,
-         "core_sha256": os.environ.get("VMS_CORE_SHA256"), "source_sha256": source_sha,
-         "files": {"ablation_results.csv": _sha256_file(csv_path)}},
+    write_eval_manifest(
+        out,
+        kind="g3_nb05_ablation",
+        stage=stage,
+        run_id=run_id,
+        source_sha256=source_sha,
+        file_paths=[csv_path],
+        extra_meta={"core_sha256": os.environ.get("VMS_CORE_SHA256")},
     )
-    (out / "SUCCESS").write_text(run_id + "\n", encoding="utf-8")
 
 
 if __name__ == "__main__":

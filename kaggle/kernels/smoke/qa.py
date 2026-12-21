@@ -1,8 +1,6 @@
 """NB01-QA — Thin Kaggle orchestrator for Qwen3-VL-8B smoke (uses src.vietmedia)."""
 from __future__ import annotations
 
-import hashlib
-import json
 import os
 import platform
 import subprocess
@@ -10,17 +8,8 @@ import sys
 from pathlib import Path
 
 from src.vietmedia.configuration import QAConfig
+from src.vietmedia.eval import write_eval_manifest, write_json
 from src.vietmedia.qa import Qwen3VLAdapter, run_qa_s
-
-
-def _sha256_file(path: Path) -> str:
-    with path.open("rb") as f:
-        return hashlib.file_digest(f, "sha256").hexdigest()
-
-
-def _write_json(path: Path, data) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
 
 def _make_fixture(title: str, lines: list[str]):
@@ -91,13 +80,16 @@ def main() -> None:
         "status": "PASS" if all(r["status"] != "invalid_output" for r in results) else "FAIL",
     }
     rp = out / "nb01_qa_report.json"
-    _write_json(rp, report)
-    _write_json(
-        out / "manifest.json",
-        {"schema_version": 1, "kind": "g1_qwen_qa_smoke", "stage": stage, "run_id": run_id,
-         "source_sha256": source_sha, "files": {"nb01_qa_report.json": _sha256_file(rp)}},
+    write_json(rp, report)
+    write_eval_manifest(
+        out,
+        kind="g1_qwen_qa_smoke",
+        stage=stage,
+        run_id=run_id,
+        source_sha256=source_sha,
+        file_paths=[rp],
+        extra_meta={"core_sha256": os.environ.get("VMS_CORE_SHA256")},
     )
-    (out / "SUCCESS").write_text(run_id + "\n", encoding="utf-8")
 
 
 if __name__ == "__main__":

@@ -169,17 +169,21 @@ def preprocess_and_index_asset(
             segment_id=seg_id,
             vector=vec,
             payload=payload,
+            fence_attempt=fence_attempt,
         )
 
         def _compensate_vector() -> None:
             logger.warning(
-                "compensating_qdrant_delete asset=%s seg=%s gen=%s fence=%s",
+                "compensating_qdrant_delete asset=%s seg=%s pt=%s gen=%s fence=%s",
                 asset_id,
                 seg_id,
+                point_id,
                 generation,
                 fence_attempt,
             )
-            if fence_attempt is not None and hasattr(qdrant, "delete_point_if_fence"):
+            if fence_attempt is not None and hasattr(qdrant, "delete_point_by_id"):
+                qdrant.delete_point_by_id(generation=generation, point_id=point_id)
+            elif fence_attempt is not None and hasattr(qdrant, "delete_point_if_fence"):
                 qdrant.delete_point_if_fence(
                     generation=generation,
                     workspace_id=workspace_id,
@@ -191,7 +195,8 @@ def preprocess_and_index_asset(
                 qdrant.delete_asset_points(generation=generation, workspace_id=workspace_id, asset_id=asset_id)
 
         # Single atomic completion transaction for Asset, Job, Segment, EmbeddingRef, and Artifact.
-        # If either the Job fence or live-Asset check fails, rollback EVERYTHING and delete only our fenced vector.
+        # If either the Job fence or live-Asset check fails, rollback EVERYTHING and delete only our isolated point_id.
+        prev_point_id: str | None = None
         try:
             assert_job_fence_and_asset_live(db, asset_id=asset_id, job_id=job_id, fence_attempt=fence_attempt)
 
@@ -225,6 +230,15 @@ def preprocess_and_index_asset(
             if (asset_upd.rowcount or 0) != 1:
                 raise JobSupersededError(f"Asset {asset_id} deleted before READY transition")
 
+            existing_ref = db.scalar(
+                select(EmbeddingRef).where(
+                    EmbeddingRef.segment_id == seg_id,
+                    EmbeddingRef.generation == generation,
+                    EmbeddingRef.vector_name == QdrantStore.VECTOR_NAME,
+                )
+            )
+            if existing_ref is not None:
+                prev_point_id = existing_ref.point_id
             emb_hash = _sha256_bytes(vec.astype(np.float32).tobytes())
             _upsert_embedding_ref(db, seg_id, generation, QdrantStore.VECTOR_NAME, point_id, emb_hash)
             _upsert_artifact(
@@ -263,6 +277,13 @@ def preprocess_and_index_asset(
             db.rollback()
             _compensate_vector()
             raise
+
+        # Best-effort garbage collection of superseded point_id after atomic DB win.
+        if prev_point_id and prev_point_id != point_id and hasattr(qdrant, "delete_point_by_id"):
+            try:
+                qdrant.delete_point_by_id(generation=generation, point_id=prev_point_id)
+            except Exception as exc:
+                logger.warning("stale_point_gc_failed prev_pt=%s gen=%s err=%s", prev_point_id, generation, exc)
 
         return {
             "segment_id": seg_id,

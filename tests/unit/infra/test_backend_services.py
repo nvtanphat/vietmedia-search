@@ -29,8 +29,13 @@ class TestBackendServices(unittest.TestCase):
         p1 = deterministic_point_id("seg-1", "g_1234", "visual_vi")
         p2 = deterministic_point_id("seg-1", "g_1234", "visual_vi")
         p3 = deterministic_point_id("seg-1", "g_9999", "visual_vi")
+        pf1 = deterministic_point_id("seg-1", "g_1234", "visual_vi", fence_attempt=1)
+        pf2 = deterministic_point_id("seg-1", "g_1234", "visual_vi", fence_attempt=2)
         self.assertEqual(p1, p2)
         self.assertNotEqual(p1, p3)
+        self.assertEqual(pf1, deterministic_point_id("seg-1", "g_1234", "visual_vi", fence_attempt=1))
+        self.assertNotEqual(pf1, pf2)
+        self.assertNotEqual(pf1, p1)
 
     def test_jwt_issue_and_verify_roundtrip(self) -> None:
         secret = "unit-test-secret-key-0123456789"

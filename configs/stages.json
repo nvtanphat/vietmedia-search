@@ -102,8 +102,8 @@
       "gate": "G3",
       "device": "t4",
       "internet": true,
-      "entrypoint": "kaggle/kernels/evaluation/openviic_transfer.py",
-      "description": "Zero-shot cross-dataset transfer evaluation of locked MSVD-Vi LoRA on UIT-OpenViIC dev"
+      "entrypoint": "kaggle/kernels/evaluation/retrieval.py",
+      "description": "Zero-shot cross-dataset transfer evaluation of locked MSVD-Vi LoRA on UIT-OpenViIC dev (VMS_EVAL_MODE=openviic_transfer)"
     },
     "qa-dev": {
       "state": "implemented",
@@ -126,24 +126,24 @@
       "gate": "G3",
       "device": "t4",
       "internet": true,
-      "entrypoint": "kaggle/kernels/evaluation/qwen_eval.py",
-      "description": "Canonical Qwen3-VL-8B val_300/dev_60 checkpoint evaluation and paired bootstrap"
+      "entrypoint": "kaggle/kernels/evaluation/qa.py",
+      "description": "Canonical Qwen3-VL-8B val_300/dev_60 checkpoint evaluation via Qwen3VLAdapter (VMS_EVAL_MODE=dev_val300_dev60)"
     },
     "frozen-retrieval-eval": {
       "state": "implemented",
       "gate": "G4",
       "device": "t4",
       "internet": true,
-      "entrypoint": "kaggle/kernels/evaluation/retrieval_frozen.py",
-      "description": "Canonical G4 frozen retrieval evaluation (locked SigLIP-2 + LoRA adapter)"
+      "entrypoint": "kaggle/kernels/evaluation/retrieval.py",
+      "description": "Canonical G4 frozen retrieval evaluation (locked SigLIP-2 + LoRA adapter, VMS_EVAL_MODE=frozen)"
     },
     "frozen-qa-eval": {
       "state": "implemented",
       "gate": "G4",
       "device": "t4",
       "internet": true,
-      "entrypoint": "kaggle/kernels/evaluation/qa_frozen.py",
-      "description": "Canonical G4 frozen QA evaluation (locked Qwen3-VL-8B + FullCorpus_final adapter)"
+      "entrypoint": "kaggle/kernels/evaluation/qa.py",
+      "description": "Canonical G4 frozen QA evaluation (locked Qwen3-VL-8B + FullCorpus_final adapter, VMS_EVAL_MODE=frozen)"
     }
   }
 }

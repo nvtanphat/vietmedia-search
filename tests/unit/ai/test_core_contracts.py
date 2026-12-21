@@ -239,11 +239,21 @@ class CoreRefactorTests(unittest.TestCase):
             "kaggle/kernels/baselines/video_retrieval.py",
             "kaggle/kernels/ablation/retrieval_dev.py",
             "kaggle/kernels/ablation/qa_dev.py",
+            "kaggle/kernels/ablation/video_pooling.py",
             "kaggle/kernels/training/qwen_qlora.py",
-            "kaggle/kernels/evaluation/retrieval_frozen.py",
-            "kaggle/kernels/evaluation/qa_frozen.py",
+            "kaggle/kernels/training/msvd_siglip2.py",
+            "kaggle/kernels/evaluation/retrieval.py",
+            "kaggle/kernels/evaluation/qa.py",
         ]
-        forbidden = ("def _to_tensor(", "def _lev(", "def _evaluate(", "def _sample_frames(", "def _build_sft_batch(", "def _eval_subset(")
+        forbidden = (
+            "def _to_tensor(",
+            "def _lev(",
+            "def _evaluate(",
+            "def _sample_frames(",
+            "def _build_sft_batch(",
+            "def _eval_subset(",
+            "def _sha256_file(",
+        )
         for rel in migrated:
             text = Path(rel).read_text(encoding="utf-8")
             self.assertIn("from src.vietmedia.", text, f"{rel} does not import shared AI core")

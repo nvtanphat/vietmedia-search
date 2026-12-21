@@ -125,7 +125,7 @@ Retrieval training smoke verified FP32 multi-positive sigmoid loss (`4.22372`), 
 
 ### 6. Frozen QA test (`G4`, `FullCorpus_final`, `1.2M` dynamic res + Option C)
 
-Evaluated via canonical `evaluation/qa_frozen.py` (`Qwen3VLAdapter` with SHA-256 + `adapter_config.json` verification):
+Evaluated via canonical `evaluation/qa.py` (`VMS_EVAL_MODE=frozen`, `Qwen3VLAdapter` with SHA-256 + `adapter_config.json` verification):
 
 | Split (`50`-item frozen subset) | **ANLS** | **Paper ANLS** | **Token-F1** | **EM** | Schema / Ref valid | Avg / P50 / P95 (ms) | Peak VRAM (`cuda:0` / `cuda:1`) |
 |---|---:|---:|---:|---:|---:|---:|---:|
