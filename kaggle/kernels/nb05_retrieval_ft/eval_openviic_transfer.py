@@ -99,46 +99,42 @@ def main() -> None:
     _install_deps()
     import torch
     from peft import PeftModel
-    from PIL import Image
+    from PIL import Image, ImageFile
     from transformers import AutoModel, AutoProcessor
 
+    ImageFile.LOAD_TRUNCATED_IMAGES = True
     device = "cuda" if torch.cuda.is_available() else "cpu"
     ov_root = _find_openviic_root()
     adapter_dir = _find_adapter_dir()
     print(f"[transfer] ov_root={ov_root} adapter_dir={adapter_dir}", flush=True)
 
-    dev_json = json.loads((ov_root / "dev.json").read_text(encoding="utf-8"))
-    if isinstance(dev_json, dict) and "images" in dev_json:
-        rows = dev_json["images"]
-    elif isinstance(dev_json, dict):
-        rows = list(dev_json.values())
-    else:
-        rows = list(dev_json)
-
+    ov_dev = json.loads((ov_root / "dev.json").read_text(encoding="utf-8"))
     doc_ids: list[str] = []
     images: list[Any] = []
     qids: list[str] = []
     texts: list[str] = []
     qrels: dict[str, set[str]] = {}
-    for r in rows:
-        fname = str(r.get("filename") or r.get("image") or r.get("file_name") or "")
-        if not fname:
-            continue
-        img_path = ov_root / "images" / fname
+    for iid in sorted(ov_dev.keys()):
+        img_path = ov_root / "images" / iid
         if not img_path.is_file():
             continue
-        doc_id = fname
-        doc_ids.append(doc_id)
+        entry = ov_dev[iid]
+        raw_list = entry["captions"] if isinstance(entry, dict) else entry
+        doc_ids.append(iid)
         images.append(Image.open(img_path).convert("RGB"))
-        caps = r.get("captions") or []
-        for idx, c in enumerate(caps, start=1):
-            txt = " ".join(str(c).strip().split())
-            if txt:
-                qid = f"{doc_id}::q{idx}"
-                qids.append(qid)
-                texts.append(txt)
-                qrels[qid] = {doc_id}
+        seen: set[str] = set()
+        for idx, raw in enumerate(raw_list):
+            for line in str(raw).splitlines():
+                txt = " ".join(line.strip().split())
+                if txt and txt.lower() not in seen:
+                    seen.add(txt.lower())
+                    qid = f"{iid}::c{idx}::{len(seen)}"
+                    qids.append(qid)
+                    texts.append(txt)
+                    qrels[qid] = {iid}
 
+    if not doc_ids or not qids:
+        raise RuntimeError(f"Empty OpenViIC dev split loaded: docs={len(doc_ids)} queries={len(qids)}")
     validate_unique_ids(doc_ids, "ov_dev_ids")
     print(f"[transfer] loaded openviic dev docs={len(doc_ids)} queries={len(qids)}", flush=True)
 
