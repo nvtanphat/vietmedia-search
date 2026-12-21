@@ -8,6 +8,7 @@ __pycache__/
 kaggle.json
 /runs/
 /data/
+/releases/
 *.zip
 *.parquet
 *.safetensors
