@@ -4,7 +4,7 @@ Vietnamese multimodal retrieval (text-to-image, text-to-video) and grounded info
 
 - Technical spec: [docs/IMPLEMENTATION_SPEC.md](docs/IMPLEMENTATION_SPEC.md)
 - Engineering rules: [AGENTS.md](AGENTS.md)
-- Release lock: [configs/releases/release_lock.json](configs/releases/release_lock.json) (`vms-v2.0-g3-locked-exp-a-4800`)
+- Release lock: [configs/releases/release_lock.json](configs/releases/release_lock.json) (`vms-v2.1-g4-locked-fullcorpus-16119`)
 
 ## Status
 
@@ -13,8 +13,8 @@ Vietnamese multimodal retrieval (text-to-image, text-to-video) and grounded info
 | **G0** | Data audit | **PASS** | 3 datasets audited; 0 decode errors, 0 cross-split leakage after removing 49 duplicate entries (46 exact SHA-256) from OpenViIC train/dev. Official test untouched. |
 | **G1** | Model smoke | **PASS** | Verified SigLIP2 (`1.136B` total: `428M` vision / `708M` text, dim `1152`) and `Qwen/Qwen3-VL-8B-Instruct` 4-bit NF4 FP16 `sdpa` on NVIDIA T4. |
 | **G2** | Retrieval baselines | **PASS** | OpenViIC dev (`2,006` images / `9,976` queries), MSVD-Vi dev (`188` clips / `940` queries). |
-| **G3** | Ablations, QLoRA & Retrieval FT | **PASS / LOCKED** | **Retrieval LOCKED:** `R2_dual_lora` (`caps=4, lr=1e-4`, ep2) hits `R@1=0.6489` (`+13.40%`), `R@10=0.9043` on MSVD-Vi dev (`188/940`). **QA LOCKED (`ExpA_final`):** `val_300` ANLS **`0.7084`** (balanced `50/50` single/multi, `multi=0.6658`); full-corpus `16,119` continuation (`76/24` natural skew) boosted `single` (`0.7510 → 0.7861`, `+3.51%`, CI `[+0.0025, +0.0712]`), `EM` (`+2.00%`), `dev_60` (`0.6785 → 0.7104`), and latency (`-17.4%`), but regressed `multi` (`0.6658 → 0.6254`, `-4.05%`) → retained `ExpA_final`. |
-| **G4** | Frozen test benchmark | **Retrieval DONE / QA Pending** | **One-shot frozen retrieval test complete:** `MSVD-Vi` T2V **`R@1=67.20%` (`+11.54%`)**, `R@5=89.94%`, `R@10=93.49%`; `UIT-OpenViIC` official test (zero-shot transfer) T2I **`R@1=39.49%` (`+4.61%`)**, I2T **`R@1=58.42%` (`+2.05%`)**. `ViInfographicVQA` test held frozen until QA evaluation locks. |
+| **G3** | Ablations, QLoRA & Retrieval FT | **PASS / LOCKED** | **Retrieval:** `R2_dual_lora` (`caps=4, lr=1e-4`, ep2) hits `R@1=0.6489` (`+13.40%`), `R@10=0.9043` on MSVD-Vi dev (`188/940`). **QA:** promoted `FullCorpus_final` (`16,119` eligible QA: `single=0.7861`, `paper_ANLS=0.7050`, `EM=0.5533`, `dev_60=0.7104`, latency `-17.4%`), keeping `ExpA_final` (`val_300=0.7084`, `multi=0.6658`) as rollback. |
+| **G4** | Frozen test & release bundle | **PASS** | **Retrieval frozen test:** `MSVD-Vi` **`R@1=67.20%`**, `UIT-OpenViIC` official test (zero-shot) T2I **`R@1=39.49%`** / I2T **`R@1=58.42%`**; serving parity FP16 vs FP32 cosine **`1.000000` / `0.999998`**. **QA frozen test (`50` items):** overall **ANLS `0.7447`**, **Paper ANLS `0.7470`**, `F1=0.7662`, `EM=0.5400`, `single=0.8760`, `multi=0.6134`, `100%` structural validity. Portable release bundle verified. |
 | **G5–G6** | Docker / API / UI | Pending | Not started. |
 
 ## Models & Datasets
@@ -24,7 +24,7 @@ Upstream model revisions are pinned in [configs/models.json](configs/models.json
 - **Retrieval:** `google/siglip2-so400m-patch14-384` (`e8e487298228002f3d8a82e0cd5c8ea9c567f57f`) — `padding="max_length"`, `max_length=64`, `lowercase=True`, `float16`, `batch_size=32`, `embedding_dim=1152`, video `4` uniform frames + `mean` pooling, `cosine_exact`.
 - **Multimodal QA:** `Qwen/Qwen3-VL-8B-Instruct` (`0c351dd01ed87e9c1b53cbc748cba10e6187ff3b`) — HF Transformers, BitsAndBytes 4-bit NF4, double quant, `float16` compute, `sdpa`, frozen vision encoder, language-only LoRA (`r=16`, `alpha=32`, `dropout=0.05`, `batch_size=1`, `max_new_tokens=256`, `temperature=0.0`).
 - **Locked QA inference preprocessing:** dynamic resolution with shared `1.2M` total pixel budget (`per_image_min=200,704`, `per_image_max=1,003,520`, snapped to `28px` patch grid) and `response_strategy="option_c_direct_wrapper"`.
-- **Locked LoRA adapter (`ExpA_final`) SHA-256:** `a47564ae1f3814f2b18e3a7b9e919fc194a7b81d6f6fc0de8df6a3e915b43834` (rollback `E1`: `3543de5197f5c82b79d4e75a582340185dfe3c33061e2884894f8dbaa404064a`).
+- **Locked LoRA adapter (`FullCorpus_final`, `16,119` QA) SHA-256:** `7a76c467108ee69ab344c1930a6444323f669aacb981ebdf0ff13d7dc83698e8` (rollback `ExpA_final`: `a47564ae1f3814f2b18e3a7b9e919fc194a7b81d6f6fc0de8df6a3e915b43834`, `E1`: `3543de5197f5c82b79d4e75a582340185dfe3c33061e2884894f8dbaa404064a`).
 - **Datasets (3 approved):**
   1. `UIT-OpenViIC` — Vietnamese image retrieval (`9,044` train / `2,006` dev / `2,001` test images).
   2. `MSVD-Vi` (`NTQAI/MSVD-Video-Captioning-Vi`, rev `aebe0f58168ce426ead23bb41c87dee3e6e1dd37`) — clip retrieval (`1,200` clips, `858` unique URLs, `39,268` captions; no audio streams).
@@ -100,13 +100,13 @@ Retrieval training smoke verified FP32 multi-positive sigmoid loss (`4.22372`), 
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
 | `E1_baseline_val300` | `1,600` | `0.6668` | `0.6614` | `0.6952` | `0.5100` | `0.7261` | `0.6075` | `4940.9` / `4336.3` / `8431.0` |
 | `ExpA_step1600_val300` | `3,200` | `0.6862` | `0.6811` | `0.7066` | `0.5233` | `0.7401` | `0.6324` | `4861.6` / `4328.8` / `8194.6` |
-| **`ExpA_final_val300` (locked, 50/50 balanced)** | **`4,800`** | **`0.7084`** | `0.7005` | `0.7163` | `0.5333` | `0.7510` | **`0.6658`** | `4773.0` / `4287.0` / `7685.6` |
-| `FullCorpus_final_val300` (76/24 natural skew) | `16,119` | `0.7057` | **`0.7050`** | **`0.7231`** | **`0.5533`** | **`0.7861`** | `0.6254` | **`3944.3` / `3394.4` / `7633.7`** |
+| `ExpA_final_val300` (rollback, 50/50 balanced) | `4,800` | **`0.7084`** | `0.7005` | `0.7163` | `0.5333` | `0.7510` | **`0.6658`** | `4773.0` / `4287.0` / `7685.6` |
+| **`FullCorpus_final_val300` (locked, 100% eligible)** | **`16,119`** | `0.7057` | **`0.7050`** | **`0.7231`** | **`0.5533`** | **`0.7861`** | `0.6254` | **`3944.3` / `3394.4` / `7633.7`** |
 
 **Paired bootstrap (`val_300`, 2,000 resamples, seed `42`):**
 - `ExpA_final` vs `E1_baseline`: **`+0.0417` ANLS**, `95% CI [+0.0168, +0.0690]`, `W/L/T = 34/11/255`.
 - `ExpA_final` vs `ExpA_step1600`: **`+0.0222` ANLS**, `95% CI [+0.0051, +0.0405]`, `W/L/T = 16/5/279`.
-- `FullCorpus_final` vs `ExpA_final`: overall ANLS `-0.0027` (`[-0.0263, +0.0219]`, statistically tied), `paper_ANLS +0.0045`, `EM +0.0200`, **single `+0.0351` (`[+0.0025, +0.0712]`, `21W/6L`)**, **multi `-0.0405` (`[-0.0765, -0.0073]`, `16W/29L`)** → kept `ExpA_final` to preserve balanced single/multi quality.
+- `FullCorpus_final` vs `ExpA_final`: overall ANLS `-0.0027` (`[-0.0263, +0.0219]`, statistically tied), `paper_ANLS +0.0045`, `EM +0.0200`, **single `+0.0351` (`[+0.0025, +0.0712]`, `21W/6L`)**, **multi `-0.0405` (`[-0.0765, -0.0073]`, `16W/29L`)** → promoted `FullCorpus_final` for 100% corpus coverage, stronger single-image/paper_ANLS/F1/EM/`dev_60`, and `17.4%` lower latency; retained `ExpA_final` as rollback for multi-image-heavy workloads.
 
 *`FullCorpus_final` per-`answer_source` (`val_300` ANLS): `question-span` `0.9384`, `image-span` `0.8587`, `non-extractive` `0.6892`, `Non-Span` `0.6677`, `multi-span` `0.6596`, `Multi-Image Spans` `0.6280`, `Cross-Image Synthesis` `0.5657`.*
 
@@ -121,6 +121,18 @@ Retrieval training smoke verified FP32 multi-positive sigmoid loss (`4.22372`), 
 | `E1_dyn_1.2M` | `0.6595` | `0.6610` | `0.6882` | `0.5167` | `0.6863` | `0.6327` | `3836.8` |
 | `ExpA_final_dev60` (locked) | `0.6785` | `0.6873` | `0.7224` | `0.5167` | `0.6939` | `0.6631` | `4509.6` |
 | `FullCorpus_final_dev60` | **`0.7104`** | **`0.7180`** | **`0.7469`** | **`0.5500`** | **`0.7577`** | `0.6631` | **`3582.8`** |
+
+### 6. Frozen QA test (`G4`, `FullCorpus_final`, `1.2M` dynamic res + Option C)
+
+Evaluated via canonical `nb06_qa/frozen_qa_eval.py` (`Qwen3VLAdapter` with SHA-256 + `adapter_config.json` verification):
+
+| Split (`50`-item frozen subset) | **ANLS** | **Paper ANLS** | **Token-F1** | **EM** | Schema / Ref valid | Avg / P50 / P95 (ms) | Peak VRAM (`cuda:0` / `cuda:1`) |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| **Overall (`50`)** | **`0.7447`** | **`0.7470`** | **`0.7662`** | **`0.5400`** | `100% / 100%` | `4286.8` / `3683.6` / `9688.1` | `3,673 / 4,100 MB` |
+| **Single-image (`25`)** | **`0.8760`** | **`0.8604`** | **`0.9058`** | **`0.7600`** | `100% / 100%` | `3447.4` / `2965.7` / `7955.4` | — |
+| **Multi-image (`25`)** | **`0.6134`** | **`0.6337`** | **`0.6265`** | **`0.3200`** | `100% / 100%` | `5126.1` / `4341.8` / `10240.1` | — |
+
+**Serving parity (NVIDIA T4):** `SiglipRetrievalEncoder` FP16 vs FP32 cosine = **`1.000000` (text) / `0.999998` (image)**; base vs LoRA cosine = `0.962708` (text) / `0.975741` (image).
 
 ## Architecture
 
@@ -141,10 +153,11 @@ docs/                   # Technical specification and operational docs
 
 ## Known Limitations
 
-- **QA single/multi trade-off:** Full-corpus continuation over all `16,119` eligible QA (`76.2%` single / `23.8%` multi in the unseen pool) significantly improved single-image `val_300` ANLS (`0.7510 → 0.7861`, `+0.0351`) and `dev_60` (`0.6785 → 0.7104`) while reducing latency by `17.4%`, but regressed multi-image `val_300` ANLS (`0.6658 → 0.6254`, `-0.0405`). `ExpA_final` (`50/50` balanced) remains the locked adapter; future work should evaluate balanced `50/50` replay during full-corpus continuation or adapter merging.
+- **QA single/multi trade-off:** Full-corpus continuation over all `16,119` eligible QA (`76.2%` single / `23.8%` multi in the unseen pool) significantly improved single-image `val_300` ANLS (`0.7510 → 0.7861`, `+0.0351`) and `dev_60` (`0.6785 → 0.7104`) while reducing latency by `17.4%`, but regressed multi-image `val_300` ANLS (`0.6658 → 0.6254`, `-0.0405`). `FullCorpus_final` is promoted in `v2.1`; `ExpA_final` (`50/50` balanced) is packaged as rollback inside the portable release bundle.
+- **Frozen QA test scope:** `frozen_qa.json` contains `50` items (`25` single + `25` multi), not the full `2,010`-item official `ViInfographicVQA` test split.
 - **Answer-level SFT only:** `ViInfographicVQA` provides question-answer pairs without claim-level evidence spans, so `semantic_claim_support_status` is reported as `unannotated_not_evaluated`.
 - **No audio in MSVD-Vi:** clips lack audio streams; Vietnamese ASR is implemented and tested structurally, not benchmarked for WER.
-- **Frozen test status:** Retrieval frozen test (G4) is complete for `MSVD-Vi` and `UIT-OpenViIC`; `ViInfographicVQA` frozen test (G4) and Docker deployment (G5) have not started.
+- **Frozen test status:** G4 frozen evaluation is complete across all 3 datasets (`MSVD-Vi`, `UIT-OpenViIC`, `ViInfographicVQA` 50-item subset); G5 Docker deployment has not started.
 
 ## Local Verification
 
