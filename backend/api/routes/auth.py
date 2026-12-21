@@ -19,6 +19,7 @@ from backend.services.auth import (
     get_current_principal,
     hash_password,
     issue_jwt,
+    list_user_workspaces,
     verify_password,
 )
 
@@ -26,22 +27,7 @@ router = APIRouter(prefix="/v1/auth", tags=["auth"])
 
 
 def _user_workspaces(db: Session, user_id: str) -> list[WorkspaceOut]:
-    rows = db.execute(
-        select(Workspace, Membership)
-        .join(Membership, Membership.workspace_id == Workspace.id)
-        .where(Membership.user_id == user_id)
-        .order_by(Workspace.created_at.desc())
-    ).all()
-    return [
-        WorkspaceOut(
-            id=ws.id,
-            name=ws.name,
-            quota_bytes=ws.quota_bytes,
-            role=mem.role,
-            created_at=ws.created_at.isoformat(),
-        )
-        for ws, mem in rows
-    ]
+    return [WorkspaceOut(**row) for row in list_user_workspaces(db, user_id)]
 
 
 @router.post("/register", response_model=AuthTokenResponse, status_code=status.HTTP_201_CREATED)
@@ -58,10 +44,10 @@ def register(
     if db.scalar(select(User).where(User.email == email)) is not None:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="email_already_registered")
 
-    user = User(email=email, display_name=body.display_name.strip(), password_hash=hash_password(body.password))
+    user = User(email=email, display_name=body.display_name, password_hash=hash_password(body.password))
     db.add(user)
     db.flush()
-    ws = Workspace(name=body.workspace_name.strip())
+    ws = Workspace(name=body.workspace_name)
     db.add(ws)
     db.flush()
     db.add(Membership(workspace_id=ws.id, user_id=user.id, role="owner"))

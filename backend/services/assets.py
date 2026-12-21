@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import mimetypes
+import re
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -48,7 +49,7 @@ def create_upload_intent(
     if size_bytes <= 0 or size_bytes > settings.max_upload_bytes:
         raise HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail="upload_size_out_of_range")
     clean_sha = sha256.strip().lower()
-    if len(clean_sha) != 64:
+    if not re.fullmatch(r"[0-9a-f]{64}", clean_sha):
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="invalid_sha256")
 
     existing = db.scalar(

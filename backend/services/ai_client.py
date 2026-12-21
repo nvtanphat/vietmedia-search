@@ -2,10 +2,7 @@
 from __future__ import annotations
 
 import base64
-import hashlib
 import io
-import threading
-from collections import OrderedDict
 from pathlib import Path
 from typing import Any
 
@@ -13,7 +10,12 @@ import httpx
 import numpy as np
 
 from backend.config import Settings
-from backend.services.ai_runtime import AIRuntime, InferenceQueueFullError, InferenceTimeoutError
+from backend.services.ai_runtime import (
+    AIRuntime,
+    InferenceQueueFullError,
+    InferenceTimeoutError,
+    TextEmbeddingCache,
+)
 from src.vietmedia.configuration import ReleaseLock
 from src.vietmedia.grounding.validation import EvidenceItem
 from src.vietmedia.qa import QAResponse
@@ -47,9 +49,7 @@ class RemoteAIRuntime:
             headers=headers,
             timeout=settings.ai_inference_timeout_s + 5.0,
         )
-        self._text_cache: OrderedDict[str, np.ndarray] = OrderedDict()
-        self._cache_lock = threading.Lock()
-        self._cache_max = 512
+        self._text_cache = TextEmbeddingCache(max_size=512)
 
     @property
     def active_generation(self) -> str:
@@ -90,19 +90,13 @@ class RemoteAIRuntime:
 
     def encode_query_text(self, query_vi: str) -> tuple[np.ndarray, bool]:
         normed = normalize_query_vi(query_vi, lowercase=self.lock_spec.retrieval.lowercase)
-        cache_key = hashlib.sha256(f"{self.active_generation}:{normed}".encode("utf-8")).hexdigest()
-        with self._cache_lock:
-            cached = self._text_cache.get(cache_key)
-            if cached is not None:
-                self._text_cache.move_to_end(cache_key)
-                return cached, True
+        cache_key = TextEmbeddingCache.make_key(self.active_generation, normed)
+        cached = self._text_cache.get(cache_key)
+        if cached is not None:
+            return cached, True
         data = self._post("/internal/embed/text", {"texts": [query_vi]})
         vec = np.asarray(data["embeddings"][0], dtype=np.float32)
-        with self._cache_lock:
-            self._text_cache[cache_key] = vec
-            self._text_cache.move_to_end(cache_key)
-            while len(self._text_cache) > self._cache_max:
-                self._text_cache.popitem(last=False)
+        self._text_cache.put(cache_key, vec)
         return vec, False
 
     def encode_images(self, image_paths: list[Path]) -> np.ndarray:

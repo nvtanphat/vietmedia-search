@@ -32,7 +32,7 @@ def _write_json(path: Path, data) -> None:
 
 def main() -> None:
     run_id = os.environ["VMS_RUN_ID"]
-    stage = os.environ.get("VMS_STAGE", "nb06")
+    stage = os.environ.get("VMS_STAGE", "frozen-retrieval-eval")
     source_sha = os.environ["VMS_SOURCE_SHA256"]
     out = Path(os.environ["VMS_OUTPUT_DIR"])
     out.mkdir(parents=True, exist_ok=True)

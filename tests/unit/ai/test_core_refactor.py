@@ -233,15 +233,15 @@ class CoreRefactorTests(unittest.TestCase):
 
     def test_migrated_kernels_import_shared_core_and_have_no_legacy_duplicates(self):
         migrated = [
-            "kaggle/kernels/nb01/retrieval_smoke.py",
-            "kaggle/kernels/nb01_qa/qwen_qa_smoke.py",
-            "kaggle/kernels/nb02/image_retrieval_baseline.py",
-            "kaggle/kernels/nb03/video_retrieval_baseline.py",
-            "kaggle/kernels/nb05/dev_ablation.py",
-            "kaggle/kernels/nb05_qa/viinfographic_dev_qa.py",
-            "kaggle/kernels/nb05_qa_qlora/train_qlora.py",
-            "kaggle/kernels/nb06/frozen_retrieval_eval.py",
-            "kaggle/kernels/nb06_qa/frozen_qa_eval.py",
+            "kaggle/kernels/smoke_serving/retrieval_smoke.py",
+            "kaggle/kernels/smoke_qa/qwen_qa_smoke.py",
+            "kaggle/kernels/baselines/image_retrieval_baseline.py",
+            "kaggle/kernels/baselines/video_retrieval_baseline.py",
+            "kaggle/kernels/ablation/dev_ablation.py",
+            "kaggle/kernels/ablation/viinfographic_dev_qa.py",
+            "kaggle/kernels/training_qa/train_qlora.py",
+            "kaggle/kernels/evaluation/frozen_retrieval_eval.py",
+            "kaggle/kernels/evaluation/frozen_qa_eval.py",
         ]
         forbidden = ("def _to_tensor(", "def _lev(", "def _evaluate(", "def _sample_frames(", "def _build_sft_batch(", "def _eval_subset(")
         for rel in migrated:

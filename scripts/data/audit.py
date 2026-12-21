@@ -684,7 +684,7 @@ def run_audit(raw_root: Path, out_dir: Path, dataset_plan_path: Path | None = No
         ctrl_manifest = {
             "schema_version": SCHEMA_VERSION,
             "kind": "g0_data_audit",
-            "stage": os.environ.get("VMS_STAGE", "nb00"),
+            "stage": os.environ.get("VMS_STAGE", "data-audit"),
             "run_id": os.environ["VMS_RUN_ID"],
             "source_sha256": os.environ["VMS_SOURCE_SHA256"],
             "gate_status": report["gate_status"],

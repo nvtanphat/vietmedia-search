@@ -120,6 +120,8 @@ def preprocess_and_index_asset(
             vec = runtime.encode_images([raw_path])[0]
             ocr_source_path = raw_path
 
+        # Persist segment ID BEFORE Qdrant upsert so retries reuse the exact UUIDv5 point ID.
+        db.commit()
         point_id = qdrant.upsert_segment_vector(
             generation=generation,
             embedding_dim=runtime.embedding_dim,

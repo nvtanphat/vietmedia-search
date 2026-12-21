@@ -54,15 +54,15 @@ def prepare(stage, owner, device, workdir, entrypoint=None, internet=False, data
         entrypoint = ROOT / spec["entrypoint"]
     else:
         entrypoint = Path(entrypoint)
-        if stage == "smoke":
-            raise ValueError("smoke must use the built-in infrastructure-only script")
+        if stage == "infra-smoke":
+            raise ValueError("infra-smoke must use the built-in infrastructure-only script")
     if entrypoint.suffix != ".py" or not entrypoint.is_file():
         raise ValueError("Explicit entrypoint must be an existing Python script")
     source = entrypoint.read_bytes()
     compile(source, str(entrypoint), "exec")
     if len(source) > 512 * 1024:
         raise ValueError("Use a permissioned private code dataset for larger/multi-file projects")
-    if stage == "smoke" and (internet or dataset_sources):
+    if stage == "infra-smoke" and (internet or dataset_sources):
         raise ValueError("Infrastructure smoke must not access network or data")
     run_id = uuid.uuid4().hex[:16]
     slug = f"vms-{stage}-{run_id}"
@@ -71,7 +71,7 @@ def prepare(stage, owner, device, workdir, entrypoint=None, internet=False, data
     source_sha = sha(source)
     core_bundle_sha = None
     core_bootstrap = ""
-    if stage != "smoke":
+    if stage != "infra-smoke":
         # Embed the deterministic src/vietmedia bundle so Kaggle executes the exact local AI core.
         if str(ROOT) not in sys.path:
             sys.path.insert(0, str(ROOT))
@@ -268,7 +268,7 @@ def validate_output(folder, spec):
             raise ValueError("Unsafe artifact")
         if not f.is_file() or file_sha(f) != digest:
             raise ValueError(f"Missing or corrupted artifact: {name}")
-    if spec["stage"] == "smoke":
+    if spec["stage"] == "infra-smoke":
         if "smoke_report.json" not in files or load(base / "smoke_report.json").get("not_benchmark") is not True:
             raise ValueError("Not a valid infrastructure smoke report")
     return m
@@ -297,7 +297,7 @@ def main(argv=None):
     ss.add_parser("plan", help="List planned/implemented stages")
     ss.add_parser("doctor", help="Check local CLI version and command help; no authentication probe")
     q = ss.add_parser("prepare")
-    q.add_argument("--stage", choices=load(CATALOG)["stages"].keys(), default="smoke")
+    q.add_argument("--stage", choices=load(CATALOG)["stages"].keys(), default="infra-smoke")
     q.add_argument("--owner", default=os.environ.get("KAGGLE_USERNAME"))
     q.add_argument("--device", choices=["cpu", "t4"])
     q.add_argument("--internet", action="store_true")

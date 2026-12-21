@@ -14,7 +14,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from backend.config import Settings, get_settings
-from backend.db import Membership
+from backend.db import Membership, Workspace
 
 _ROLE_ORDER = {"viewer": 1, "editor": 2, "owner": 3}
 _SCRYPT_N = 2**14
@@ -127,3 +127,23 @@ def require_workspace_role(db: Session, principal: Principal, workspace_id: str,
     if _ROLE_ORDER.get(mem.role, 0) < _ROLE_ORDER.get(min_role, 1):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="insufficient_workspace_role")
     return mem
+
+
+def list_user_workspaces(db: Session, user_id: str) -> list[dict[str, object]]:
+    """Return workspaces owned or accessible by user_id (shared by /v1/auth and /v1/workspaces)."""
+    rows = db.execute(
+        select(Workspace, Membership)
+        .join(Membership, Membership.workspace_id == Workspace.id)
+        .where(Membership.user_id == user_id)
+        .order_by(Workspace.created_at.desc())
+    ).all()
+    return [
+        {
+            "id": ws.id,
+            "name": ws.name,
+            "quota_bytes": ws.quota_bytes,
+            "role": mem.role,
+            "created_at": ws.created_at.isoformat(),
+        }
+        for ws, mem in rows
+    ]

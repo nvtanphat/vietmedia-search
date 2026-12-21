@@ -18,14 +18,14 @@ class ControllerTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
 
     def run_dir(self, device="cpu"):
-        return cli.prepare("smoke", "test-owner", device, self.root)
+        return cli.prepare("infra-smoke", "test-owner", device, self.root)
 
     def smoke_output(self, run):
         _, spec = cli.validate_run(run)
         output = self.root / "output"
         env = dict(os.environ, VMS_RUN_ID=spec["run_id"], VMS_DEVICE="cpu",
                    VMS_SOURCE_SHA256=spec["source_sha256"], VMS_OUTPUT_DIR=str(output))
-        subprocess.run([sys.executable, str(cli.ROOT / "kaggle/kernels/smoke/smoke.py")],
+        subprocess.run([sys.executable, str(cli.ROOT / "kaggle/kernels/smoke_infra/smoke.py")],
                        env=env, check=True, capture_output=True)
         return output, spec
 
@@ -45,15 +45,15 @@ class ControllerTests(unittest.TestCase):
         def _fake_load(path):
             data = orig_load(path)
             if path == cli.CATALOG:
-                data = {"schema_version": 1, "stages": {**data["stages"], "nb02": {**data["stages"]["nb02"], "state": "planned"}}}
+                data = {"schema_version": 2, "stages": {**data["stages"], "image-baseline": {**data["stages"]["image-baseline"], "state": "planned"}}}
             return data
         with patch.object(cli, "load", side_effect=_fake_load):
             with self.assertRaisesRegex(ValueError, "PLANNED"):
-                cli.prepare("nb02", "test-owner", "t4", self.root)
+                cli.prepare("image-baseline", "test-owner", "t4", self.root)
 
     def test_smoke_no_internet(self):
         with self.assertRaises(ValueError):
-            cli.prepare("smoke", "test-owner", "cpu", self.root, internet=True)
+            cli.prepare("infra-smoke", "test-owner", "cpu", self.root, internet=True)
 
     def test_dry_run_t4(self):
         run = self.run_dir("t4")
@@ -110,7 +110,7 @@ class ControllerTests(unittest.TestCase):
 
     def test_resume_mounts_previous_kernel_and_sets_checkpoint_env(self):
         prev = cli.prepare(
-            "nb05-qa-qlora",
+            "qa-qlora",
             "demo_user",
             "t4",
             self.root / "runs",

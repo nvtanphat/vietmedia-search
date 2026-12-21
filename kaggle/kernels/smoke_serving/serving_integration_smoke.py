@@ -43,7 +43,7 @@ def _find_file_containing(name: str, substring: str) -> Path:
 def main() -> None:
     t0 = time.perf_counter()
     run_id = os.environ["VMS_RUN_ID"]
-    stage = os.environ.get("VMS_STAGE", "nb01")
+    stage = os.environ.get("VMS_STAGE", "serving-smoke")
     source_sha = os.environ["VMS_SOURCE_SHA256"]
     out = Path(os.environ["VMS_OUTPUT_DIR"])
     out.mkdir(parents=True, exist_ok=True)

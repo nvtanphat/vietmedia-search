@@ -174,7 +174,7 @@ class G0AuditTests(unittest.TestCase):
         old_env = {k: os.environ.get(k) for k in ("VMS_RUN_ID", "VMS_STAGE", "VMS_SOURCE_SHA256")}
         try:
             os.environ["VMS_RUN_ID"] = "abc123"
-            os.environ["VMS_STAGE"] = "nb00"
+            os.environ["VMS_STAGE"] = "data-audit"
             os.environ["VMS_SOURCE_SHA256"] = "0" * 64
             audit.run_audit(raw, out, plan_path)
         finally:
@@ -185,7 +185,7 @@ class G0AuditTests(unittest.TestCase):
                     os.environ[k] = v
         manifest = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
         self.assertEqual(manifest["run_id"], "abc123")
-        self.assertEqual(manifest["stage"], "nb00")
+        self.assertEqual(manifest["stage"], "data-audit")
         self.assertEqual((out / "SUCCESS").read_text(encoding="utf-8").strip(), "abc123")
 
 

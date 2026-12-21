@@ -21,7 +21,7 @@ from backend.db import Artifact, Asset, AssetVersion, Base, EmbeddingRef, Job, O
 from backend.services.ai_client import RemoteAIRuntime
 from backend.services.ai_runtime import AIRuntime, InferenceQueueFullError, InferenceTimeoutError
 from backend.serving.app import create_serving_app
-from backend.workers.tasks import (
+from backend.services.jobs import (
     claim_job_atomic,
     dispatch_outbox_batch,
     purge_asset_data,

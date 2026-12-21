@@ -116,7 +116,7 @@ def _agg(sub: list[dict[str, Any]]) -> dict[str, Any]:
 def main() -> None:
     t0 = time.perf_counter()
     run_id = os.environ["VMS_RUN_ID"]
-    stage = os.environ.get("VMS_STAGE", "nb06-qa")
+    stage = os.environ.get("VMS_STAGE", "frozen-qa-eval")
     source_sha = os.environ["VMS_SOURCE_SHA256"]
     out = Path(os.environ["VMS_OUTPUT_DIR"])
     out.mkdir(parents=True, exist_ok=True)

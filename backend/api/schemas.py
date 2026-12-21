@@ -3,12 +3,21 @@ from __future__ import annotations
 
 from typing import Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
+
+
+def _strip_nonempty(value: str) -> str:
+    clean = value.strip()
+    if not clean:
+        raise ValueError("value must not be blank")
+    return clean
 
 
 class WorkspaceCreate(BaseModel):
     name: str = Field(min_length=1, max_length=120)
     quota_bytes: int = Field(default=10 * 1024 * 1024 * 1024, gt=0)
+
+    _nonempty_name = field_validator("name")(_strip_nonempty)
 
 
 class WorkspaceOut(BaseModel):
@@ -52,6 +61,23 @@ class JobOut(BaseModel):
     last_error: str | None = None
     updated_at: str
 
+    @classmethod
+    def from_model(cls, job: Any) -> "JobOut":
+        return cls(
+            id=job.id,
+            workspace_id=job.workspace_id,
+            asset_id=job.asset_id,
+            generation=job.generation,
+            job_type=job.job_type,
+            state=job.state,
+            stage=job.stage,
+            progress_pct=job.progress_pct,
+            attempt=job.attempt,
+            retryable=job.retryable,
+            last_error=job.last_error,
+            updated_at=job.updated_at.isoformat(),
+        )
+
 
 class SearchRequest(BaseModel):
     workspace_id: str
@@ -60,12 +86,16 @@ class SearchRequest(BaseModel):
     top_k: int = Field(default=10, ge=1, le=100)
     mode: str = Field(default="hybrid", pattern="^(hybrid|dense|bm25)$")
 
+    _nonempty_query = field_validator("query")(_strip_nonempty)
+
 
 class AuthRegisterRequest(BaseModel):
     email: str = Field(min_length=5, max_length=255)
     password: str = Field(min_length=8, max_length=128)
     display_name: str = Field(min_length=1, max_length=120)
     workspace_name: str = Field(default="Không gian mặc định", min_length=1, max_length=120)
+
+    _nonempty = field_validator("display_name", "workspace_name")(_strip_nonempty)
 
 
 class AuthLoginRequest(BaseModel):
@@ -117,6 +147,8 @@ class QARequest(BaseModel):
     question: str = Field(min_length=1, max_length=1000)
     asset_ids: list[str] | None = Field(default=None, max_length=4)
     top_k: int = Field(default=2, ge=1, le=4)
+
+    _nonempty_question = field_validator("question")(_strip_nonempty)
 
 
 class CitationOut(BaseModel):

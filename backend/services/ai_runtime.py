@@ -37,6 +37,33 @@ class InferenceQueueFullError(RuntimeError):
     """Raised immediately when inflight + queued GPU work reaches the bounded capacity."""
 
 
+class TextEmbeddingCache:
+    """Bounded thread-safe LRU cache for L2-normalized query embeddings."""
+
+    def __init__(self, max_size: int = 512) -> None:
+        self._items: OrderedDict[str, np.ndarray] = OrderedDict()
+        self._lock = threading.Lock()
+        self._max_size = max_size
+
+    @staticmethod
+    def make_key(generation: str, normalized_text: str) -> str:
+        return hashlib.sha256(f"{generation}:{normalized_text}".encode("utf-8")).hexdigest()
+
+    def get(self, key: str) -> np.ndarray | None:
+        with self._lock:
+            val = self._items.get(key)
+            if val is not None:
+                self._items.move_to_end(key)
+            return val
+
+    def put(self, key: str, value: np.ndarray) -> None:
+        with self._lock:
+            self._items[key] = value
+            self._items.move_to_end(key)
+            while len(self._items) > self._max_size:
+                self._items.popitem(last=False)
+
+
 class AIRuntime:
     """Thread-safe lazy singleton owning both locked local models inside a single process."""
 
@@ -58,9 +85,7 @@ class AIRuntime:
         self._executor = ThreadPoolExecutor(max_workers=self._max_concurrency, thread_name_prefix="vms-gpu")
         self._retrieval: SiglipRetrievalEncoder | None = None
         self._qa: Qwen3VLAdapter | None = None
-        self._text_cache: OrderedDict[str, np.ndarray] = OrderedDict()
-        self._cache_lock = threading.Lock()
-        self._cache_max = 512
+        self._text_cache = TextEmbeddingCache(max_size=512)
 
     @property
     def active_generation(self) -> str:
@@ -171,18 +196,12 @@ class AIRuntime:
 
     def encode_query_text(self, query_vi: str) -> tuple[np.ndarray, bool]:
         normed = normalize_query_vi(query_vi, lowercase=self.lock_spec.retrieval.lowercase)
-        cache_key = hashlib.sha256(f"{self.active_generation}:{normed}".encode("utf-8")).hexdigest()
-        with self._cache_lock:
-            cached = self._text_cache.get(cache_key)
-            if cached is not None:
-                self._text_cache.move_to_end(cache_key)
-                return cached, True
+        cache_key = TextEmbeddingCache.make_key(self.active_generation, normed)
+        cached = self._text_cache.get(cache_key)
+        if cached is not None:
+            return cached, True
         vec = self._run_bounded(lambda: self.retrieval_encoder().encode_texts([query_vi])[0])
-        with self._cache_lock:
-            self._text_cache[cache_key] = vec
-            self._text_cache.move_to_end(cache_key)
-            while len(self._text_cache) > self._cache_max:
-                self._text_cache.popitem(last=False)
+        self._text_cache.put(cache_key, vec)
         return vec, False
 
     def encode_images(self, image_paths: list[Path]) -> np.ndarray:

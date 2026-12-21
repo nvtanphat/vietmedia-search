@@ -105,9 +105,9 @@ class TrainingInfraTests(unittest.TestCase):
             SessionTimeBudget(max_seconds=100.0, safety_margin_seconds=100.0)
 
     def test_kaggle_cli_resume_inherits_entrypoint_and_env(self):
-        custom_ep = Path("kaggle/kernels/nb05_qa_qlora/train_qlora.py")
+        custom_ep = Path("kaggle/kernels/training_qa/train_qlora.py")
         prev = cli.prepare(
-            "nb05-qa-qlora",
+            "qa-qlora",
             "demo_owner",
             "t4",
             self.root / "runs",
@@ -118,7 +118,7 @@ class TrainingInfraTests(unittest.TestCase):
         )
         resumed = cli.resume(prev, checkpoint="checkpoint_step_1600", extra_env={"VMS_LR": "2e-5"})
         spec = cli.load(resumed / "run.json")
-        self.assertEqual(spec["entrypoint_path"], "kaggle/kernels/nb05_qa_qlora/train_qlora.py")
+        self.assertEqual(spec["entrypoint_path"], "kaggle/kernels/training_qa/train_qlora.py")
         # Must ALWAYS switch warm_start -> exact_resume automatically.
         self.assertEqual(spec["extra_env"]["VMS_TRAIN_MODE"], "exact_resume")
         self.assertEqual(spec["extra_env"]["VMS_LR"], "2e-5")
@@ -133,7 +133,7 @@ class TrainingInfraTests(unittest.TestCase):
         out.mkdir()
         report = out / "train_report.json"
         report.write_text('{"status": "RESUMABLE_STOP"}\n', encoding="utf-8")
-        spec = {"run_id": "abc123", "source_sha256": "dead", "stage": "nb05-qa-qlora"}
+        spec = {"run_id": "abc123", "source_sha256": "dead", "stage": "qa-qlora"}
         (out / "SUCCESS").write_text("abc123\n", encoding="utf-8")
         (out / "manifest.json").write_text(
             json.dumps(
@@ -141,7 +141,7 @@ class TrainingInfraTests(unittest.TestCase):
                     "schema_version": 2,
                     "run_id": "abc123",
                     "source_sha256": "dead",
-                    "stage": "nb05-qa-qlora",
+                    "stage": "qa-qlora",
                     "files": {"train_report.json": _sha(report.read_bytes())},
                 }
             ),

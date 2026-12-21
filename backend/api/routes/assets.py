@@ -21,20 +21,7 @@ router = APIRouter(prefix="/v1/assets", tags=["assets"])
 
 
 def _job_out(job) -> JobOut:
-    return JobOut(
-        id=job.id,
-        workspace_id=job.workspace_id,
-        asset_id=job.asset_id,
-        generation=job.generation,
-        job_type=job.job_type,
-        state=job.state,
-        stage=job.stage,
-        progress_pct=job.progress_pct,
-        attempt=job.attempt,
-        retryable=job.retryable,
-        last_error=job.last_error,
-        updated_at=job.updated_at.isoformat(),
-    )
+    return JobOut.from_model(job)
 
 
 @router.post("/uploads", response_model=UploadIntentResponse, status_code=status.HTTP_201_CREATED)

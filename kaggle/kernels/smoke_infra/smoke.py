@@ -47,7 +47,7 @@ def main():
         raise RuntimeError("Python 3.11+ required")
     fp = out / "smoke_report.json"
     fp.write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
-    manifest = {"schema_version": 1, "kind": "infrastructure_smoke", "stage": "smoke",
+    manifest = {"schema_version": 1, "kind": "infrastructure_smoke", "stage": "infra-smoke",
                 "run_id": run_id, "source_sha256": source_sha,
                 "files": {"smoke_report.json": hashlib.sha256(fp.read_bytes()).hexdigest()}}
     (out / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")

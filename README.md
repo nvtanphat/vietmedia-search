@@ -125,7 +125,7 @@ Retrieval training smoke verified FP32 multi-positive sigmoid loss (`4.22372`), 
 
 ### 6. Frozen QA test (`G4`, `FullCorpus_final`, `1.2M` dynamic res + Option C)
 
-Evaluated via canonical `nb06_qa/frozen_qa_eval.py` (`Qwen3VLAdapter` with SHA-256 + `adapter_config.json` verification):
+Evaluated via canonical `evaluation/frozen_qa_eval.py` (`Qwen3VLAdapter` with SHA-256 + `adapter_config.json` verification):
 
 | Split (`50`-item frozen subset) | **ANLS** | **Paper ANLS** | **Token-F1** | **EM** | Schema / Ref valid | Avg / P50 / P95 (ms) | Peak VRAM (`cuda:0` / `cuda:1`) |
 |---|---:|---:|---:|---:|---:|---:|---:|
@@ -152,14 +152,14 @@ backend/                # G5 production modular monolith
   migrations/           # Alembic migrations (0001_initial_schema, 0002_auth_users_and_outbox_leases)
   serving/              # Single-GPU-owner internal FastAPI AI service (SigLIP-2 + Qwen3-VL-8B)
   storage/              # MinIO/S3 presigned object store + versioned Qdrant named-vector store
-  services/             # scrypt+JWT AuthZ, AIRuntime/RemoteAIRuntime (bounded queue), ingest, hybrid search, QA
-  workers/              # Celery CPU workers + atomic claim, outbox dispatch, lease recovery, multi-gen purge
+  services/             # scrypt+JWT AuthZ, AIRuntime/RemoteAIRuntime (bounded queue), jobs/outbox/purge, ingest, search, QA
+  workers/              # Thin Celery CPU task wrappers (atomic claim, outbox dispatch, lease recovery, purge)
 frontend/               # Next.js 15.5.12 + React 19 + TypeScript studio UI (login/register, Search, Library, Upload, QA)
-infra/                  # docker-compose.yml + GPU override example
-.github/workflows/      # CI: ruff, compileall, unit/API tests, frontend typecheck/lint/build, Docker builds
+infra/                  # docker-compose.yml + GPU/CPU override example
+.github/workflows/      # CI: ruff, compileall, Alembic roundtrip, unit/integration tests, frontend ci/build, Docker builds
 scripts/data/           # Data audit and canonical ordered corpus manifest builder
 configs/                # stages.json, datasets.plan.json, models.json, finetune_config.json, releases/release_lock.json
-tests/                  # Unit, PyTorch integration, and FastAPI/SQLite API tests
+tests/                  # Organized by domain: unit/{ai,data,infra}/ and integration/
 docs/                   # Technical specification and operational docs
 ```
 
