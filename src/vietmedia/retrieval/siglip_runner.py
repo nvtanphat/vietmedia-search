@@ -17,18 +17,37 @@ from .engine import (
 )
 
 
+class RetrievalAdapterError(RuntimeError):
+    """Raised when a locked retrieval LoRA adapter is missing, incompatible, or fails checksum."""
+
+
 class SiglipRetrievalEncoder:
-    """Single shared dual-encoder runner used by smoke, dev, frozen eval, and future Docker."""
+    """Single shared dual-encoder runner used by smoke, dev, frozen eval, and production."""
 
     def __init__(self, config: RetrievalConfig, device: str = "cuda") -> None:
-        config.validate()
+        config.validate(verify_adapter_files=False)
         self.config = config
         self.device = device
         self.model: Any = None
         self.processor: Any = None
         self.load_time_s: float = 0.0
+        self.loaded_adapter_sha256: str | None = None
 
-    def load(self) -> None:
+    def _validate_adapter_if_configured(self, base_dir: Path | None = None) -> Path | None:
+        if self.config.adapter is None:
+            return None
+        if self.config.adapter.base_model_id != self.config.model_id:
+            raise RetrievalAdapterError(
+                f"Adapter base_model_id={self.config.adapter.base_model_id!r} != {self.config.model_id!r}"
+            )
+        try:
+            return self.config.adapter.verify_on_disk(base_dir)
+        except (FileNotFoundError, ValueError) as exc:
+            raise RetrievalAdapterError(str(exc)) from exc
+
+    def load(self, base_dir: Path | None = None) -> None:
+        self.config.validate(verify_adapter_files=False)
+        adapter_path = self._validate_adapter_if_configured(base_dir)
         import torch
         from transformers import AutoModel, AutoProcessor
 
@@ -37,11 +56,25 @@ class SiglipRetrievalEncoder:
         self.processor = AutoProcessor.from_pretrained(
             self.config.model_id, revision=self.config.processor_revision
         )
-        self.model = AutoModel.from_pretrained(
+        base_model = AutoModel.from_pretrained(
             self.config.model_id, revision=self.config.model_revision, dtype=dtype
         ).to(self.device)
+        if adapter_path is not None:
+            from peft import PeftModel  # type: ignore[import-not-found]
+
+            self.model = PeftModel.from_pretrained(base_model, str(adapter_path.parent))
+            self.loaded_adapter_sha256 = self.config.adapter.sha256 if self.config.adapter else None
+        else:
+            self.model = base_model
+            self.loaded_adapter_sha256 = None
         self.model.eval()
         self.load_time_s = time.perf_counter() - t0
+
+    def unload(self) -> None:
+        """Explicitly release model references to free GPU memory."""
+        self.model = None
+        self.processor = None
+        self.loaded_adapter_sha256 = None
 
     def encode_images(self, image_paths: list[Path], batch_size: int | None = None) -> np.ndarray:
         if self.model is None or self.processor is None:

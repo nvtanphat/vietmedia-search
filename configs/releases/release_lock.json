@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "release_id": "vms-v2.0-g3-locked-exp-a-4800",
+  "release_id": "vms-v2.1-g4-locked-fullcorpus-16119",
   "status": "locked",
   "dataset_revisions": {
     "openviic": "official-gdrive-json-v1",
@@ -55,8 +55,8 @@
     "prompt_version": "vi_grounded_v2",
     "response_schema_version": "qa_v2",
     "adapter": {
-      "path": "runs/48460896e55541ae/output/vms-output/lora_adapter/adapter_model.safetensors",
-      "sha256": "a47564ae1f3814f2b18e3a7b9e919fc194a7b81d6f6fc0de8df6a3e915b43834",
+      "path": "runs/57611e13e2bd4e85/final_adapter/vms-output/checkpoint_final/adapter_model.safetensors",
+      "sha256": "7a76c467108ee69ab344c1930a6444323f669aacb981ebdf0ff13d7dc83698e8",
       "base_model_id": "Qwen/Qwen3-VL-8B-Instruct"
     }
   },
@@ -74,12 +74,13 @@
     "e1_rollback_adapter_sha256": "3543de5197f5c82b79d4e75a582340185dfe3c33061e2884894f8dbaa404064a",
     "e2_dynres_run_id": "147a368502de4796",
     "diagnostic_2x2_ocr_run_id": "204c52770da3476a",
-    "exp_a_run_id": "48460896e55541ae",
+    "exp_a_rollback_run_id": "48460896e55541ae",
+    "exp_a_rollback_adapter_sha256": "a47564ae1f3814f2b18e3a7b9e919fc194a7b81d6f6fc0de8df6a3e915b43834",
     "full_corpus_16119_s1_run_id": "a768149ae3c040ca",
     "full_corpus_16119_s2_run_id": "57611e13e2bd4e85",
     "full_corpus_16119_eval_run_id": "1b901719d9334ec3",
     "full_corpus_16119_adapter_sha256": "7a76c467108ee69ab344c1930a6444323f669aacb981ebdf0ff13d7dc83698e8",
-    "full_corpus_16119_vs_exp_a_val300": "overall_ANLS=0.7057 vs 0.7084 (-0.0027, 95%CI=[-0.0263,+0.0219], tied), paper=0.7050 (+0.0045), F1=0.7231 (+0.0068), EM=0.5533 (+0.0200), single=0.7861 (+0.0351, CI=[+0.0025,+0.0712]), multi=0.6254 (-0.0405, CI=[-0.0765,-0.0073]), avg_ms=3944.3 (-17.4%); dev_60=0.7104 (+0.0319, single=0.7577, multi=0.6631). Kept ExpA_final locked due to 76/24 single/multi skew regression on val_300 multi-image.",
+    "full_corpus_16119_vs_exp_a_val300": "overall_ANLS=0.7057 vs 0.7084 (-0.0027, 95%CI=[-0.0263,+0.0219], tied), paper=0.7050 (+0.0045), F1=0.7231 (+0.0068), EM=0.5533 (+0.0200), single=0.7861 (+0.0351, CI=[+0.0025,+0.0712]), multi=0.6254 (-0.0405, CI=[-0.0765,-0.0073]), avg_ms=3944.3 (-17.4%); dev_60=0.7104 (+0.0319, single=0.7577, multi=0.6631). PROMOTED per G4 release decision: 100% eligible corpus coverage (16,119 QA), stronger single-image ANLS/paper_ANLS/F1/EM/dev_60, and 17.4% lower latency; ExpA_final retained as rollback for multi-image-heavy workloads.",
     "g4_frozen_retrieval_test_run_id": "2e362afd8b3e4ca3",
     "g4_frozen_retrieval_test": "MSVD-Vi(175/875): R0=0.5566 -> R2=0.6720 (+11.54%), R@5=0.8994, R@10=0.9349, MRR=0.7719, nDCG@10=0.8097; UIT-OpenViIC(2001/10000, zero-shot): T2I R0=0.3488 -> R2=0.3949 (+4.61%, R@5=0.6271, R@10=0.7145, MRR=0.5030), I2T R0=0.5637 -> R2=0.5842 (+2.05%, R@5=0.8151, R@10=0.8896)",
     "retrieval_r2_run_id": "4081c1525ab14172",
@@ -93,6 +94,6 @@
     "paired_exp_a_final_vs_e1_val300": "mean=+0.0417, 95%CI=[+0.0168, +0.0690], W/L/T=34/11/255",
     "paired_exp_a_final_vs_s1600_val300": "mean=+0.0222, 95%CI=[+0.0051, +0.0405], W/L/T=16/5/279",
     "dev_60_regression": "E1=0.6595 (paper=0.6610, F1=0.6882) -> ExpA_final=0.6785 (paper=0.6873, F1=0.7224, EM=0.5167, single=0.6939, multi=0.6631, avg_ms=4509.6)",
-    "note": "Promoted ExpA_final: statistically significant +4.17 ANLS gain on independent val_300 (zero overlap with E1/E2/dev_60/test), positive gain on dev_60, faster latency, and strong improvements across weak official answer_source buckets (single multi-span +0.0944, Multi-Image Spans +0.0689, Non-Span +0.0508, Cross-Image Synthesis +0.0468). E1 retained as rollback."
+    "note": "Promoted FullCorpus_final (16,119 eligible QA, 7a76c467...) as v2.1 QA release and R2_dual_lora (4081c152, ba3d0cee...) as retrieval release. Known trade-off: val_300 multi-image ANLS regressed -0.0405 vs ExpA_final due to natural 76/24 single/multi skew in unseen_remaining; ExpA_final (a47564ae...) and E1 (3543de51...) retained as rollback artifacts."
   }
 }

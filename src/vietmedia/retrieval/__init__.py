@@ -20,10 +20,11 @@ from .losses import (
     multi_positive_sigmoid_loss,
     sigrot_unbalanced_ot_loss,
 )
-from .siglip_runner import SiglipRetrievalEncoder
+from .siglip_runner import RetrievalAdapterError, SiglipRetrievalEncoder
 from .temporal import build_temporal_attention_pool
 
 __all__ = [
+    "RetrievalAdapterError",
     "SiglipRetrievalEncoder",
     "VietnameseBM25Index",
     "build_positive_mask",

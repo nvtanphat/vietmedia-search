@@ -39,14 +39,14 @@ def main() -> None:
 
     lock_path = Path(os.environ["VMS_RELEASE_LOCK_PATH"])
     lock = ReleaseLock.from_file(lock_path)
-    lock.validate(require_locked=True)
+    lock.validate(require_locked=True, verify_adapter_files=True, base_dir=lock_path.parent)
 
     ov_root = Path(os.environ["VMS_OPENVIIC_TEST_ROOT"])
     ms_root = Path(os.environ["VMS_MSVD_TEST_ROOT"])
 
-    subprocess.run([sys.executable, "-m", "pip", "install", "-q", "transformers>=4.49.0", "accelerate", "sentencepiece", "pillow", "opencv-python-headless"], check=True)
+    subprocess.run([sys.executable, "-m", "pip", "install", "-q", "transformers>=4.49.0", "peft>=0.14.0", "accelerate", "sentencepiece", "pillow", "opencv-python-headless"], check=True)
     enc = SiglipRetrievalEncoder(lock.retrieval, device="cuda")
-    enc.load()
+    enc.load(base_dir=lock_path.parent)
 
     # 1. OpenViIC official frozen test
     ov_test = json.loads((ov_root / "test.json").read_text(encoding="utf-8"))
@@ -91,16 +91,19 @@ def main() -> None:
                         break
             if len(seen) >= 5:
                 break
-    ms_frames = enc.encode_videos([ms_root / cid for cid in ms_ids], num_frames=lock.retrieval.num_video_frames)
+    ms_frames = enc.encode_videos(
+        [ms_root / cid if (ms_root / cid).is_file() else ms_root / "videos" / cid for cid in ms_ids],
+        num_frames=lock.retrieval.num_video_frames,
+    )
     ms_clip_mat = np.stack([aggregate_frame_embeddings(ms_frames[i], method=lock.retrieval.video_pooling) for i in range(len(ms_ids))])
     ms_txt_mat = enc.encode_texts([q[2] for q in ms_queries])
     ms_sim = compute_similarity_matrix(ms_txt_mat, ms_clip_mat)
     ms_t2v, _ = evaluate_rankings(ms_sim, [q[0] for q in ms_queries], ms_ids, {q[0]: {q[1]} for q in ms_queries})
 
     rows = [
-        {"dataset": "openviic_frozen_test", "task": "text_to_image", "model_id": lock.retrieval.model_id, **ov_t2i},
-        {"dataset": "openviic_frozen_test", "task": "image_to_text", "model_id": lock.retrieval.model_id, **ov_i2t},
-        {"dataset": "msvd_vi_frozen_test", "task": "text_to_video", "model_id": lock.retrieval.model_id, **ms_t2v},
+        {"dataset": "openviic_frozen_test", "task": "text_to_image", "model_id": lock.retrieval.model_id, "adapter_sha256": enc.loaded_adapter_sha256 or "", **ov_t2i},
+        {"dataset": "openviic_frozen_test", "task": "image_to_text", "model_id": lock.retrieval.model_id, "adapter_sha256": enc.loaded_adapter_sha256 or "", **ov_i2t},
+        {"dataset": "msvd_vi_frozen_test", "task": "text_to_video", "model_id": lock.retrieval.model_id, "adapter_sha256": enc.loaded_adapter_sha256 or "", **ms_t2v},
     ]
     csv_path = out / "frozen_retrieval_results.csv"
     with csv_path.open("w", encoding="utf-8", newline="") as f:
@@ -109,8 +112,9 @@ def main() -> None:
         w.writerows(rows)
     _write_json(
         out / "manifest.json",
-        {"schema_version": 1, "kind": "g4_nb06_frozen_retrieval", "stage": stage, "run_id": run_id,
+        {"schema_version": 2, "kind": "g4_nb06_frozen_retrieval", "stage": stage, "run_id": run_id,
          "release_id": lock.release_id, "config_hash": lock.config_hash(),
+         "loaded_adapter_sha256": enc.loaded_adapter_sha256,
          "core_sha256": os.environ.get("VMS_CORE_SHA256"), "source_sha256": source_sha,
          "files": {"frozen_retrieval_results.csv": _sha256_file(csv_path)}},
     )

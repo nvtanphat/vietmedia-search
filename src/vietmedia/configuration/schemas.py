@@ -37,13 +37,15 @@ class RetrievalConfig:
     similarity: str = "cosine_exact"
     adapter: LoRAAdapterSpec | None = None
 
-    def validate(self) -> None:
+    def validate(self, verify_adapter_files: bool = False, base_dir: Path | None = None) -> None:
         if not self.model_id or not self.model_revision:
             raise ValueError("RetrievalConfig requires explicit model_id and model_revision")
         if self.padding not in ("max_length", "longest", True):
             raise ValueError(f"Unsupported padding mode: {self.padding!r}")
         if self.max_length <= 0 or self.max_length > 512:
             raise ValueError(f"Invalid max_length: {self.max_length}")
+        if self.precision not in ("float16", "float32"):
+            raise ValueError(f"Unsupported retrieval precision: {self.precision!r}")
         if self.batch_size <= 0:
             raise ValueError("batch_size must be positive")
         if self.num_video_frames <= 0:
@@ -52,6 +54,13 @@ class RetrievalConfig:
             raise ValueError(f"Unsupported video_pooling: {self.video_pooling!r}")
         if self.embedding_dim <= 0:
             raise ValueError("embedding_dim must be positive")
+        if self.adapter is not None:
+            if self.adapter.base_model_id != self.model_id:
+                raise ValueError(
+                    f"Retrieval LoRA adapter base_model_id={self.adapter.base_model_id!r} != {self.model_id!r}"
+                )
+            if verify_adapter_files:
+                self.adapter.verify_on_disk(base_dir)
 
 
 @dataclass(frozen=True)
@@ -69,6 +78,15 @@ class LoRAAdapterSpec:
         actual = file_sha256(p)
         if actual != self.sha256:
             raise ValueError(f"LoRA adapter checksum mismatch for {p}: expected {self.sha256}, got {actual}")
+        cfg_path = p.parent / "adapter_config.json"
+        if not cfg_path.is_file():
+            raise FileNotFoundError(f"Required LoRA adapter_config.json missing alongside {p}")
+        cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+        cfg_base = cfg.get("base_model_name_or_path")
+        if cfg_base and cfg_base != self.base_model_id:
+            raise ValueError(
+                f"adapter_config.json base_model_name_or_path={cfg_base!r} != expected {self.base_model_id!r}"
+            )
         return p
 
 
@@ -151,7 +169,7 @@ class ReleaseLock:
         for required_ds in ("openviic", "msvd_vi", "viinfographicvqa"):
             if not self.dataset_revisions.get(required_ds):
                 raise ValueError(f"ReleaseLock missing immutable revision for dataset {required_ds!r}")
-        self.retrieval.validate()
+        self.retrieval.validate(verify_adapter_files=verify_adapter_files, base_dir=base_dir)
         self.qa.validate(verify_adapter_files=verify_adapter_files, base_dir=base_dir)
 
     def to_dict(self) -> dict[str, Any]:
