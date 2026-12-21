@@ -119,8 +119,9 @@ def main() -> None:
     if reconstruct_unseen:
         dev60_path = _find_manifest("dev_60.jsonl")
         pilot_path = _find_manifest("train_pilot_1600.jsonl")
-        image_root = dev60_path.parent
-        raw_dir = download_viinfographic_annotations(Path("/tmp/viinfographic_ann"))
+        hf_root = Path("/tmp/viinfographic_full")
+        raw_dir = download_viinfographic_annotations(hf_root, include_images=True)
+        image_root = hf_root
         manifest_path, built_manifest = build_canonical_unseen_manifest(
             raw_dir,
             dev60_path,

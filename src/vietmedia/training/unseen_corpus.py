@@ -91,9 +91,24 @@ def _stratified_pick(
     return picked[:total]
 
 
-def download_viinfographic_annotations(dest_dir: Path, revision: str = DATASET_REV) -> Path:
-    """Download only the 4 small JSON annotation files from Hugging Face Hub."""
-    from huggingface_hub import hf_hub_download
+def download_viinfographic_annotations(
+    dest_dir: Path,
+    revision: str = DATASET_REV,
+    *,
+    include_images: bool = False,
+) -> Path:
+    """Download pinned ViInfographicVQA annotation JSONs (and optionally all images) from HF Hub."""
+    from huggingface_hub import hf_hub_download, snapshot_download
+
+    if include_images:
+        snapshot_download(
+            repo_id=DATASET_REPO,
+            repo_type="dataset",
+            revision=revision,
+            local_dir=str(dest_dir),
+            allow_patterns=["data/*.json", "images/*"],
+        )
+        return dest_dir / "data"
 
     data_dir = dest_dir / "data"
     data_dir.mkdir(parents=True, exist_ok=True)
