@@ -28,8 +28,8 @@
     "video_pooling": "mean",
     "similarity": "cosine_exact",
     "adapter": {
-      "path": "runs/b9181c698c3e4675/output/vms-output/best_lora_adapter/adapter_model.safetensors",
-      "sha256": "1c3c3ee1e85d7b17a80b0fedcf7534d53afd3e20eb1fa0f856036603df5bda9e",
+      "path": "runs/4081c1525ab14172/full/vms-output/best_lora_adapter/adapter_model.safetensors",
+      "sha256": "ba3d0ceeb0529ac1c18326e8970f9bf4c8a8df2619a692d3d72b101177c08386",
       "base_model_id": "google/siglip2-so400m-patch14-384"
     }
   },
@@ -75,11 +75,12 @@
     "e2_dynres_run_id": "147a368502de4796",
     "diagnostic_2x2_ocr_run_id": "204c52770da3476a",
     "exp_a_run_id": "48460896e55541ae",
-    "retrieval_r2_run_id": "b9181c698c3e4675",
+    "retrieval_r2_run_id": "4081c1525ab14172",
+    "retrieval_r2_rollback_run_id": "b9181c698c3e4675",
     "retrieval_r3_sigrot_run_id": "c497424e6b6f47a7",
     "retrieval_r4_attn_pool_run_id": "61c79aaa38dd4ebc",
     "retrieval_openviic_transfer_run_id": "f9cf8342bb404dfc",
-    "retrieval_msvd_dev_188_940": "R0=0.5149 -> R2_ep1=0.6245 -> R2_ep2_BEST=0.6351 (R@5=0.8489, R@10=0.8957, MRR=0.7283, nDCG@10=0.7653); rejected R3_SIGROT(ep1)=0.6032 and R4_attn_pool(ep1)=0.6032 (paired bootstrap R2_ep2 vs R3/R4: +0.0319 R@1, 95%CI=[+0.0170, +0.0479/+0.0468])",
+    "retrieval_msvd_dev_188_940": "R0=0.5149 -> R2_c2_lr5e5(b9181c69)=0.6351 -> R2_c4_lr5e5(c170e832)=0.6372 -> R2_c4_lr1e4_BEST(4081c152,ep2)=0.6489 (R@5=0.8553, R@10=0.9043, MRR=0.7387, nDCG@10=0.7754) -> R2_c4_lr2e4(5a9737fa)=0.6457; lower LRs: c2_lr2e5=0.6096, c4_lr2e5=0.6106, c2_lr1e5=0.5926, c4_lr1e5=0.5947; rejected R3_SIGROT=0.6032 and R4_attn_pool=0.6032; paired bootstrap 4081c152 vs b9181c69: MRR +0.0104 95%CI=[+0.0024,+0.0188], R@1 +0.0138 [0.0000,+0.0298]",
     "retrieval_openviic_zeroshot_transfer": "R0=0.3786 (MRR=0.4866) -> R2_msvd_transfer=0.4232 (+0.0446 R@1, R@5=0.6575, R@10=0.7373, MRR=0.5307, nDCG@10=0.5736) on 2006 imgs / 9976 queries",
     "val_300_learning_curve": "E1(1600)=0.6668 -> ExpA_s1600(3200)=0.6862 -> ExpA_final(4800)=0.7084 (paper=0.7005, F1=0.7163, EM=0.5333, single=0.7510, multi=0.6658, avg_ms=4773.0, p50=4287.0, p95=7685.6)",
     "paired_exp_a_final_vs_e1_val300": "mean=+0.0417, 95%CI=[+0.0168, +0.0690], W/L/T=34/11/255",
