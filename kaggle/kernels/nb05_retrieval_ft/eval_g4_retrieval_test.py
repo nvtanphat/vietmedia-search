@@ -158,7 +158,7 @@ def main() -> None:
     ImageFile.LOAD_TRUNCATED_IMAGES = True
     device = "cuda" if torch.cuda.is_available() else "cpu"
     ov_root = _find_dir("test.json", "images")
-    ms_root = _find_dir("rows.json", "videos")
+    ms_root = _find_dir("test_rows.json", "videos")
     adapter_dir = _find_adapter_dir()
     print(f"[G4-ret] ov_root={ov_root} ms_root={ms_root} adapter_dir={adapter_dir}", flush=True)
 
@@ -188,7 +188,7 @@ def main() -> None:
                     ov_qrels[qid] = {iid}
     validate_unique_ids(ov_ids, "ov_test_ids")
 
-    ms_rows = json.loads((ms_root / "rows.json").read_text(encoding="utf-8"))
+    ms_rows = json.loads((ms_root / "test_rows.json").read_text(encoding="utf-8"))
     ms_ids = [r["video"] for r in ms_rows]
     validate_unique_ids(ms_ids, "ms_test_ids")
     ms_qids: list[str] = []
