@@ -13,7 +13,7 @@ Vietnamese multimodal retrieval (text-to-image, text-to-video) and grounded info
 | **G0** | Data audit | **PASS** | 3 datasets audited; 0 decode errors, 0 cross-split leakage after removing 49 duplicate entries (46 exact SHA-256) from OpenViIC train/dev. Official test untouched. |
 | **G1** | Model smoke | **PASS** | Verified SigLIP2 (`1.136B` total: `428M` vision / `708M` text, dim `1152`) and `Qwen/Qwen3-VL-8B-Instruct` 4-bit NF4 FP16 `sdpa` on NVIDIA T4. |
 | **G2** | Retrieval baselines | **PASS** | OpenViIC dev (`2,006` images / `9,976` queries), MSVD-Vi dev (`188` clips / `940` queries). |
-| **G3** | Ablations, QLoRA & Retrieval FT | **PASS / LOCKED** | Locked QA (`ExpA_final`, `val_300` ANLS `0.7084`, `+0.0417` vs E1, bit-for-bit cross-session exact resume verified on `2× Tesla T4`), retrieval `4f mean` ablation verified, and MSVD-Vi `R2_dual_lora` pilot (`+0.0709` R@1, `0.5132 → 0.5841`). |
+| **G3** | Ablations, QLoRA & Retrieval FT | **IN PROGRESS (QA S2)** | **Retrieval LOCKED:** `R2_dual_lora` (`caps=4, lr=1e-4`, ep2) hits **`R@1=0.6489` (+13.40%)**, `R@10=0.9043`, `MRR=0.7387` on MSVD-Vi (`188/940`), and `R2` zero-shot transfer boosts UIT-OpenViIC dev **`R@1 0.3786 → 0.4232 (+4.46%)`**. **QA:** `ExpA_final` locked at `val_300` ANLS `0.7084` (`+0.0417` vs E1); full-corpus continuation over the remaining `11,319` unseen QA is running (`6,080` completed in Session 1, Session 2 in progress). |
 | **G4** | Frozen test benchmark | Pending | Held until requested. |
 | **G5–G6** | Docker / API / UI | Pending | Not started. |
 
@@ -52,13 +52,31 @@ Switching SigLIP2 text encoding to its training contract (`padding="max_length",
 | `8f mean` | `0.5132` | `0.7481` | `0.8286` | `0.6200` | `0.6643` | `415.19s` |
 | `8f max` | `0.4741` | `0.7291` | `0.8169` | `0.5891` | `0.6379` | `415.19s` |
 
-### 3. MSVD-Vi LoRA pilot (`834` train clips, `60` steps, `189` dev clips / `945` queries)
+### 3. MSVD-Vi dual-tower LoRA sweep & ablations (`837` train clips, `188` dev clips / `940` queries)
 
-| Config | Trainable params | Peak VRAM | **R@1** | **R@5** | **R@10** | **MRR** | **nDCG@10** |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| `R0_pretrained` | `0` | — | `0.5132` | `0.7545` | `0.8328` | `0.6221` | `0.6672` |
-| `R1_text_lora` (`lr=3e-5`) | `3.98M` | `8,305.7 MB` | `0.5661` | **`0.8127`** | `0.8751` | `0.6756` | `0.7200` |
-| **`R2_dual_lora` (`lr=1.5e-5`)** | **`8.00M`** | **`8,664.3 MB`** | **`0.5841`** | `0.8095` | **`0.8815`** | **`0.6858`** | **`0.7291`** |
+Controlled 3-epoch sweep (`batch_clips=8`, `4f mean`, `r=16, alpha=32, dropout=0.05`, cosine warmup `5%`, `seed=42`):
+
+| Config | `caps/clip` | `lr` | **R@1** | **R@5** | **R@10** | **MRR** | **nDCG@10** | Decision |
+|---|---:|---:|---:|---:|---:|---:|---:|---|
+| `R0_pretrained` | — | — | `0.5149` | `0.7553` | `0.8330` | `0.6233` | `0.6682` | Baseline |
+| `R3_SIGROT` (`w=0.5`, ep1) | `2` | `5e-5` | `0.6032` | `0.8394` | `0.8947` | `0.7063` | `0.7484` | Rejected |
+| `R4_attn_pool` (ep1) | `2` | `5e-5` | `0.6032` | `0.8394` | `0.8947` | `0.7061` | `0.7482` | Rejected |
+| `R2_dual_lora` | `2` | `1e-5` | `0.5926` | `0.8181` | `0.8872` | `0.6930` | `0.7362` | Rejected |
+| `R2_dual_lora` | `4` | `1e-5` | `0.5947` | `0.8277` | `0.8894` | `0.6965` | `0.7395` | Rejected |
+| `R2_dual_lora` | `2` | `2e-5` | `0.6096` | `0.8372` | `0.8968` | `0.7086` | `0.7508` | Rejected |
+| `R2_dual_lora` | `4` | `2e-5` | `0.6106` | `0.8383` | `0.8936` | `0.7099` | `0.7508` | Rejected |
+| `R2_dual_lora` (rollback) | `2` | `5e-5` | `0.6351` | `0.8489` | `0.8957` | `0.7283` | `0.7653` | Rollback |
+| `R2_dual_lora` | `4` | `5e-5` | `0.6372` | `0.8468` | `0.8979` | `0.7316` | `0.7683` | Superseded |
+| **`R2_dual_lora` (locked, ep2)** | **`4`** | **`1e-4`** | **`0.6489`** | **`0.8553`** | **`0.9043`** | **`0.7387`** | **`0.7754`** | **Promoted** |
+| `R2_dual_lora` | `4` | `2e-4` | `0.6457` | `0.8457` | `0.9032` | `0.7351` | `0.7725` | Peak passed |
+
+**Zero-shot cross-dataset transfer (`UIT-OpenViIC dev`, `2,006` images / `9,976` queries, using rollback `R2` `caps=2, lr=5e-5` trained solely on MSVD-Vi):**
+- `R0_pretrained`: `R@1=0.3786`, `R@5=0.6050`, `R@10=0.6949`, `MRR=0.4866`, `nDCG@10=0.5289`
+- **`R2_msvd_transfer`:** **`R@1=0.4232 (+0.0446)`**, **`R@5=0.6575`**, **`R@10=0.7373`**, **`MRR=0.5307 (+0.0442)`**, **`nDCG@10=0.5736`**
+
+**Paired bootstrap (`MSVD-Vi`, 2,000 resamples, seed `42`):**
+- `R2 (caps=4, lr=1e-4)` vs `R2 (caps=2, lr=5e-5)`: `MRR +0.0104` (`95% CI [+0.0024, +0.0188]`), `R@1 +0.0138` (`[0.0000, +0.0298]`, `W/L/T = 157/85/698` on MRR).
+- Locked retrieval adapter SHA-256: `ba3d0ceeb0529ac1c18326e8970f9bf4c8a8df2619a692d3d72b101177c08386`.
 
 Retrieval training smoke verified FP32 multi-positive sigmoid loss (`4.22372`), SIGROT unbalanced OT (`0.40245`, `transport_mass=0.43738`), `TemporalAttentionPool` (`grad_norm=1.973327`), `nonfinite_grads=0`, peak VRAM `8,760.5 MB`.
 
