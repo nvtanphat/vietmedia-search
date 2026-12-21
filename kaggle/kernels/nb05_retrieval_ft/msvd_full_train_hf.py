@@ -292,8 +292,8 @@ def main() -> None:
             ev_metrics, ev_sim = _eval_msvd(model, processor, device, dev_ids, dev_qids, dev_texts, dev_qrels, dev_frames, attn_pool=attn_pool)
             eval_history.append({"step": step, "metrics": ev_metrics})
             print(f"[{variant}] EVAL step={step}: {ev_metrics}", flush=True)
-            if ev_metrics["R@1"] > best_r1:
-                best_r1 = float(ev_metrics["R@1"])
+            if ev_metrics["Recall@1"] > best_r1:
+                best_r1 = float(ev_metrics["Recall@1"])
                 best_metrics = ev_metrics
                 best_step = step
                 best_dir.mkdir(parents=True, exist_ok=True)
