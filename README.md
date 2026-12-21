@@ -13,8 +13,8 @@ Vietnamese multimodal retrieval (text-to-image, text-to-video) and grounded info
 | **G0** | Data audit | **PASS** | 3 datasets audited; 0 decode errors, 0 cross-split leakage after removing 49 duplicate entries (46 exact SHA-256) from OpenViIC train/dev. Official test untouched. |
 | **G1** | Model smoke | **PASS** | Verified SigLIP2 (`1.136B` total: `428M` vision / `708M` text, dim `1152`) and `Qwen/Qwen3-VL-8B-Instruct` 4-bit NF4 FP16 `sdpa` on NVIDIA T4. |
 | **G2** | Retrieval baselines | **PASS** | OpenViIC dev (`2,006` images / `9,976` queries), MSVD-Vi dev (`188` clips / `940` queries). |
-| **G3** | Ablations, QLoRA & Retrieval FT | **IN PROGRESS (QA S2)** | **Retrieval LOCKED:** `R2_dual_lora` (`caps=4, lr=1e-4`, ep2) hits **`R@1=0.6489` (+13.40%)**, `R@10=0.9043`, `MRR=0.7387` on MSVD-Vi (`188/940`), and `R2` zero-shot transfer boosts UIT-OpenViIC dev **`R@1 0.3786 → 0.4232 (+4.46%)`**. **QA:** `ExpA_final` locked at `val_300` ANLS `0.7084` (`+0.0417` vs E1); full-corpus continuation over the remaining `11,319` unseen QA is running (`6,080` completed in Session 1, Session 2 in progress). |
-| **G4** | Frozen test benchmark | Pending | Held until requested. |
+| **G3** | Ablations, QLoRA & Retrieval FT | **IN PROGRESS (QA Eval)** | **Retrieval LOCKED:** `R2_dual_lora` (`caps=4, lr=1e-4`, ep2) hits **`R@1=0.6489` (+13.40%)**, `R@10=0.9043`, `MRR=0.7387` on MSVD-Vi (`188/940`), and zero-shot transfers to UIT-OpenViIC dev (`0.3786 → 0.4219`, rollback `b9181c69`: `0.4232`). **QA:** `ExpA_final` locked at `val_300` ANLS `0.7084`; full-corpus continuation over all `16,119` eligible QA completed (`11,319/11,319` unseen), final `val_300`/`dev_60` evaluation in progress. |
+| **G4** | Frozen test benchmark | **Retrieval DONE / QA Pending** | **One-shot frozen retrieval test complete:** `MSVD-Vi` T2V **`R@1=67.20%` (`+11.54%`)**, `R@5=89.94%`, `R@10=93.49%`; `UIT-OpenViIC` official test (zero-shot transfer) T2I **`R@1=39.49%` (`+4.61%`)**, I2T **`R@1=58.42%` (`+2.05%`)**. `ViInfographicVQA` test held frozen until QA evaluation locks. |
 | **G5–G6** | Docker / API / UI | Pending | Not started. |
 
 ## Models & Datasets
@@ -28,7 +28,7 @@ Upstream model revisions are pinned in [configs/models.json](configs/models.json
 - **Datasets (3 approved):**
   1. `UIT-OpenViIC` — Vietnamese image retrieval (`9,044` train / `2,006` dev / `2,001` test images).
   2. `MSVD-Vi` (`NTQAI/MSVD-Video-Captioning-Vi`, rev `aebe0f58168ce426ead23bb41c87dee3e6e1dd37`) — clip retrieval (`1,200` clips, `858` unique URLs, `39,268` captions; no audio streams).
-  3. `ViInfographicVQA` (`duytranus/ViInfographicVQA`, rev `db06072eb8a65c0fd1ab37e8f1c7a30307baa9c2`) — Vietnamese infographic QA (`18,399` official train, `16,119` eligible after excluding `dev_60`/`val_300`/test image groups, `4,800` exposed so far, `11,319` unseen remaining).
+  3. `ViInfographicVQA` (`duytranus/ViInfographicVQA`, rev `db06072eb8a65c0fd1ab37e8f1c7a30307baa9c2`) — Vietnamese infographic QA (`18,399` official train, `16,119` eligible after excluding `dev_60`/`val_300`/test image groups; full-corpus continuation across all `16,119` completed, final `val_300`/`dev_60` evaluation pending).
 
 ## Measured Results
 
@@ -70,9 +70,21 @@ Controlled 3-epoch sweep (`batch_clips=8`, `4f mean`, `r=16, alpha=32, dropout=0
 | **`R2_dual_lora` (locked, ep2)** | **`4`** | **`1e-4`** | **`0.6489`** | **`0.8553`** | **`0.9043`** | **`0.7387`** | **`0.7754`** | **Promoted** |
 | `R2_dual_lora` | `4` | `2e-4` | `0.6457` | `0.8457` | `0.9032` | `0.7351` | `0.7725` | Peak passed |
 
-**Zero-shot cross-dataset transfer (`UIT-OpenViIC dev`, `2,006` images / `9,976` queries, using rollback `R2` `caps=2, lr=5e-5` trained solely on MSVD-Vi):**
+**Zero-shot cross-dataset transfer (`UIT-OpenViIC dev`, `2,006` images / `9,976` queries, trained solely on MSVD-Vi):**
 - `R0_pretrained`: `R@1=0.3786`, `R@5=0.6050`, `R@10=0.6949`, `MRR=0.4866`, `nDCG@10=0.5289`
-- **`R2_msvd_transfer`:** **`R@1=0.4232 (+0.0446)`**, **`R@5=0.6575`**, **`R@10=0.7373`**, **`MRR=0.5307 (+0.0442)`**, **`nDCG@10=0.5736`**
+- `R2_msvd_transfer` (`caps=2, lr=5e-5`, rollback): `R@1=0.4232 (+0.0446)`, `R@5=0.6575`, `R@10=0.7373`, `MRR=0.5307 (+0.0442)`, `nDCG@10=0.5736`
+- **`R2_msvd_transfer` (`caps=4, lr=1e-4`, locked):** **`R@1=0.4219 (+0.0433)`**, **`R@5=0.6536`**, **`R@10=0.7361`**, **`MRR=0.5292 (+0.0426)`**, **`nDCG@10=0.5722`**
+
+**One-shot frozen retrieval test (`G4`, zero test tuning, locked adapter SHA-256 `ba3d0ceeb0529ac1c18326e8970f9bf4c8a8df2619a692d3d72b101177c08386`):**
+
+| Frozen Test Split | Variant | T2I/V **R@1** | R@5 | R@10 | MRR | nDCG@10 | I2T **R@1** | I2T R@5 | I2T R@10 |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `MSVD-Vi` (`175` clips / `875` queries) | `R0_pretrained` | `0.5566` | `0.7943` | `0.8697` | `0.6664` | `0.7111` | — | — | — |
+| `MSVD-Vi` (`175` clips / `875` queries) | **`R2_dual_lora` (locked)** | **`0.6720` (+11.54%)** | **`0.8994`** | **`0.9349`** | **`0.7719`** | **`0.8097`** | — | — | — |
+| `UIT-OpenViIC` (`2,001` imgs / `10,000` queries) | `R0_pretrained` | `0.3488` | `0.5774` | `0.6624` | `0.4560` | `0.4977` | `0.5637` | `0.8006` | `0.8716` |
+| `UIT-OpenViIC` (`2,001` imgs / `10,000` queries) | **`R2_dual_lora` (zero-shot transfer)** | **`0.3949` (+4.61%)** | **`0.6271`** | **`0.7145`** | **`0.5030`** | **`0.5467`** | **`0.5842` (+2.05%)** | **`0.8151`** | **`0.8896`** |
+
+*Comparison note against `ViSigLIP-OT` (arXiv:2602.22678, `221M` params trained in-domain on OpenViIC: T2I `R@1=39.19% / R@5=66.71% / R@10=76.04%`, I2T `R@1=57.21% / R@5=83.83% / R@10=90.79%`): our locked `SigLIP-2 + R2 LoRA` uses a larger `1.14B` backbone (`8.0M` trainable LoRA params, zero OpenViIC training images), exceeding `ViSigLIP-OT` on T2I/I2T `R@1` while trailing on `R@5`/`R@10`.*
 
 **Paired bootstrap (`MSVD-Vi`, 2,000 resamples, seed `42`):**
 - `R2 (caps=4, lr=1e-4)` vs `R2 (caps=2, lr=5e-5)`: `MRR +0.0104` (`95% CI [+0.0024, +0.0188]`), `R@1 +0.0138` (`[0.0000, +0.0298]`, `W/L/T = 157/85/698` on MRR).
@@ -124,10 +136,10 @@ docs/                   # Technical specification and operational docs
 
 ## Known Limitations
 
-- **QA corpus coverage:** `ExpA_final` trained on `4,800 / 16,119` eligible QA (`11,319` unseen remaining in `unseen_remaining.jsonl`); exact resume infrastructure is verified on T4 for future continuation.
+- **QA final eval pending:** Full-corpus `Qwen3-VL-8B` continuation across all `16,119` eligible QA is complete (final adapter SHA-256 `7a76c467108ee69ab344c1930a6444323f669aacb981ebdf0ff13d7dc83698e8`); `val_300`/`dev_60` evaluation and G4 frozen QA test have not yet been locked.
 - **Answer-level SFT only:** `ViInfographicVQA` provides question-answer pairs without claim-level evidence spans, so `semantic_claim_support_status` is reported as `unannotated_not_evaluated`.
 - **No audio in MSVD-Vi:** clips lack audio streams; Vietnamese ASR is implemented and tested structurally, not benchmarked for WER.
-- **Frozen test pending:** G4 frozen evaluation and G5 Docker deployment have not started.
+- **Frozen test status:** Retrieval frozen test (G4) is complete for `MSVD-Vi` and `UIT-OpenViIC`; `ViInfographicVQA` frozen test (G4) and Docker deployment (G5) have not started.
 
 ## Local Verification
 
