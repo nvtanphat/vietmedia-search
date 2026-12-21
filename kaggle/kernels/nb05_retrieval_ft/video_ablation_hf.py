@@ -79,11 +79,11 @@ def main() -> None:
         for r in df.to_dict(orient="records")
     ]
 
-    # Reproduce project's source-URL-grouped deterministic dev split (seed=42, ~15% URLs)
+    # Reproduce project's source-URL-grouped deterministic dev split (seed=42, int(0.15 * N) = 128 URLs -> 188 clips)
     urls = sorted({r.get("url", r["video"]) for r in all_rows})
     rng = random.Random(SEED)
     rng.shuffle(urls)
-    n_dev_urls = int(round(0.15 * len(urls)))
+    n_dev_urls = int(0.15 * len(urls))
     dev_url_set = set(urls[:n_dev_urls])
     dev_rows = [r for r in all_rows if r.get("url", r["video"]) in dev_url_set]
     ms_ids = [r["video"] for r in dev_rows]

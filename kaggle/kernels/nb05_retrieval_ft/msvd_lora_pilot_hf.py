@@ -220,12 +220,12 @@ def main() -> None:
         for r in df.to_dict(orient="records")
     ]
 
-    # Exact project source-URL-grouped split (seed=42: 70% train, 15% dev, 15% frozen test)
+    # Exact project source-URL-grouped split (seed=42: int(0.15 * N) = 128 URLs dev/test -> 188 dev clips)
     urls = sorted({r.get("url", r["video"]) for r in all_rows})
     rng = random.Random(SEED)
     rng.shuffle(urls)
-    n_dev = int(round(0.15 * len(urls)))
-    n_test = int(round(0.15 * len(urls)))
+    n_dev = int(0.15 * len(urls))
+    n_test = int(0.15 * len(urls))
     dev_urls = set(urls[:n_dev])
     test_urls = set(urls[n_dev : n_dev + n_test])
     train_rows = [r for r in all_rows if r.get("url", r["video"]) not in (dev_urls | test_urls)]
