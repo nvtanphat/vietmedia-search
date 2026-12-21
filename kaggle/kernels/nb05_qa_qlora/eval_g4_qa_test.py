@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from src.vietmedia.configuration import QAConfig
-from src.vietmedia.eval import compute_paper_anls
+from src.vietmedia.eval.qa_metrics import compute_paper_anls
 from src.vietmedia.qa import EvidenceItem, wrap_direct_answer_as_grounded_response
 from src.vietmedia.training import collect_per_device_vram, evaluate_qa_subset
 
