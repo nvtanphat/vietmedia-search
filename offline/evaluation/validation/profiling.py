@@ -120,7 +120,46 @@ def run_request_cost_profiling(
             "avg_visual_tokens": round(sum(v_toks) / max(len(v_toks), 1), 1),
         }
 
+    # Verify exact processor/tokenizer token estimation parity vs actual generate_text stats.
+    parity_checks: list[dict[str, Any]] = []
+    for sample in (single_items[:2] + multi_items[:2]):
+        it, imgs = sample
+        prompt = f"Trả lời ngắn gọn bằng tiếng Việt dựa trên hình ảnh.\nCâu hỏi: {it['question']}"
+        est = rt.qa_adapter().estimate_request_tokens(prompt, imgs)
+        _, _lat, actual = rt.generate_auxiliary_text(
+            prompt=prompt,
+            images=imgs,
+            max_new_tokens=16,
+            use_adapter=True,
+        )
+        parity_checks.append({
+            "num_images": len(imgs),
+            "exact_flag": bool(est.get("exact")),
+            "est_input_tokens": int(est["input_tokens"]),
+            "actual_input_tokens": int(actual["input_tokens"]),
+            "est_visual_tokens": int(est["visual_tokens"]),
+            "actual_visual_tokens": int(actual["visual_tokens"]),
+            "delta_input": int(est["input_tokens"]) - int(actual["input_tokens"]),
+            "delta_visual": int(est["visual_tokens"]) - int(actual["visual_tokens"]),
+        })
+    profiles["token_estimate_parity"] = parity_checks
+
     return profiles
+
+
+def compute_independent_sustainable_rps(cost_profile: dict[str, Any]) -> float:
+    """Derive mixed 1:1:1 (ret, qa_single, qa_multi) capacity independently from S1 profiling."""
+    ret_ms = float((cost_profile.get("retrieval_text_uncached") or {}).get("avg_ms") or 40.0)
+    s_ms = float(((cost_profile.get("qa_single_1img") or {}).get("latency") or {}).get("avg_ms") or 3500.0)
+    multi_avgs = [
+        float(((cost_profile.get(k) or {}).get("latency") or {}).get("avg_ms") or 0.0)
+        for k in ("qa_multi_2img", "qa_multi_3img", "qa_multi_4img")
+    ]
+    multi_avgs = [v for v in multi_avgs if v > 0.0]
+    m_ms = sum(multi_avgs) / len(multi_avgs) if multi_avgs else 4800.0
+    mean_req_s = ((ret_ms + s_ms + m_ms) / 3.0) / 1000.0
+    # Conservative 95% of reciprocal mean service time accounts for scheduling overhead.
+    return round(0.95 / max(mean_req_s, 1e-3), 4)
 
 
 def run_single_gpu_memory_profile(

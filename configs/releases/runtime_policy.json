@@ -1,0 +1,93 @@
+{
+  "schema_version": 1,
+  "policy_id": "vms-runtime-v1-dev60-locked",
+  "base_release_id": "vms-v2.1-g4-locked-fullcorpus-16119",
+  "base_retrieval_adapter_sha256": "ba3d0ceeb0529ac1c18326e8970f9bf4c8a8df2619a692d3d72b101177c08386",
+  "base_qa_adapter_sha256": "7a76c467108ee69ab344c1930a6444323f669aacb981ebdf0ff13d7dc83698e8",
+  "qa_effective": {
+    "patch_multiple": 32,
+    "patch_size": 16,
+    "spatial_merge_size": 2,
+    "total_pixel_budget": 1200000,
+    "per_image_min_pixels": 200704,
+    "per_image_max_pixels": 1003520,
+    "max_new_tokens": 256,
+    "temperature": 0.0,
+    "response_strategy": "option_c_direct_wrapper",
+    "note": "Historical release_lock.json recorded patch_multiple=28 for G4 provenance; Qwen3-VL rev 0c351dd0 uses patch_size=16 * spatial_merge_size=2 = 32."
+  },
+  "ocr": {
+    "enabled": true,
+    "backend": "easyocr",
+    "min_confidence": 0.25,
+    "max_chars": 2400,
+    "note": "Selected from run 66a5fa70bc804718 on identical 113 Vietnamese GT images (EasyOCR R1 BM25 R@5=0.8722, MRR@10=0.8870, non_empty=100%); PaddleOCR 3.x failed PIR/oneDNN CPU NotImplementedError."
+  },
+  "retrieval": {
+    "strategy": "r1_ocr_bm25",
+    "mode": "bm25",
+    "top_k": 3,
+    "selection_policy": "fixed_k3",
+    "rrf_k": 60,
+    "bm25_top_k": 20,
+    "visual_weight": 1.0,
+    "bm25_weight": 1.0,
+    "score_ratio_threshold": 0.85,
+    "min_images": 1,
+    "max_images": 4,
+    "note": "Selected strictly on dev_60 end-to-end V0 QA ANLS (run 66a5fa70bc804718): R1_ocr_bm25 k=3 = 0.5898 > R2_rrf_hybrid k=3 = 0.5700 > R0_global_visual k=3 = 0.4722; fixed_k3 beat k2/k4/adaptive/relevance_aware."
+  },
+  "selective": {
+    "enabled": true,
+    "variant": "a2_full",
+    "fit_split": "dev_60_disjoint_fit",
+    "threshold": 0.7755,
+    "bias": 0.427648,
+    "feature_schema": [
+      "top1_visual",
+      "visual_margin",
+      "ocr_overlap",
+      "bm25_top1_norm",
+      "mean_logprob",
+      "source_coverage",
+      "evidence_agreement",
+      "is_sufficient",
+      "is_insufficient",
+      "is_supported",
+      "is_contradicted",
+      "is_ver_insufficient"
+    ],
+    "weights": {
+      "top1_visual": 0.241694,
+      "visual_margin": 0.022189,
+      "ocr_overlap": 0.717559,
+      "bm25_top1_norm": 0.05101,
+      "mean_logprob": -0.016484,
+      "source_coverage": 0.759712,
+      "evidence_agreement": 0.639838,
+      "is_sufficient": 0.532351,
+      "is_insufficient": -0.48134,
+      "is_supported": 0.747325,
+      "is_contradicted": 0.107902,
+      "is_ver_insufficient": -0.804216
+    },
+    "model_revision": "0c351dd01ed87e9c1b53cbc748cba10e6187ff3b",
+    "adapter_sha256": "7a76c467108ee69ab344c1930a6444323f669aacb981ebdf0ff13d7dc83698e8",
+    "policy_sha256": "df15c3d9ab904523e2f84ab6660fd35df1b249464fc50381886c39b4bbee6514"
+  },
+  "scheduler": {
+    "policy": "cost_aware_deadline",
+    "max_concurrency": 1,
+    "max_queue": 8,
+    "anti_starvation_max_retrieval": 4,
+    "inference_timeout_s": 60.0
+  },
+  "provenance": {
+    "status": "frozen_dev60_verified_frozen50_regression",
+    "rag_ablation_run_id": "66a5fa70bc804718",
+    "frozen50_regression_run_id": "fd8f07c2d02f43a0",
+    "single_t4_opt_run_id": "aa3bc119c80f4dc1",
+    "stress_s2_run_id": "f20947f8bfd747df",
+    "stress_s3_run_id": "0332c36bfabc4de2"
+  }
+}

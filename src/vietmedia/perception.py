@@ -236,28 +236,87 @@ def compute_ocr_cache_fingerprint(cache_path: Path) -> str:
 
 
 class VietnameseOCRAdapter:
-    """Lazy-loaded PaddleOCR adapter for Vietnamese text extraction (no silent fallback)."""
+    """Lazy-loaded Vietnamese OCR adapter supporting PaddleOCR and EasyOCR (no silent fallback)."""
 
-    def __init__(self, lang: str = "vi") -> None:
+    def __init__(self, lang: str = "vi", backend: str = "paddleocr", *, gpu: bool = True, max_side: int = 1280) -> None:
+        if backend not in ("paddleocr", "easyocr"):
+            raise ValueError(f"Unsupported OCR backend: {backend!r}; expected 'paddleocr' or 'easyocr'")
         self.lang = lang
+        self.backend = backend
+        self.gpu = gpu
+        self.max_side = max_side
         self._engine: Any = None
 
     def load(self) -> None:
-        from paddleocr import PaddleOCR  # type: ignore[import-not-found]
+        if self.backend == "paddleocr":
+            import inspect
+            from paddleocr import PaddleOCR  # type: ignore[import-not-found]
 
-        self._engine = PaddleOCR(use_angle_cls=True, lang=self.lang, show_log=False)
+            sig_params = inspect.signature(PaddleOCR.__init__).parameters
+            if "show_log" in sig_params:
+                # PaddleOCR 2.x API
+                self._engine = PaddleOCR(use_angle_cls=True, lang=self.lang, show_log=False)
+            else:
+                # PaddleOCR 3.x / PaddleX API (show_log removed)
+                kwargs: dict[str, Any] = {"lang": self.lang}
+                if "use_textline_orientation" in sig_params:
+                    kwargs["use_textline_orientation"] = True
+                self._engine = PaddleOCR(**kwargs)
+        else:
+            import easyocr  # type: ignore[import-not-found]
+
+            langs = ["vi", "en"] if self.lang == "vi" else [self.lang]
+            self._engine = easyocr.Reader(langs, gpu=self.gpu, verbose=False)
 
     def extract_text(self, image_path: Path) -> list[dict[str, Any]]:
         if self._engine is None:
             raise RuntimeError("Call load() before extract_text()")
         if not image_path.is_file():
             raise FileNotFoundError(f"Image not found: {image_path}")
-        raw = self._engine.ocr(str(image_path), cls=True) or []
-        spans: list[dict[str, Any]] = []
-        for page in raw:
-            for item in page or []:
-                box, (text, score) = item[0], item[1]
-                spans.append({"text": str(text).strip(), "confidence": round(float(score), 4), "polygon": box})
+        if self.backend == "paddleocr":
+            if hasattr(self._engine, "predict"):
+                results = list(self._engine.predict(str(image_path)) or [])
+                spans: list[dict[str, Any]] = []
+                for res in results:
+                    data = res.json if hasattr(res, "json") and isinstance(res.json, dict) else (res if isinstance(res, dict) else {})
+                    inner = data.get("res", data) if isinstance(data, dict) else {}
+                    texts = inner.get("rec_texts") or getattr(res, "rec_texts", None) or []
+                    scores = inner.get("rec_scores") or getattr(res, "rec_scores", None) or []
+                    polys = inner.get("dt_polys") or inner.get("rec_polys") or getattr(res, "dt_polys", None) or []
+                    for i, txt in enumerate(texts):
+                        s_txt = str(txt).strip()
+                        if not s_txt:
+                            continue
+                        sc = float(scores[i]) if i < len(scores) else 0.0
+                        poly_raw = polys[i] if i < len(polys) else []
+                        poly = [[round(float(pt[0]), 1), round(float(pt[1]), 1)] for pt in (poly_raw.tolist() if hasattr(poly_raw, "tolist") else poly_raw)]
+                        spans.append({"text": s_txt, "confidence": round(sc, 4), "polygon": poly})
+                return spans
+            raw = self._engine.ocr(str(image_path), cls=True) or []
+            spans = []
+            for page in raw:
+                for item in page or []:
+                    box, (text, score) = item[0], item[1]
+                    spans.append({"text": str(text).strip(), "confidence": round(float(score), 4), "polygon": box})
+            return spans
+
+        from PIL import Image
+
+        im = Image.open(image_path).convert("RGB")
+        orig_w, orig_h = im.size
+        scale = 1.0
+        if max(orig_w, orig_h) > self.max_side:
+            scale = self.max_side / max(orig_w, orig_h)
+            im = im.resize((max(1, int(orig_w * scale)), max(1, int(orig_h * scale))))
+        raw_items = self._engine.readtext(np.asarray(im), detail=1, paragraph=False)
+        spans = []
+        inv = 1.0 / scale
+        for box, text, score in raw_items:
+            s_txt = str(text).strip()
+            if not s_txt:
+                continue
+            orig_poly = [[round(float(pt[0]) * inv, 1), round(float(pt[1]) * inv, 1)] for pt in box]
+            spans.append({"text": s_txt, "confidence": round(float(score), 4), "polygon": orig_poly})
         return spans
 
 

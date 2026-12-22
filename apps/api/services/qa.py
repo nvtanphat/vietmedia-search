@@ -10,10 +10,11 @@ from fastapi import HTTPException, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from apps.api.db import Asset, AssetVersion, Segment
+from apps.api.db import Artifact, Asset, AssetVersion, Segment
 from apps.api.services.search import execute_search
 from apps.api.storage import ObjectStore, QdrantStore
 from src.vietmedia.grounding import EvidenceItem
+from src.vietmedia.qa import select_evidence_adaptive
 from src.vietmedia.retrieval import sample_uniform_frames
 
 
@@ -26,13 +27,21 @@ def execute_grounded_qa(
     workspace_id: str,
     question_vi: str,
     asset_ids: list[str] | None = None,
-    top_k: int = 2,
+    top_k: int | None = None,
 ) -> dict[str, Any]:
     """Answer a Vietnamese visual question strictly from ACL-verified workspace media.
 
-    NEVER fabricates citations when the model omits valid evidence references.
+    Uses the versioned RuntimePolicy retrieval strategy, top_k, and selective answering gate
+    (identical policy to offline validation). NEVER fabricates citations.
     """
     request_id = str(uuid.uuid4())
+    rp = getattr(runtime, "runtime_policy", None)
+    ret_cfg = (rp.retrieval if rp is not None else {}) or {}
+    eff_mode = str(ret_cfg.get("mode", "hybrid"))
+    eff_top_k = max(1, min(int(top_k if top_k is not None else ret_cfg.get("top_k", 3)), 4))
+    sel_policy_name = str(ret_cfg.get("selection_policy", "fixed_top_k"))
+    retrieval_signals: dict[str, Any] = {}
+
     resolved_assets: list[Asset] = []
     seen_ids: set[str] = set()
     if asset_ids:
@@ -59,10 +68,25 @@ def execute_grounded_qa(
             runtime,
             workspace_id=workspace_id,
             query_vi=question_vi,
-            top_k=max(1, min(top_k, 4)),
-            mode="hybrid",
+            top_k=max(eff_top_k, 4),
+            mode=eff_mode,
         )
-        for hit in search_res["results"]:
+        retrieval_signals = dict(search_res.get("retrieval_signals") or {})
+        hits = list(search_res["results"])
+        if sel_policy_name == "adaptive_score_ratio" and hits:
+            sel = select_evidence_adaptive(
+                [h["asset_id"] for h in hits],
+                [float(h["ranking_score"]) for h in hits],
+                query_vi=question_vi,
+                min_images=int(ret_cfg.get("min_images", 1)),
+                max_images=eff_top_k,
+                score_ratio_threshold=float(ret_cfg.get("score_ratio_threshold", 0.85)),
+            )
+            chosen = set(sel["selected_ids"])
+            hits = [h for h in hits if h["asset_id"] in chosen]
+        else:
+            hits = hits[:eff_top_k]
+        for hit in hits:
             aid = hit["asset_id"]
             if aid in seen_ids:
                 continue
@@ -111,9 +135,19 @@ def execute_grounded_qa(
             seg = db.scalar(
                 select(Segment).where(Segment.asset_version_id == ver.id, Segment.generation == runtime.active_generation)
             )
+            ocr_text = None
+            if seg is not None:
+                ocr_art = db.scalar(
+                    select(Artifact.text_content).where(
+                        Artifact.segment_id == seg.id,
+                        Artifact.modality == "ocr",
+                        Artifact.text_content.is_not(None),
+                    )
+                )
+                ocr_text = ocr_art
             images.append(pil_img)
             ev_id = f"ev_{idx}"
-            evidence.append(EvidenceItem(evidence_id=ev_id, source_image_id=asset.id, media_type=asset.kind))
+            evidence.append(EvidenceItem(evidence_id=ev_id, source_image_id=asset.id, media_type=asset.kind, ocr_text=ocr_text))
             citation_meta[ev_id] = {
                 "asset_id": asset.id,
                 "filename": asset.filename,
@@ -152,7 +186,20 @@ def execute_grounded_qa(
         schema_valid = resp.validation_error is None
         citations: list[dict[str, Any]] = []
 
-        if resp.status == "answered":
+        if resp.status == "answered" and qa_mode == "QA-C0" and hasattr(runtime, "evaluate_selective_gate"):
+            sel_res = runtime.evaluate_selective_gate(
+                question_vi=question_vi,
+                candidate_answer=resp.answer_vi,
+                images=images,
+                ocr_snippets=[e.ocr_text or "" for e in evidence],
+                retrieval_signals=retrieval_signals,
+            )
+            if sel_res.get("enabled") and not sel_res.get("should_answer", True):
+                out_status = "insufficient_evidence"
+                out_answer = "Không đủ bằng chứng đáng tin cậy trong tài nguyên đã truy xuất để trả lời câu hỏi này."
+                citations = []
+
+        if out_status == "answered":
             # Strictly keep only citations actually referenced by the model AND present in supplied evidence.
             seen_cites: set[str] = set()
             for cid in resp.cited_evidence_ids:

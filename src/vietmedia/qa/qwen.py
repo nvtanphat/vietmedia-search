@@ -111,6 +111,101 @@ class Qwen3VLAdapter:
         self.processor = None
         self.loaded_adapter_sha256 = None
 
+    def _prepare_chat_inputs(
+        self,
+        prompt: str,
+        images: list[Any],
+        *,
+        total_pixel_budget: int | None = None,
+        allocation_weights: list[float] | None = None,
+    ) -> tuple[dict[str, Any], list[Any], int, int, int]:
+        """Preprocess images on true grid factor and run processor tokenization on CPU."""
+        budget = total_pixel_budget if total_pixel_budget is not None else self.config.total_pixel_budget
+        grid_factor = self.grid_spec.spatial_factor
+        processed_images = preprocess_qa_images(
+            images,
+            dynamic_resolution=self.config.dynamic_resolution,
+            max_image_side=self.config.max_image_side,
+            total_pixel_budget=budget,
+            per_image_min_pixels=self.config.per_image_min_pixels,
+            per_image_max_pixels=self.config.per_image_max_pixels,
+            patch_multiple=grid_factor,
+            weights=allocation_weights,
+        )
+        content: list[dict[str, Any]] = [{"type": "image", "image": img} for img in processed_images]
+        content.append({"type": "text", "text": prompt})
+        messages = [{"role": "user", "content": content}]
+        inputs = self.processor.apply_chat_template(
+            messages,
+            tokenize=True,
+            add_generation_prompt=True,
+            return_dict=True,
+            return_tensors="pt",
+        )
+        input_tokens = int(inputs["input_ids"].shape[-1]) if "input_ids" in inputs else 0
+        visual_tokens = compute_visual_tokens_from_grid(
+            inputs.get("image_grid_thw"),
+            spatial_merge_size=self.grid_spec.spatial_merge_size,
+        )
+        total_pixels = sum(im.size[0] * im.size[1] for im in processed_images)
+        return inputs, processed_images, input_tokens, visual_tokens, total_pixels
+
+    def estimate_request_tokens(
+        self,
+        prompt: str,
+        images: list[Any],
+        *,
+        total_pixel_budget: int | None = None,
+        allocation_weights: list[float] | None = None,
+    ) -> dict[str, Any]:
+        """Compute exact processor/tokenizer token counts for scheduler cost estimation."""
+        budget = total_pixel_budget if total_pixel_budget is not None else self.config.total_pixel_budget
+        grid_factor = self.grid_spec.spatial_factor
+        if self.processor is not None and images:
+            try:
+                _inp, _pimgs, input_tokens, visual_tokens, total_pixels = self._prepare_chat_inputs(
+                    prompt,
+                    images,
+                    total_pixel_budget=budget,
+                    allocation_weights=allocation_weights,
+                )
+                return {
+                    "exact": True,
+                    "input_tokens": input_tokens,
+                    "visual_tokens": visual_tokens,
+                    "text_tokens": max(0, input_tokens - visual_tokens),
+                    "total_pixels": total_pixels,
+                    "spatial_factor": grid_factor,
+                }
+            except Exception:
+                pass
+        # Pre-load fallback strictly before processor is initialized; flagged exact=False.
+        est_vis = 0
+        tot_px = 0
+        if images:
+            processed_images = preprocess_qa_images(
+                images,
+                dynamic_resolution=self.config.dynamic_resolution,
+                max_image_side=self.config.max_image_side,
+                total_pixel_budget=budget,
+                per_image_min_pixels=self.config.per_image_min_pixels,
+                per_image_max_pixels=self.config.per_image_max_pixels,
+                patch_multiple=grid_factor,
+                weights=allocation_weights,
+            )
+            for im in processed_images:
+                est_vis += self.grid_spec.estimate_tokens(im.size[0], im.size[1])
+                tot_px += im.size[0] * im.size[1]
+        est_txt = max(1, len(prompt.split()) * 2)
+        return {
+            "exact": False,
+            "input_tokens": est_vis + est_txt,
+            "visual_tokens": est_vis,
+            "text_tokens": est_txt,
+            "total_pixels": tot_px,
+            "spatial_factor": grid_factor,
+        }
+
     def generate_text(
         self,
         *,
@@ -130,38 +225,15 @@ class Qwen3VLAdapter:
         import torch.nn.functional as F
         from transformers import StoppingCriteria, StoppingCriteriaList
 
-        budget = total_pixel_budget if total_pixel_budget is not None else self.config.total_pixel_budget
-        # Derive exact spatial alignment from loaded processor/model config (32px for Qwen3-VL).
         grid_factor = self.grid_spec.spatial_factor
-        processed_images = preprocess_qa_images(
-            images,
-            dynamic_resolution=self.config.dynamic_resolution,
-            max_image_side=self.config.max_image_side,
-            total_pixel_budget=budget,
-            per_image_min_pixels=self.config.per_image_min_pixels,
-            per_image_max_pixels=self.config.per_image_max_pixels,
-            patch_multiple=grid_factor,
-            weights=allocation_weights,
-        )
-        content: list[dict[str, Any]] = [{"type": "image", "image": img} for img in processed_images]
-        content.append({"type": "text", "text": prompt})
-        messages = [{"role": "user", "content": content}]
-
         t0 = time.perf_counter()
-        inputs = self.processor.apply_chat_template(
-            messages,
-            tokenize=True,
-            add_generation_prompt=True,
-            return_dict=True,
-            return_tensors="pt",
+        inputs, _processed_images, input_tokens, visual_tokens, total_pixels = self._prepare_chat_inputs(
+            prompt,
+            images,
+            total_pixel_budget=total_pixel_budget,
+            allocation_weights=allocation_weights,
         )
         inputs = {k: v.to(self.model.device) if hasattr(v, "to") else v for k, v in inputs.items()}
-        input_tokens = int(inputs["input_ids"].shape[-1]) if "input_ids" in inputs else 0
-        # Exact visual tokens emitted AFTER processor resizing via real image_grid_thw & merge_size.
-        visual_tokens = compute_visual_tokens_from_grid(
-            inputs.get("image_grid_thw"),
-            spatial_merge_size=self.grid_spec.spatial_merge_size,
-        )
 
         stop_list = None
         if cancel_event is not None:
@@ -212,7 +284,7 @@ class Qwen3VLAdapter:
             "input_tokens": input_tokens,
             "visual_tokens": visual_tokens,
             "output_tokens": output_tokens,
-            "total_pixels": sum(im.size[0] * im.size[1] for im in processed_images),
+            "total_pixels": total_pixels,
             "spatial_factor": grid_factor,
             "mean_logprob": mean_logprob,
         }
@@ -226,6 +298,8 @@ class Qwen3VLAdapter:
         qa_mode: str = "QA-S",
         annotated_relevant_sources: set[str] | None = None,
         cancel_event: threading.Event | None = None,
+        total_pixel_budget: int | None = None,
+        return_logprobs: bool = False,
     ) -> QAResponse:
         if self.model is None or self.processor is None:
             raise RuntimeError("Call load() before answer()")
@@ -247,6 +321,8 @@ class Qwen3VLAdapter:
             images=images,
             use_adapter=True,
             cancel_event=cancel_event,
+            total_pixel_budget=total_pixel_budget,
+            return_logprobs=return_logprobs,
         )
         if use_option_c:
             return wrap_direct_answer_as_grounded_response(

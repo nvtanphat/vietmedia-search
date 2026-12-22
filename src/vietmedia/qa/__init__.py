@@ -10,13 +10,6 @@ from .contracts import (
     wrap_direct_answer_as_grounded_response,
 )
 from .pipeline import run_qa_c0, run_qa_c1, run_qa_s
-from .evidence_qa import (
-    build_coarse_to_fine_inputs,
-    build_observation_prompt,
-    build_synthesis_prompt,
-    crop_region_original,
-    safe_eval_arithmetic,
-)
 from .preprocessing import (
     VisionGridSpec,
     allocate_dynamic_image_sizes,
@@ -55,17 +48,13 @@ __all__ = [
     "VisionGridSpec",
     "allocate_dynamic_image_sizes",
     "build_answer_verification_prompt",
-    "build_coarse_to_fine_inputs",
     "build_grounded_qa_prompt",
-    "build_observation_prompt",
     "build_ocr_bm25_index",
     "build_sufficiency_prompt",
-    "build_synthesis_prompt",
     "compute_ece_and_brier",
     "compute_ocr_token_overlap",
     "compute_risk_coverage",
     "compute_visual_tokens_from_grid",
-    "crop_region_original",
     "fit_conformal_risk_threshold",
     "hybrid_retrieve_rrf",
     "is_multi_image_query_cue",
@@ -79,7 +68,6 @@ __all__ = [
     "run_qa_c0",
     "run_qa_c1",
     "run_qa_s",
-    "safe_eval_arithmetic",
     "select_evidence_adaptive",
     "validate_citations",
     "wrap_direct_answer_as_grounded_response",

@@ -38,6 +38,15 @@ class InternalQARequest(BaseModel):
     qa_mode: str = Field(default="QA-S", pattern="^(QA-S|QA-C0|QA-C1)$")
 
 
+class InternalSelectiveRequest(BaseModel):
+    question_vi: str = Field(min_length=1, max_length=1000)
+    candidate_answer: str = Field(default="", max_length=2000)
+    images_b64: list[str] = Field(min_length=1, max_length=4)
+    ocr_snippets: list[str] = Field(default_factory=list, max_length=4)
+    retrieval_signals: dict[str, float] = Field(default_factory=dict)
+    mean_logprob: float | None = None
+
+
 def _require_internal_token(
     request: Request,
     x_internal_token: str | None = Header(default=None),
@@ -145,6 +154,23 @@ def create_serving_app(settings: Any = None, *, runtime: Any = None) -> FastAPI:
                 "validation_error": resp.validation_error,
                 "latency_ms": resp.latency_ms,
             }
+        except InferenceQueueFullError as exc:
+            raise HTTPException(status_code=429, detail=str(exc), headers={"Retry-After": "2"}) from exc
+        except InferenceTimeoutError as exc:
+            raise HTTPException(status_code=504, detail=str(exc)) from exc
+
+    @app.post("/internal/selective", dependencies=[Depends(_require_internal_token)])
+    def run_selective(body: InternalSelectiveRequest) -> dict[str, Any]:
+        try:
+            imgs = _decode_b64_images(body.images_b64)
+            return app.state.runtime.evaluate_selective_gate(
+                question_vi=body.question_vi,
+                candidate_answer=body.candidate_answer,
+                images=imgs,
+                ocr_snippets=body.ocr_snippets,
+                retrieval_signals=body.retrieval_signals,
+                mean_logprob=body.mean_logprob,
+            )
         except InferenceQueueFullError as exc:
             raise HTTPException(status_code=429, detail=str(exc), headers={"Retry-After": "2"}) from exc
         except InferenceTimeoutError as exc:

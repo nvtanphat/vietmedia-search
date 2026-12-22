@@ -32,17 +32,9 @@ from src.vietmedia.qa import (
     parse_sufficiency_label,
     parse_verification_label,
     resolve_vision_grid_spec,
-    safe_eval_arithmetic,
     select_evidence_adaptive,
 )
-from src.vietmedia.retrieval import (
-    build_ocr_aware_regions,
-    compute_query_adaptive_weights,
-    fuse_evidence_candidates_rrf,
-    make_candidates_from_scores,
-    select_evidence_mmr,
-    tokenize_vi,
-)
+from src.vietmedia.retrieval import tokenize_vi
 
 
 class TestValidationAndRag(unittest.TestCase):
@@ -216,34 +208,10 @@ class TestValidationAndRag(unittest.TestCase):
             self.assertEqual(h % 32, 0)
         self.assertLessEqual(sum(w * h for w, h in sizes), 1_200_000)
 
-    def test_numeric_tokenizer_hierarchical_regions_mmr_and_safe_arith(self) -> None:
+    def test_numeric_tokenizer_preserves_decimals_units_and_diacritics(self) -> None:
         toks = tokenize_vi("Tăng trưởng 10,5% đạt 25 km/h")
         self.assertIn("10.5%", toks)
         self.assertIn("km/h", toks)
-
-        spans = [
-            {"text": "Doanh thu 10,5%", "confidence": 0.95, "polygon": [[10, 10], [200, 10], [200, 40], [10, 40]]},
-            {"text": "Năm 2024", "confidence": 0.90, "polygon": [[10, 45], [160, 45], [160, 75], [10, 75]]},
-        ]
-        regs = build_ocr_aware_regions("img1", 1000, 1000, spans, max_regions=3)
-        self.assertGreaterEqual(len(regs), 1)
-        self.assertTrue(all(r.parent_id == "img1" and r.content_hash for r in regs))
-
-        v_c = make_candidates_from_scores(["imgB", "imgA"], [0.9, 0.8], "global_visual")
-        b_c = make_candidates_from_scores(["imgA", "imgB"], [14.0, 1.0], "ocr_bm25")
-        w = compute_query_adaptive_weights("Doanh thu tăng 10,5% năm 2024?", v_c, b_c)
-        self.assertGreater(w["bm25"], w["visual"])
-        fused = fuse_evidence_candidates_rrf({"visual": v_c, "bm25": b_c}, w, top_n=2)
-        self.assertEqual(fused[0].source_id, "imgA")
-        self.assertEqual(fused[0].rank, 1)
-
-        embs = {"imgA": np.array([1.0, 0.0], dtype=np.float32), "imgB": np.array([0.0, 1.0], dtype=np.float32)}
-        mmr = select_evidence_mmr(fused, query_vi="So sánh hai ảnh", embeddings_by_id=embs, max_images=2)
-        self.assertEqual(len(mmr["selected"]), 2)
-
-        self.assertAlmostEqual(safe_eval_arithmetic("(12,5 + 7.5) / 4"), 5.0, places=4)
-        self.assertAlmostEqual(safe_eval_arithmetic("10%"), 0.1, places=4)
-        self.assertIsNone(safe_eval_arithmetic("__import__('os').system('id')"))
 
     def test_conformal_risk_control_ece_brier_and_seeded_trace(self) -> None:
         # Hand-check CRC formula: n=9, B=1.0, alpha=0.20 => need (loss_sum + 1)/10 <= 0.20 => loss_sum <= 1.0

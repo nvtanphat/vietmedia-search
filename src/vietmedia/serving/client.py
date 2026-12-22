@@ -9,7 +9,7 @@ from typing import Any
 import httpx
 import numpy as np
 
-from src.vietmedia.config import ReleaseLock
+from src.vietmedia.config import ReleaseLock, RuntimePolicy
 from src.vietmedia.grounding import EvidenceItem
 from src.vietmedia.qa import QAResponse
 from src.vietmedia.retrieval import normalize_query_vi
@@ -39,6 +39,18 @@ class RemoteAIRuntime:
             verify_adapter_files=False,
             base_dir=settings.release_base_dir,
         )
+        self.runtime_policy: RuntimePolicy | None = None
+        rp_path = getattr(settings, "runtime_policy_path", None)
+        if rp_path is not None:
+            cand = Path(rp_path)
+            if not cand.is_absolute() and not cand.is_file():
+                alt = Path(settings.release_base_dir) / cand
+                if alt.is_file():
+                    cand = alt
+            if cand.is_file():
+                rp = RuntimePolicy.from_file(cand)
+                rp.validate(release_lock=self.lock_spec, release_lock_path=Path(settings.release_lock_path))
+                self.runtime_policy = rp
         headers: dict[str, str] = {}
         if settings.ai_service_token:
             headers["X-Internal-Token"] = settings.ai_service_token
@@ -135,6 +147,28 @@ class RemoteAIRuntime:
             validation_error=data.get("validation_error"),
             latency_ms=float(data.get("latency_ms") or 0.0),
         )
+
+    def evaluate_selective_gate(
+        self,
+        *,
+        question_vi: str,
+        candidate_answer: str,
+        images: list[Any],
+        ocr_snippets: list[str],
+        retrieval_signals: dict[str, Any],
+        mean_logprob: float | None = None,
+    ) -> dict[str, Any]:
+        if not self.runtime_policy or not (self.runtime_policy.selective or {}).get("enabled"):
+            return {"enabled": False, "should_answer": True, "score": 1.0, "threshold": 0.0}
+        payload = {
+            "question_vi": question_vi,
+            "candidate_answer": candidate_answer,
+            "images_b64": [_encode_pil_png_b64(im) for im in images],
+            "ocr_snippets": list(ocr_snippets[:4]),
+            "retrieval_signals": {k: float(v) for k, v in retrieval_signals.items() if isinstance(v, (int, float))},
+            "mean_logprob": mean_logprob,
+        }
+        return self._post("/internal/selective", payload)
 
     def metadata(self) -> dict[str, Any]:
         resp = self._client.get("/internal/meta", timeout=5.0)

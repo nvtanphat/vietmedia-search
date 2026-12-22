@@ -205,6 +205,119 @@ class ReleaseLock:
 
 
 @dataclass(frozen=True)
+class RuntimePolicy:
+    """Versioned effective runtime policy separated from immutable historical release_lock.json.
+
+    Reconciles Qwen3-VL's true 32px spatial grid (patch_size=16 * spatial_merge_size=2) with
+    historical release_lock.json (which recorded 28 for G4 provenance), and versions canonical
+    OCR backend, retrieval/evidence selection policy, selective answering weights, and scheduler.
+    """
+
+    schema_version: int
+    policy_id: str
+    base_release_id: str
+    base_retrieval_adapter_sha256: str = ""
+    base_qa_adapter_sha256: str = ""
+    qa_effective: dict[str, Any] = field(default_factory=dict)
+    ocr: dict[str, Any] = field(default_factory=dict)
+    retrieval: dict[str, Any] = field(default_factory=dict)
+    selective: dict[str, Any] = field(default_factory=dict)
+    scheduler: dict[str, Any] = field(default_factory=dict)
+    provenance: dict[str, Any] = field(default_factory=dict)
+
+    def checksum(self) -> str:
+        payload = asdict(self)
+        sel = dict(payload.get("selective") or {})
+        sel.pop("policy_sha256", None)
+        payload["selective"] = sel
+        return canonical_json_sha256(payload)
+
+    def selective_checksum(self) -> str:
+        sel = dict(self.selective or {})
+        sel.pop("policy_sha256", None)
+        return canonical_json_sha256(sel)
+
+    def validate(
+        self,
+        *,
+        release_lock: ReleaseLock | None = None,
+        release_lock_path: Path | None = None,
+        verify_selective_checksum: bool = True,
+    ) -> None:
+        if self.schema_version != SCHEMA_VERSION:
+            raise ValueError(f"Unsupported RuntimePolicy schema_version={self.schema_version}")
+        if not self.policy_id or not self.base_release_id:
+            raise ValueError("RuntimePolicy requires non-empty policy_id and base_release_id")
+        if release_lock is not None:
+            if self.base_release_id != release_lock.release_id:
+                raise ValueError(
+                    f"RuntimePolicy base_release_id={self.base_release_id!r} != release_lock={release_lock.release_id!r}"
+                )
+            ret_sha = release_lock.retrieval.adapter.sha256 if release_lock.retrieval.adapter else ""
+            qa_sha = release_lock.qa.adapter.sha256 if release_lock.qa.adapter else ""
+            if self.base_retrieval_adapter_sha256 and self.base_retrieval_adapter_sha256 != ret_sha:
+                raise ValueError(
+                    f"RuntimePolicy base_retrieval_adapter_sha256={self.base_retrieval_adapter_sha256!r} != {ret_sha!r}"
+                )
+            if self.base_qa_adapter_sha256 and self.base_qa_adapter_sha256 != qa_sha:
+                raise ValueError(
+                    f"RuntimePolicy base_qa_adapter_sha256={self.base_qa_adapter_sha256!r} != {qa_sha!r}"
+                )
+        del release_lock_path  # Retained in signature for caller compatibility; identity is bound by adapter SHA-256.
+        pm = int(self.qa_effective.get("patch_multiple", 32))
+        if pm <= 0 or pm % 16 != 0:
+            raise ValueError(f"Invalid effective patch_multiple={pm}")
+        ocr_backend = str(self.ocr.get("backend", "paddleocr"))
+        if ocr_backend not in ("easyocr", "paddleocr"):
+            raise ValueError(f"Unsupported canonical OCR backend: {ocr_backend!r}")
+        ret_top_k = int(self.retrieval.get("top_k", 3))
+        if ret_top_k < 1 or ret_top_k > 10:
+            raise ValueError(f"Invalid retrieval top_k={ret_top_k}")
+        sched_policy = str(self.scheduler.get("policy", "cost_aware_deadline"))
+        if sched_policy not in ("bounded_fifo", "deadline_admission", "edf_dual_lane", "cost_aware_deadline"):
+            raise ValueError(f"Unsupported scheduler policy in RuntimePolicy: {sched_policy!r}")
+        if self.selective.get("enabled"):
+            if not self.selective.get("feature_schema"):
+                raise ValueError("Enabled selective policy requires explicit feature_schema")
+            if release_lock is not None:
+                exp_rev = self.selective.get("model_revision")
+                if exp_rev and exp_rev != release_lock.qa.model_revision:
+                    raise ValueError(
+                        f"Selective policy model_revision={exp_rev!r} != {release_lock.qa.model_revision!r}"
+                    )
+                exp_ad = self.selective.get("adapter_sha256")
+                cur_ad = release_lock.qa.adapter.sha256 if release_lock.qa.adapter else None
+                if exp_ad and cur_ad and exp_ad != cur_ad:
+                    raise ValueError(f"Selective policy adapter_sha256={exp_ad!r} != {cur_ad!r}")
+            stored_sha = str(self.selective.get("policy_sha256") or "")
+            if verify_selective_checksum and stored_sha:
+                actual_sha = self.selective_checksum()
+                if actual_sha != stored_sha:
+                    raise ValueError(
+                        f"Selective policy checksum mismatch: expected {stored_sha}, got {actual_sha}"
+                    )
+
+    @classmethod
+    def from_file(cls, path: Path) -> "RuntimePolicy":
+        if not path.is_file():
+            raise FileNotFoundError(f"Runtime policy file not found: {path}")
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        return cls(
+            schema_version=raw["schema_version"],
+            policy_id=raw["policy_id"],
+            base_release_id=raw["base_release_id"],
+            base_retrieval_adapter_sha256=raw.get("base_retrieval_adapter_sha256", ""),
+            base_qa_adapter_sha256=raw.get("base_qa_adapter_sha256", ""),
+            qa_effective=dict(raw.get("qa_effective", {})),
+            ocr=dict(raw.get("ocr", {})),
+            retrieval=dict(raw.get("retrieval", {})),
+            selective=dict(raw.get("selective", {})),
+            scheduler=dict(raw.get("scheduler", {})),
+            provenance=dict(raw.get("provenance", {})),
+        )
+
+
+@dataclass(frozen=True)
 class GateResult:
     """Explicit separation between execution completion and quality-gate PASS/FAIL/BLOCKED."""
     gate: str

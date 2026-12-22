@@ -36,21 +36,27 @@ def _sha256_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def _extract_optional_ocr(image_path: Path, source_id: str, settings: Settings) -> tuple[str, float] | None:
-    """Optional PaddleOCR extraction (disabled by default until Vietnamese OCR quality is benchmarked)."""
+def _extract_optional_ocr(image_path: Path, source_id: str, settings: Settings, runtime: Any = None) -> tuple[str, float, str] | None:
+    """Optional canonical Vietnamese OCR extraction governed by RuntimePolicy / VMS_ENABLE_OCR."""
     global _OCR_ADAPTER
-    if not settings.enable_ocr:
+    rp = getattr(runtime, "runtime_policy", None)
+    ocr_cfg = (rp.ocr if rp is not None else {}) or {}
+    enabled = bool(getattr(settings, "enable_ocr", False) or ocr_cfg.get("enabled", False))
+    if not enabled:
         return None
-    if _OCR_ADAPTER is None:
-        adapter = VietnameseOCRAdapter(lang="vi")
+    backend = str(ocr_cfg.get("backend", "paddleocr"))
+    min_conf = float(ocr_cfg.get("min_confidence", 0.35))
+    max_chars = int(ocr_cfg.get("max_chars", 2400))
+    if _OCR_ADAPTER is None or getattr(_OCR_ADAPTER, "backend", None) != backend:
+        adapter = VietnameseOCRAdapter(lang="vi", backend=backend)
         adapter.load()
         _OCR_ADAPTER = adapter
     spans = _OCR_ADAPTER.extract_text(image_path)
-    text = format_ocr_context(spans, source_image_id=source_id, min_confidence=0.5, max_chars=1200)
+    text = format_ocr_context(spans, source_image_id=source_id, min_confidence=min_conf, max_chars=max_chars)
     if not text:
         return None
-    confs = [float(s.get("confidence", 0.0)) for s in spans if float(s.get("confidence", 0.0)) >= 0.5]
-    return text, round(sum(confs) / len(confs), 4) if confs else 0.0
+    confs = [float(s.get("confidence", 0.0)) for s in spans if float(s.get("confidence", 0.0)) >= min_conf]
+    return text, round(sum(confs) / len(confs), 4) if confs else 0.0, f"{backend}-vi"
 
 
 def preprocess_and_index_asset(
@@ -245,9 +251,9 @@ def preprocess_and_index_asset(
                 source_hash=expected_sha,
             )
             if cfg is not None and ocr_source_path is not None:
-                ocr_res = _extract_optional_ocr(ocr_source_path, asset_id, cfg)
+                ocr_res = _extract_optional_ocr(ocr_source_path, asset_id, cfg, runtime=runtime)
                 if ocr_res is not None:
-                    ocr_text, ocr_conf = ocr_res
+                    ocr_text, ocr_conf, ocr_producer = ocr_res
                     _upsert_artifact(
                         db,
                         segment_id=seg_id,
@@ -255,7 +261,7 @@ def preprocess_and_index_asset(
                         object_key=None,
                         text_content=ocr_text,
                         confidence=ocr_conf,
-                        producer_version="paddleocr-vi",
+                        producer_version=ocr_producer,
                         source_hash=expected_sha,
                     )
 

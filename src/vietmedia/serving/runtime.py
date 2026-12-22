@@ -15,15 +15,26 @@ import os
 import threading
 import time
 from collections import OrderedDict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Callable, TypeVar
 
 import numpy as np
 
-from src.vietmedia.config import ReleaseLock
+from src.vietmedia.config import ReleaseLock, RuntimePolicy
 from src.vietmedia.grounding import EvidenceItem
-from src.vietmedia.qa import QAResponse, Qwen3VLAdapter, wrap_direct_answer_as_grounded_response
+from src.vietmedia.qa import (
+    QAResponse,
+    Qwen3VLAdapter,
+    SelectiveAnswerPolicy,
+    VisionGridSpec,
+    build_answer_verification_prompt,
+    build_sufficiency_prompt,
+    compute_ocr_token_overlap,
+    parse_sufficiency_label,
+    parse_verification_label,
+    wrap_direct_answer_as_grounded_response,
+)
 from src.vietmedia.retrieval import SiglipRetrievalEncoder, normalize_query_vi
 from src.vietmedia.serving.scheduler import (
     DeadlineScheduler,
@@ -51,6 +62,7 @@ class ServingSettings:
     """Minimal serving config loaded directly from VMS_* env (zero upward dep on apps/)."""
 
     release_lock_path: Path = Path("configs/releases/release_lock.json")
+    runtime_policy_path: Path | None = Path("configs/releases/runtime_policy.json")
     release_base_dir: Path = Path(".")
     ai_service_url: str = ""
     ai_service_token: str = ""
@@ -65,8 +77,10 @@ class ServingSettings:
 
     @classmethod
     def from_env(cls) -> "ServingSettings":
+        rp_env = os.environ.get("VMS_RUNTIME_POLICY_PATH", "configs/releases/runtime_policy.json").strip()
         return cls(
             release_lock_path=Path(os.environ.get("VMS_RELEASE_LOCK_PATH", "configs/releases/release_lock.json")),
+            runtime_policy_path=Path(rp_env) if rp_env else None,
             release_base_dir=Path(os.environ.get("VMS_RELEASE_BASE_DIR", ".")),
             ai_service_url=os.environ.get("VMS_AI_SERVICE_URL", ""),
             ai_service_token=os.environ.get("VMS_AI_SERVICE_TOKEN", ""),
@@ -113,16 +127,41 @@ class AIRuntime:
 
     def __init__(self, settings: Any) -> None:
         self.settings = settings
-        self.lock_spec = ReleaseLock.from_file(settings.release_lock_path)
+        lock_path = Path(settings.release_lock_path)
+        self.lock_spec = ReleaseLock.from_file(lock_path)
         self.lock_spec.validate(
             require_locked=True,
             verify_adapter_files=settings.ai_verify_adapter_files,
             base_dir=settings.release_base_dir,
         )
+        # Versioned effective runtime policy (reconciles patch_multiple=32, OCR, retrieval, selective, scheduler).
+        self.runtime_policy: RuntimePolicy | None = None
+        self.selective_policy: SelectiveAnswerPolicy | None = None
+        rp_path = getattr(settings, "runtime_policy_path", None)
+        if rp_path is not None:
+            cand = Path(rp_path)
+            if not cand.is_absolute() and not cand.is_file():
+                alt = Path(settings.release_base_dir) / cand
+                if alt.is_file():
+                    cand = alt
+            if cand.is_file():
+                rp = RuntimePolicy.from_file(cand)
+                rp.validate(release_lock=self.lock_spec, release_lock_path=lock_path)
+                self.runtime_policy = rp
+                sel_cfg = rp.selective or {}
+                if sel_cfg.get("enabled") and sel_cfg.get("weights"):
+                    self.selective_policy = SelectiveAnswerPolicy(
+                        weights={str(k): float(v) for k, v in sel_cfg["weights"].items()},
+                        bias=float(sel_cfg.get("bias", 0.0)),
+                        threshold=float(sel_cfg.get("threshold", 0.5)),
+                    )
+        eff_patch = int((self.runtime_policy.qa_effective if self.runtime_policy else {}).get("patch_multiple", 32))
+        self.effective_qa_config = replace(self.lock_spec.qa, patch_multiple=eff_patch)
         self._init_lock = threading.Lock()
         self._max_concurrency = max(1, settings.ai_gpu_concurrency)
         self._max_queue = max(0, settings.ai_queue_max_size)
-        policy = getattr(settings, "ai_scheduler_policy", "edf_dual_lane")
+        default_policy = (self.runtime_policy.scheduler if self.runtime_policy else {}).get("policy", "cost_aware_deadline")
+        policy = getattr(settings, "ai_scheduler_policy", None) or default_policy
         anti_starve = getattr(settings, "ai_anti_starvation_max_retrieval", 4)
         self._scheduler = DeadlineScheduler(
             policy=policy,
@@ -175,10 +214,52 @@ class AIRuntime:
             raise RuntimeError("Local AI model loading disabled (VMS_AI_ENABLE_LOCAL_LOAD=false)")
         with self._init_lock:
             if self._qa is None:
-                ad = Qwen3VLAdapter(self.lock_spec.qa)
+                ad = Qwen3VLAdapter(self.effective_qa_config)
                 ad.load(base_dir=self.settings.release_base_dir)
                 self._qa = ad
             return self._qa
+
+    def _build_qa_cost_spec(
+        self,
+        *,
+        task_kind: str,
+        prompt: str,
+        images: list[Any],
+        crop_count: int = 0,
+        max_new_tokens: int,
+        total_pixel_budget: int | None = None,
+        allocation_weights: list[float] | None = None,
+    ) -> RequestCostSpec:
+        """Build scheduler cost features from exact processor/tokenizer token counts when loaded."""
+        if self._qa is not None and images:
+            tok_info = self._qa.estimate_request_tokens(
+                prompt,
+                images,
+                total_pixel_budget=total_pixel_budget,
+                allocation_weights=allocation_weights,
+            )
+            return RequestCostSpec(
+                task_kind=task_kind,
+                num_images=len(images),
+                crop_count=crop_count,
+                input_text_tokens=int(tok_info["text_tokens"]),
+                visual_tokens=int(tok_info["visual_tokens"]),
+                total_pixels=int(tok_info["total_pixels"]),
+                max_new_tokens=max_new_tokens,
+            )
+        # Pre-load estimate uses Qwen3-VL VisionGridSpec (never silent fake exactness).
+        grid = VisionGridSpec()
+        est_vis = sum(grid.estimate_tokens(im.size[0], im.size[1]) for im in images if hasattr(im, "size"))
+        tot_px = sum(im.size[0] * im.size[1] for im in images if hasattr(im, "size"))
+        return RequestCostSpec(
+            task_kind=task_kind,
+            num_images=len(images),
+            crop_count=crop_count,
+            input_text_tokens=max(1, len(prompt.split()) * 2),
+            visual_tokens=est_vis,
+            total_pixels=tot_px,
+            max_new_tokens=max_new_tokens,
+        )
 
     def _run_bounded(
         self,
@@ -320,6 +401,8 @@ class AIRuntime:
         annotated_relevant_sources: set[str] | None = None,
         timeout_s: float | None = None,
         offered_at: float | None = None,
+        total_pixel_budget: int | None = None,
+        return_logprobs: bool = False,
     ) -> QAResponse:
         """Execute grounded QA strictly through production runtime; empty evidence refuses cleanly."""
         if not images or not evidence:
@@ -339,13 +422,14 @@ class AIRuntime:
                 annotated_relevant_sources=annotated_relevant_sources,
             )
         crop_n = sum(1 for e in evidence if e.media_type == "image_region")
-        spec = RequestCostSpec(
+        prompt_preview = f"Trả lời ngắn gọn bằng tiếng Việt dựa trên hình ảnh.\nCâu hỏi: {question_vi}"
+        spec = self._build_qa_cost_spec(
             task_kind="qa_multi" if len(images) > 1 else "qa_single",
-            num_images=len(images),
+            prompt=prompt_preview,
+            images=images,
             crop_count=crop_n,
-            input_text_tokens=max(16, len(question_vi) // 3),
-            total_pixels=sum(im.size[0] * im.size[1] for im in images if hasattr(im, "size")),
-            max_new_tokens=self.lock_spec.qa.max_new_tokens,
+            max_new_tokens=self.effective_qa_config.max_new_tokens,
+            total_pixel_budget=total_pixel_budget,
         )
         ev = threading.Event()
         return self._run_bounded(
@@ -356,6 +440,8 @@ class AIRuntime:
                 qa_mode=qa_mode,
                 annotated_relevant_sources=annotated_relevant_sources,
                 cancel_event=ev,
+                total_pixel_budget=total_pixel_budget,
+                return_logprobs=return_logprobs,
             ),
             timeout_s=timeout_s,
             lane="qa",
@@ -363,6 +449,61 @@ class AIRuntime:
             cancel_event=ev,
             offered_at=offered_at,
         )
+
+    def evaluate_selective_gate(
+        self,
+        *,
+        question_vi: str,
+        candidate_answer: str,
+        images: list[Any],
+        ocr_snippets: list[str],
+        retrieval_signals: dict[str, Any],
+        mean_logprob: float | None = None,
+    ) -> dict[str, Any]:
+        """Run versioned A2 selective answering gate directly inside production runtime."""
+        if self.selective_policy is None:
+            return {"enabled": False, "should_answer": True, "score": 1.0, "threshold": 0.0}
+        variant = str((self.runtime_policy.selective if self.runtime_policy else {}).get("variant", "a2_full"))
+        suff_lbl = "unknown"
+        ver_lbl = "unknown"
+        if variant != "a2_fast" and images:
+            raw_s, _ls, _ = self.generate_auxiliary_text(
+                prompt=build_sufficiency_prompt(question_vi, ocr_snippets),
+                images=images,
+                max_new_tokens=8,
+                use_adapter=False,
+                total_pixel_budget=800_000,
+            )
+            suff_lbl = parse_sufficiency_label(raw_s)
+            raw_v, _lv, _ = self.generate_auxiliary_text(
+                prompt=build_answer_verification_prompt(question_vi, candidate_answer),
+                images=images,
+                max_new_tokens=8,
+                use_adapter=False,
+                total_pixel_budget=800_000,
+            )
+            ver_lbl = parse_verification_label(raw_v)
+        ocr_ov = max((compute_ocr_token_overlap(question_vi, o) for o in ocr_snippets), default=0.0)
+        signal = {
+            "top1_visual": float(retrieval_signals.get("top1_visual", 0.0)),
+            "visual_margin": float(retrieval_signals.get("visual_margin", 0.0)),
+            "bm25_top1": float(retrieval_signals.get("bm25_top1", 0.0)),
+            "ocr_overlap": ocr_ov,
+            "mean_logprob": mean_logprob,
+            "evidence_agreement": round(0.5 * float(suff_lbl == "sufficient") + 0.5 * float(ver_lbl == "supported"), 4),
+            "source_coverage": round(min(1.0, len(images) / 2.0), 4),
+            "sufficiency_label": suff_lbl,
+            "verification_label": ver_lbl,
+        }
+        should_ans, prob = self.selective_policy.should_answer(signal)
+        return {
+            "enabled": True,
+            "variant": variant,
+            "should_answer": should_ans,
+            "score": prob,
+            "threshold": self.selective_policy.threshold,
+            "signal": signal,
+        }
 
     def generate_auxiliary_text(
         self,
@@ -379,12 +520,13 @@ class AIRuntime:
     ) -> tuple[str, float, dict[str, Any]]:
         """Reuse loaded Qwen3-VL base/adapter weights for crops, reranking, sufficiency, or verification."""
         ev = threading.Event()
-        spec = RequestCostSpec(
+        spec = self._build_qa_cost_spec(
             task_kind="qa_multi" if (use_adapter and len(images) > 1) else ("qa_single" if use_adapter else "qa_verify"),
-            num_images=len(images),
-            input_text_tokens=max(16, len(prompt) // 3),
-            total_pixels=sum(im.size[0] * im.size[1] for im in images if hasattr(im, "size")),
+            prompt=prompt,
+            images=images,
             max_new_tokens=max_new_tokens,
+            total_pixel_budget=total_pixel_budget,
+            allocation_weights=allocation_weights,
         )
         return self._run_bounded(
             lambda: self.qa_adapter().generate_text(
@@ -409,6 +551,10 @@ class AIRuntime:
             "release_id": self.release_id,
             "config_hash": self.lock_spec.config_hash(),
             "active_generation": self.active_generation,
+            "runtime_policy_id": self.runtime_policy.policy_id if self.runtime_policy else None,
+            "runtime_policy_checksum": self.runtime_policy.checksum() if self.runtime_policy else None,
+            "effective_patch_multiple": self.effective_qa_config.patch_multiple,
+            "selective_enabled": self.selective_policy is not None,
             "retrieval_model_id": self.lock_spec.retrieval.model_id,
             "retrieval_adapter_sha256": self.lock_spec.retrieval.adapter.sha256 if self.lock_spec.retrieval.adapter else None,
             "qa_model_id": self.lock_spec.qa.model_id,

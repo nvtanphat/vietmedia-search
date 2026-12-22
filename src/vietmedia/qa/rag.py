@@ -255,6 +255,7 @@ class SelectiveAnswerPolicy:
         signals: list[dict[str, Any]],
         labels: list[int],
         *,
+        feature_keys: list[str] | None = None,
         l2: float = 1.0,
         lr: float = 0.25,
         steps: int = 300,
@@ -264,7 +265,10 @@ class SelectiveAnswerPolicy:
         """Fit L2-regularized logistic scorer strictly on calibration split (pure NumPy, deterministic)."""
         if len(signals) != len(labels) or not signals:
             raise ValueError("signals and labels must be non-empty and same length")
-        keys = list(cls.featurize(signals[0]).keys())
+        all_keys = list(cls.featurize(signals[0]).keys())
+        keys = [k for k in feature_keys if k in all_keys] if feature_keys else all_keys
+        if not keys:
+            raise ValueError("feature_keys must intersect SelectiveAnswerPolicy feature schema")
         x = np.array([[cls.featurize(s)[k] for k in keys] for s in signals], dtype=np.float64)
         y = np.array(labels, dtype=np.float64)
         w = np.zeros(len(keys), dtype=np.float64)

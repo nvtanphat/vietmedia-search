@@ -377,13 +377,17 @@ def write_validation_bundle(
     write_jsonl(pp, preds)
     write_json(mp, {"schema_version": 3, "mode": mode, "run_id": run_id, "workload_seed": workload_seed, **perf})
     write_json(fp, failure_report)
+    bundle_files = [rp, pp, mp, fp]
+    sel_exp = out / "selective_policy_export.json"
+    if sel_exp.is_file():
+        bundle_files.append(sel_exp)
     write_eval_manifest(
         out,
         kind="production_validation_suite",
         stage=stage,
         run_id=run_id,
         source_sha256=source_sha,
-        file_paths=[rp, pp, mp, fp],
+        file_paths=bundle_files,
         extra_meta={
             "mode": mode,
             "overall_status": overall_status,

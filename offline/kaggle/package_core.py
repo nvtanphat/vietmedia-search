@@ -41,6 +41,15 @@ def build_core_bundle(out_dir: Path, src_pkg: Path = SRC_PKG) -> dict:
             info = zipfile.ZipInfo(arcname, date_time=(2026, 1, 1, 0, 0, 0))
             info.compress_type = zipfile.ZIP_DEFLATED
             zf.writestr(info, data)
+        # Bundle versioned effective runtime policy (never modifies immutable release_lock.json).
+        rp_file = repo_root / "configs" / "releases" / "runtime_policy.json"
+        if rp_file.is_file():
+            arcname = rp_file.relative_to(repo_root).as_posix()
+            data = rp_file.read_bytes()
+            file_hashes[arcname] = hashlib.sha256(data).hexdigest()
+            info = zipfile.ZipInfo(arcname, date_time=(2026, 1, 1, 0, 0, 0))
+            info.compress_type = zipfile.ZIP_DEFLATED
+            zf.writestr(info, data)
 
     with bundle_path.open("rb") as f:
         bundle_sha = hashlib.file_digest(f, "sha256").hexdigest()

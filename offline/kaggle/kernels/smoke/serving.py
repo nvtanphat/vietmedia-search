@@ -29,6 +29,7 @@ from offline.evaluation.validation import (  # noqa: E402
     check_failure_and_cancel_controls,
     check_invalid_inputs,
     check_runtime_isolation,
+    compute_independent_sustainable_rps,
     find_input_file,
     gate,
     run_full_retrieval,
@@ -48,7 +49,7 @@ from src.vietmedia.grounding import EvidenceItem  # noqa: E402
 from src.vietmedia.serving.runtime import AIRuntime, ServingSettings  # noqa: E402
 
 
-def _install_deps(need_ocr: bool = False) -> None:
+def _install_deps(need_ocr: bool = False, need_paddle: bool = False) -> None:
     pkgs = [
         "transformers>=4.57.0",
         "bitsandbytes>=0.45.0",
@@ -66,6 +67,9 @@ def _install_deps(need_ocr: bool = False) -> None:
         pkgs.append("easyocr")
     subprocess.run([sys.executable, "-m", "pip", "install", "-q", *pkgs], check=True)
     subprocess.run([sys.executable, "-m", "pip", "uninstall", "-y", "-q", "torchao"], check=False)
+    if need_paddle:
+        # Install CPU paddlepaddle + paddleocr separately so PyTorch CUDA libs stay untouched.
+        subprocess.run([sys.executable, "-m", "pip", "install", "-q", "paddlepaddle", "paddleocr"], check=False)
 
 
 def _load_qa_pil_samples(qa_root: Path, qa_items: list[dict]) -> tuple[list, list]:
@@ -74,6 +78,18 @@ def _load_qa_pil_samples(qa_root: Path, qa_items: list[dict]) -> tuple[list, lis
     singles = [(it, [Image.open(qa_root / p).convert("RGB") for p in it["image_paths"]]) for it in qa_items if it["kind"] == "single"][:10]
     multis = [(it, [Image.open(qa_root / p).convert("RGB") for p in it["image_paths"]]) for it in qa_items if it["kind"] == "multi"][:8]
     return singles, multis
+
+
+def _log_phase(label: str, t0: float) -> None:
+    ram_mb = 0.0
+    try:
+        for ln in Path("/proc/meminfo").read_text().splitlines():
+            if ln.startswith("MemAvailable:"):
+                ram_mb = round(int(ln.split()[1]) / 1024.0, 1)
+                break
+    except Exception:
+        pass
+    print(f"[phase] {label} elapsed_s={time.perf_counter() - t0:.1f} mem_avail_mb={ram_mb}", flush=True)
 
 
 def main() -> None:
@@ -90,7 +106,8 @@ def main() -> None:
     if mode not in valid_modes:
         raise ValueError(f"Unsupported VMS_VALIDATION_MODE={mode!r}; expected {valid_modes}")
 
-    _install_deps(need_ocr=mode in ("rag_ablation", "rag_regression"))
+    _install_deps(need_ocr=mode in ("rag_ablation", "rag_regression"), need_paddle=mode == "rag_ablation")
+    _log_phase("deps_installed", t0)
     import torch
 
     if not torch.cuda.is_available():
@@ -102,9 +119,12 @@ def main() -> None:
     lock = ReleaseLock.from_file(lock_path)
     lock.validate(require_locked=True, verify_adapter_files=True, base_dir=base_dir)
 
+    core_dir_env = os.environ.get("VMS_CORE_DIR", "").strip()
+    rp_cand = (Path(core_dir_env) / "configs" / "releases" / "runtime_policy.json") if core_dir_env else Path("configs/releases/runtime_policy.json")
     rt = AIRuntime(
         ServingSettings(
             release_lock_path=lock_path,
+            runtime_policy_path=rp_cand if rp_cand.is_file() else None,
             release_base_dir=base_dir,
             ai_device="cuda",
             ai_enable_local_load=True,
@@ -144,20 +164,31 @@ def main() -> None:
         t_r0 = time.perf_counter()
         rt.retrieval_encoder()
         ret_cold_s = round(time.perf_counter() - t_r0, 2)
+        _log_phase(f"siglip2_loaded({ret_cold_s}s)", t0)
         t_q0 = time.perf_counter()
         rt.qa_adapter()
         qa_cold_s = round(time.perf_counter() - t_q0, 2)
+        _log_phase(f"qwen3_loaded({qa_cold_s}s)", t0)
 
         fc = check_failure_and_cancel_controls(rt, torch)
+        _log_phase("failure_controls_done", t0)
         cg = check_adapter_corruption_guards(lock, base_dir)
         ic = check_invalid_inputs()
+        _log_phase("guards_done", t0)
         cost_prof = run_request_cost_profiling(rt, singles, multis, repeats=3)
+        indep_rps = compute_independent_sustainable_rps(cost_prof)
+        _log_phase(f"cost_prof_done(indep_rps={indep_rps})", t0)
         prof_it, prof_imgs = singles[0]
         prof_ev = [EvidenceItem(evidence_id="ev_0", source_image_id=prof_it["image_paths"][0], media_type="image")]
         mem_prof = run_single_gpu_memory_profile(rt, torch, prof_it["question"], prof_imgs[0], prof_ev)
-        sched_cmp = run_scheduler_comparison(rt, torch, singles, multis, sustainable_rps=0.42, duration_s=60.0, offered_rps=0.80, deadline_s=30.0, seed=workload_seed)
+        _log_phase("mem_prof_done", t0)
+        sched_cmp = run_scheduler_comparison(rt, torch, singles, multis, sustainable_rps=indep_rps, duration_s=60.0, offered_rps=0.80, deadline_s=30.0, seed=workload_seed)
+        _log_phase("sched_cmp_done", t0)
         cleanup = measure_shutdown_cleanup(rt, torch, mem_prof["alloc_dual_mb"])
+        _log_phase("cleanup_done", t0)
 
+        tok_checks = list(cost_prof.get("token_estimate_parity") or [])
+        tok_parity_ok = bool(tok_checks) and all(c["exact_flag"] and c["delta_input"] == 0 and c["delta_visual"] == 0 for c in tok_checks)
         all_fc = all(fc[k] for k in ("timeout_raised", "slot_held_until_exit", "cancelled_pre_exec", "queue_overflow_rejected", "injected_oom_caught", "real_gpu_oom_caught", "oom_recovered", "no_slot_leak"))
         all_cg = all(cg.values()) and all(ic.values())
         gates.extend([
@@ -166,9 +197,10 @@ def main() -> None:
             gate("shutdown_freed_ratio", cleanup["shutdown_freed_ratio"] >= THRESHOLDS["shutdown_freed_ratio_min"], cleanup["shutdown_freed_ratio"], THRESHOLDS["shutdown_freed_ratio_min"]),
             gate("failure_cancel_and_real_oom_recovery", all_fc, fc, True),
             gate("corruption_and_invalid_input_guards", all_cg, {"corruption": cg, "inputs": ic}, True),
+            gate("processor_token_estimate_parity", tok_parity_ok, tok_checks, "delta==0"),
         ])
-        section = {"failure_controls": fc, "corruption_guards": cg, "invalid_inputs": ic, "scheduler_comparison": sched_cmp, "cleanup": cleanup}
-        perf = {"cold_start": {"siglip2_s": ret_cold_s, "qwen3_vl_s": qa_cold_s}, "cost_profile_s1": cost_prof, **mem_prof, **cleanup}
+        section = {"failure_controls": fc, "corruption_guards": cg, "invalid_inputs": ic, "independent_sustainable_rps": indep_rps, "scheduler_comparison": sched_cmp, "cleanup": cleanup}
+        perf = {"cold_start": {"siglip2_s": ret_cold_s, "qwen3_vl_s": qa_cold_s}, "independent_sustainable_rps": indep_rps, "cost_profile_s1": cost_prof, **mem_prof, **cleanup}
     else:  # stress
         frozen_qa = find_input_file("frozen_qa.json", "vms-viinfographic-test")
         ds_hashes["frozen_qa_json"] = sha256_file(frozen_qa)
@@ -177,7 +209,8 @@ def main() -> None:
         rt.retrieval_encoder()
         rt.qa_adapter()
         fc = check_failure_and_cancel_controls(rt, torch)
-        body, perf, preds, _ = run_sustained_stress(rt, torch, singles, multis, stage_duration_s=180.0, deadline_s=60.0, seed=workload_seed)
+        sust_rps = float(os.environ.get("VMS_SUSTAINABLE_RPS", "0.3794"))
+        body, perf, preds, _ = run_sustained_stress(rt, torch, singles, multis, sustainable_rps=sust_rps, stage_duration_s=180.0, deadline_s=60.0, seed=workload_seed)
         all_fc = all(fc[k] for k in ("timeout_raised", "slot_held_until_exit", "cancelled_pre_exec", "queue_overflow_rejected", "injected_oom_caught", "real_gpu_oom_caught", "oom_recovered", "no_slot_leak"))
         gates.extend(body["gates"])
         gates.append(gate("failure_cancel_and_real_oom_recovery", all_fc, fc, True))

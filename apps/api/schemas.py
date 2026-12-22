@@ -146,7 +146,7 @@ class QARequest(BaseModel):
     workspace_id: str
     question: str = Field(min_length=1, max_length=1000)
     asset_ids: list[str] | None = Field(default=None, max_length=4)
-    top_k: int = Field(default=2, ge=1, le=4)
+    top_k: int | None = Field(default=None, ge=1, le=4)
 
     _nonempty_question = field_validator("question")(_strip_nonempty)
 

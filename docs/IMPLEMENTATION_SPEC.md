@@ -248,6 +248,44 @@ Identical seeded open-loop trace (`60s` window, `0.80 rps`, `58` offered, `deadl
 
 ---
 
+## 6.6 Canonical Parity, Counterfactuals & Runtime Policy Lock (`vms-runtime-v1-dev60-locked`)
+
+Historical `configs/releases/release_lock.json` (`vms-v2.1-g4-locked-fullcorpus-16119`, `patch_multiple=28`) remains **immutable** for G4 provenance. Effective production settings are versioned in `configs/releases/runtime_policy.json` (bound cryptographically by `base_release_id` + both adapter SHA-256s + `policy_sha256`). Rejected production branches (`src/vietmedia/qa/evidence_qa.py` and `src/vietmedia/retrieval/hierarchical.py`, ~620 lines) were deleted after empirical ablation; `apps/api/services/{indexing,search,qa}.py`, `AIRuntime`, and `RemoteAIRuntime` (`/internal/selective`) now share the exact same policy, OCR backend, `32px` grid, exact processor token estimation, and `A2_full` selective gate.
+
+### A. Same-`V0` RAG Comparison & Evidence Selection (`66a5fa70bc804718`, `dev_60`, `250` imgs, `1.2M` `32px`, `3,470.57s`)
+
+- **OCR head-to-head (`113` identical GT imgs):** **`EasyOCR`** (`cuda`) achieved `non_empty=100%`, `avg_chars=886.9`, `vi_ratio=0.2413`, `digits=3,439`, `avg_ms=1,265.9`, downstream `R1` BM25 **`R@1=0.5514`, `R@5=0.8722`, `AllReq@5=0.7833`, `MRR@10=0.8870`**, `ans_in_ocr=0.3000`. `PaddleOCR 3.x` (CPU `paddlepaddle`) failed explicitly with `NotImplementedError: ConvertPirAttribute2RuntimeAttribute not support [pir::ArrayAttribute<pir::DoubleAttribute>]` (zero silent fallback).
+- **Retrieval × `V0` QA (`k=3`, `token_estimate_parity=5/5` on every branch):**
+
+| Strategy (`dev_60`) | **ANLS** | Paper ANLS | Token-F1 | EM | Single | Multi | R@5 | AllReq@5 | AllReq@feed | P@feed | P50 (ms) |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `Oracle QA-S` | `0.6920` | `0.6986` | — | — | `0.7243` | `0.6597` | — | — | — | — | — |
+| `R0_global_visual (k=3)` | `0.4722` | `0.4591` | `0.5206` | `0.3333` | `0.6110` | `0.3333` | `0.6917` | `0.6000` | `0.5167` | `0.3833` | `3,275.4` |
+| **`R1_ocr_bm25 (k=3)` (winner)** | **`0.5898`** | **`0.5700`** | **`0.6073`** | **`0.4500`** | **`0.6116`** | **`0.5681`** | **`0.8486`** | `0.7333` | **`0.6000`** | **`0.4611`** | `3,316.0` |
+| `R2_rrf_hybrid (k=3)` | `0.5700` | `0.5517` | `0.5808` | `0.4167` | `0.5950` | `0.5451` | `0.8292` | **`0.7500`** | `0.5500` | `0.4500` | `3,286.7` |
+
+- `R2_k3` vs `R0_k3`: `+0.0979` (`95% CI [+0.0112, +0.1876]`, `12W/4L/44T`).
+- **Selection policy on `R2 + V0` (`dev_60`):** **`fixed_k3` (`0.5700`)** > `fixed_k2` (`0.4925`) > `relevance_aware_rrf` (`0.4859`) > `fixed_k4` (`0.4848`) > `adaptive_score_ratio` (`0.4787`).
+- **Resolution counterfactual (identical `R1 k=3` evidence):** `0.8M` = `0.4808` (`763` vtok, `2,570 ms`), **`1.2M` = `0.5898` (`1,149` vtok, `3,316 ms`)**, `1.8M` = `0.5904` (`1,725` vtok, `4,907 ms`, `+48%` latency for `+0.0006` ANLS).
+- **Counterfactual gap attribution (`Oracle=0.6920 → R1_k3=0.5898`, gap `-0.1022`; `rel_only=0.6332` [+`0.0433`]):** `distractor_interference` `n=5` (`-0.0728`), `missing_relevant_sources` `n=9` (`-0.0583`), `incomplete_multi_image_evidence` `n=15` (`-0.0075`), `answer_format/numerical/perception` `n=3` (`0.0000`), `ok` `n=28` (`+0.0364`).
+- **Selective answering (`dev_60` disjoint `fit=24+3, cal=18+3, eval=18+4`):** `A0_risk=0.5455`, `A1_aurc=0.3883`, `A2_fast` (`thr=0.892`, `cov=0.8333 < 0.85`, `AURC_bin=0.3402`, `ECE=0.2145`), **`A2_full` (promoted, `thr=0.7755`, `policy_sha256=df15c3d9...`):** `cov=0.9444`, `neg_ref=1.0000`, `comb_ref=1.0000`, `AURC_bin=0.3408`, `AURC_cont=0.4390`, `ECE=0.1503`, `Brier=0.0424`, `false_ans=0.0000` (`A1+A2` verify `2,256 + 1,910 ms`).
+
+### B. Zero-Tuning `frozen_50` Regression (`fd8f07c2d02f43a0`, `1,258.86s`, `vms-runtime-v1-dev60-locked`)
+
+- **Effective config:** `r1_ocr_bm25` / `fixed_k3` / `easyocr` / `patch_multiple=32` / `A2_full` (`thr=0.7755`). **`token_estimate_parity=5/5`**.
+- **Oracle QA-S:** `ANLS=0.7537` (`Paper=0.7620`, `single=0.9019`, `multi=0.6055`, **PASS** vs G4 `0.7447`).
+- **RAG (`R1_k3` vs `R0_k3`):** `0.5704` (`Paper=0.5726`, `F1=0.6031`, `EM=0.3800`, `single=0.6949`, `multi=0.4458`) vs `0.5255` (`+0.0449`, `CI95=[-0.0599,+0.1572]`, `11W/8L/31T`).
+- **Selective transfer (zero tuning):** `answerable_coverage=0.9800` (**PASS ≥ `0.85`**), `verified_neg_refusal=0.9000` (`9/10`), `combined_refusal=0.9333` (`14/15`, **PASS ≥ `0.90`**), `AURC_bin=0.2654`, `ECE=0.1016`, `Brier=0.0492`, `schema_valid=1.0` (**PASS**).
+- **Honest `FAIL` / `NOT_EVALUATED` gates:** `evidence_recall_at_5_frozen=0.8767` (**FAIL** vs `0.90`), `rag_anls_min=0.5704` (**FAIL** vs `0.68`), `semantic_claim_support=NOT_EVALUATED`.
+
+### C. Exact Token Parity & `S2` vs `S3` Serving (`aa3bc119c80f4dc1` & `f20947f8bfd747df`)
+
+- **`single_t4_opt` (`aa3bc119c80f4dc1`, `654.9s`, `OVERALL: PASS 7/7`):** `processor_token_estimate_parity` **`delta=0` on 4/4 real calls**; independent `S1` capacity `0.3794 rps`; peak reserved VRAM `69.46%`; shutdown freed `99.78%`; QA `c=1` P95 `2,845.8 ms`; `60s` open-loop burst (`0.80 rps`, `58` offered): `S0=35/58 (0.5833 rps)`, `S1=37/58 (0.6167)`, `S2=39/58 (0.6500)`, `S3=37/58 (0.6167)`, `0` timeouts.
+- **Sustained `S2` stress (`f20947f8bfd747df`, `1,055.47s`, `0` timeouts / `0` failures):** `c≤4` `212/212 = 100%`, `closed_c16` `99/792 (0.5500 rps)`, `open_loop` `52/84 (0.5778 rps, 32/32 rejected; raw gate 0.6400 vs 0.3794 rps prior)`, mem growth `1.88%`.
+- **Sustained `S3` (`0332c36bfabc4de2`) beat `S2` (`f20947f8bfd747df`):** `c≤4` `228/228` vs `212/212`, `closed_c16` **`0.7167` vs `0.5500 rps` (`+30.3%`)**, `open_loop` **`0.6444` vs `0.5778 rps` (`+11.5%`)**, mem growth `1.42%` vs `1.88%` → **`cost_aware_deadline` (`S3`) remains production default.**
+
+---
+
 ## 7. Acceptance Thresholds (Pre-Declared, Immutable)
 
 | Domain | Gate | Threshold |

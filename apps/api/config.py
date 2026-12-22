@@ -47,8 +47,9 @@ class Settings(BaseSettings):
     auth_jwt_issuer: str = "vietmedia-search"
     auth_token_ttl_s: int = Field(default=86400, ge=300, le=7 * 86400)
 
-    # Locked AI release bundle & single-owner serving
+    # Locked AI release bundle, versioned runtime policy & single-owner serving
     release_lock_path: Path = Path("configs/releases/release_lock.json")
+    runtime_policy_path: Path | None = Path("configs/releases/runtime_policy.json")
     release_base_dir: Path = Path(".")
     ai_service_url: str = ""
     ai_service_token: str = ""

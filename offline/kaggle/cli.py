@@ -181,6 +181,7 @@ def prepare(stage, owner, device, workdir, entrypoint=None, internet=False, data
                 "_core_dir = tempfile.mkdtemp(prefix='vms_core_')\n"
                 "with zipfile.ZipFile(io.BytesIO(_core_bytes)) as _zf:\n"
                 "    _zf.extractall(_core_dir)\n"
+                "os.environ['VMS_CORE_DIR'] = _core_dir\n"
                 "sys.path.insert(0, _core_dir)\n"
             )
     env_lines = ""

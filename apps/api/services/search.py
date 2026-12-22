@@ -38,6 +38,10 @@ def execute_search(
     """Run tenant-isolated hybrid (dense Qdrant + Vietnamese BM25) search with PG ACL recheck."""
     t0 = time.perf_counter()
     generation = runtime.active_generation
+    rp = getattr(runtime, "runtime_policy", None)
+    ret_cfg = (rp.retrieval if rp is not None else {}) or {}
+    rrf_k = int(ret_cfg.get("rrf_k", 60))
+    bm25_top_k_cfg = int(ret_cfg.get("bm25_top_k", max(20, top_k * 5)))
     routed = route_query(query_vi, has_query_image=False)
 
     # 1. Dense branch (SigLIP-2 locked adapter -> Qdrant named vector)
@@ -132,7 +136,7 @@ def execute_search(
                 seg_to_asset[seg.id] = asset.id
         if doc_ids:
             bm25 = VietnameseBM25Index(doc_ids, texts)
-            bm25_ranked = bm25.search(query_vi, top_k=min(100, top_k * 5))
+            bm25_ranked = bm25.search(query_vi, top_k=min(100, max(bm25_top_k_cfg, top_k * 5)))
 
     # 3. Fusion + parent-asset deduplication
     dense_seg_ids = [h["payload"]["segment_id"] for h in dense_hits if h["payload"].get("segment_id")]
@@ -160,7 +164,7 @@ def execute_search(
         else:
             fused = deduplicate_by_parent_asset(bm25_ranked, seg_to_asset, top_k=top_k)
     else:
-        fused_segs = rrf_fuse_rankings(rankings, k=60, top_n=min(100, top_k * 5))
+        fused_segs = rrf_fuse_rankings(rankings, k=rrf_k, top_n=min(100, top_k * 5))
         fused = deduplicate_by_parent_asset(fused_segs, seg_to_asset, top_k=top_k)
 
     # 4. Authoritative PostgreSQL ACL/status recheck before returning results (batched, no N+1)
@@ -255,5 +259,10 @@ def execute_search(
         "degraded_reason": degraded_reason,
         "lexical_sources": sorted(lexical_sources_used),
         "results": results,
+        "retrieval_signals": {
+            "top1_visual": round(float(dense_hits[0]["score"]), 4) if dense_hits else 0.0,
+            "visual_margin": round(float(dense_hits[0]["score"]) - float(dense_hits[1]["score"]), 4) if len(dense_hits) > 1 else 0.0,
+            "bm25_top1": round(float(bm25_ranked[0][1]), 4) if bm25_ranked else 0.0,
+        },
         "latency_ms": {"total": round(total_ms, 2), "retrieval": round(retrieval_ms, 2), "rerank": 0.0},
     }

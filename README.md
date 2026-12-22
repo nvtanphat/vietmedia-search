@@ -24,8 +24,9 @@ Upstream model revisions are pinned in [configs/models.json](configs/models.json
 
 - **Retrieval:** `google/siglip2-so400m-patch14-384` (`e8e487298228002f3d8a82e0cd5c8ea9c567f57f`) — `padding="max_length"`, `max_length=64`, `lowercase=True`, `float16`, `batch_size=32`, `embedding_dim=1152`, video `4` uniform frames + `mean` pooling, `cosine_exact`.
 - **Multimodal QA:** `Qwen/Qwen3-VL-8B-Instruct` (`0c351dd01ed87e9c1b53cbc748cba10e6187ff3b`) — HF Transformers, BitsAndBytes 4-bit NF4, double quant, `float16` compute, `sdpa`, frozen vision encoder, language-only LoRA (`r=16`, `alpha=32`, `dropout=0.05`, `batch_size=1`, `max_new_tokens=256`, `temperature=0.0`).
-- **Locked QA inference preprocessing:** dynamic resolution with shared `1.2M` total pixel budget (`per_image_min=200,704`, `per_image_max=1,003,520`, snapped to Qwen3-VL's true `32px` grid: `patch_size=16 × spatial_merge_size=2`) and `response_strategy="option_c_direct_wrapper"`.
-- **Single-T4 serving default:** `DeadlineScheduler` with `cost_aware_deadline` (`S3`, quantile latency estimator + memory-aware admission + cooperative generation cancellation). Sustained `1,051.6s` T4 stress: `0` timeouts / `0` failures across all 6 stages, `c ≤ 4` `228/228 = 100%`, memory growth `1.42%`, peak reserved VRAM `69.46%`, shutdown freed `99.78%`.
+- **Locked QA inference preprocessing:** dynamic resolution with shared `1.2M` total pixel budget (`per_image_min=200,704`, `per_image_max=1,003,520`, snapped to Qwen3-VL's true `32px` grid: `patch_size=16 × spatial_merge_size=2`) and `response_strategy="option_c_direct_wrapper"`. Effective runtime policy (reconciling historical `patch_multiple=28` in immutable `release_lock.json`, canonical `easyocr`, `r1_ocr_bm25` `fixed_k3` for QA RAG, `A2_full` selective answering, and `cost_aware_deadline` scheduler) is versioned in [configs/releases/runtime_policy.json](configs/releases/runtime_policy.json).
+- **Single-T4 serving default:** `DeadlineScheduler` with `cost_aware_deadline` (`S3`, quantile latency estimator + exact processor/tokenizer token counting `delta=0` + memory-aware admission + cooperative generation cancellation). Sustained `1,051.6s` T4 stress (`0332c36bfabc4de2`): `0` timeouts / `0` failures across all 6 stages, `c ≤ 4` `228/228 = 100%`, `closed_c16` `0.7167 rps` (`+30.3%` vs `S2` `0.5500 rps`), `open_loop` `0.6444 rps` (`+11.5%` vs `S2` `0.5778 rps`), memory growth `1.42%`, peak reserved VRAM `69.46%`, shutdown freed `99.78%`.
+- **Canonical QA RAG parity (`vms-runtime-v1-dev60-locked`):** `dev_60` (`66a5fa70bc804718`) selected `EasyOCR` + `R1_ocr_bm25 (fixed_k3)` (`ANLS=0.5898`, `+0.1176` vs `R0=0.4722`) + `A2_full` (`thr=0.7755`, `cov=94.4%`, `refusal=100%`); zero-tuning `frozen_50` regression (`fd8f07c2d02f43a0`) achieved `Oracle=0.7537`, `RAG=0.5704` (`+0.0449` vs `R0=0.5255`), `cov=98.0%`, `refusal=93.33%` (`14/15`), `AURC_bin=0.2654`, `token_estimate_parity=5/5` (`evidence_recall_at_5=0.8767` and `rag_anls=0.5704` remain honestly `FAIL` vs `0.90` / `0.68`).
 - **Locked LoRA adapter (`FullCorpus_final`, `16,119` QA) SHA-256:** `7a76c467108ee69ab344c1930a6444323f669aacb981ebdf0ff13d7dc83698e8` (rollback `ExpA_final`: `a47564ae1f3814f2b18e3a7b9e919fc194a7b81d6f6fc0de8df6a3e915b43834`, `E1`: `3543de5197f5c82b79d4e75a582340185dfe3c33061e2884894f8dbaa404064a`).
 - **Datasets (3 approved):**
   1. `UIT-OpenViIC` — Vietnamese image retrieval (`9,044` train / `2,006` dev / `2,001` test images).
@@ -144,20 +145,20 @@ apps/
   worker/               # Thin Celery CPU tasks (ingest, purge, outbox dispatch, lease recovery)
   web/                  # Next.js 15.5.12 + React 19 + TypeScript studio UI
 src/vietmedia/          # Pure production AI runtime (zero offline/training/eval imports; zero upward apps/ imports)
-  config.py             # ReleaseLock, RetrievalConfig, QAConfig, LoRAAdapterSpec, GateResult
-  grounding.py          # EvidenceItem, QAClaim, GroundingAudit, citation validation
-  perception.py         # ffprobe/OpenCV probe, shot boundaries, adaptive keyframes, OCR/ASR adapters
-  retrieval/            # engine.py, hybrid.py (BM25 + RRF + numeric tokenize_vi), hierarchical.py, siglip.py
-  qa/                   # contracts.py, preprocessing.py (32px Qwen3-VL grid), pipeline.py, qwen.py, rag.py, evidence_qa.py
-  serving/              # scheduler.py (DeadlineScheduler S0-S3), runtime.py (AIRuntime), client.py, app.py
+  config.py             # ReleaseLock, RuntimePolicy, RetrievalConfig, QAConfig, LoRAAdapterSpec, GateResult
+  grounding.py          # EvidenceItem, EvidenceCandidate, QAClaim, GroundingAudit, citation validation
+  perception.py         # ffprobe/OpenCV probe, shot boundaries, adaptive keyframes, OCR (EasyOCR/PaddleOCR 3.x) & ASR
+  retrieval/            # engine.py, hybrid.py (BM25 + RRF + numeric tokenize_vi), siglip.py
+  qa/                   # contracts.py, preprocessing.py (32px Qwen3-VL grid), pipeline.py, qwen.py (exact token est), rag.py
+  serving/              # scheduler.py (DeadlineScheduler S0-S3), runtime.py (AIRuntime + RuntimePolicy), client.py, app.py
 offline/                # Strictly excluded from production Docker images via .dockerignore & COPY rules
   datasets/             # audit.py, corpus_manifest.py, qlora_corpus.py
   training/             # engine.py, qlora.py, qlora_config.py, checkpoint.py, unseen_corpus.py, retrieval_losses.py, temporal.py
-  evaluation/           # retrieval_*, qa_*, validation/{common,retrieval,rag,profiling,stress}.py
+  evaluation/           # retrieval_*, qa_*, validation/{common,counterfactual,retrieval,rag,profiling,stress}.py
   release/              # build_bundle.py (portable G4 release bundle builder/verifier)
   kaggle/               # cli.py, package_core.py, metadata.json, kernels/{ablation,baselines,evaluation,perception,smoke,training}/
 deployment/             # docker-compose.yml, override example, Dockerfile.{api,worker,web}
-configs/                # stages.json, datasets.plan.json, models.json, releases/release_lock.json
+configs/                # stages.json, datasets.plan.json, models.json, releases/{release_lock,runtime_policy}.json
 tests/                  # unit/{ai,data,infra}/ and integration/
 docs/                   # Technical specification, ADRs, architecture docs
 ```
