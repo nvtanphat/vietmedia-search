@@ -11,7 +11,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
-from src.vietmedia.grounding.validation import EvidenceItem, GroundingAudit, QAClaim, validate_claims
+from src.vietmedia.grounding import EvidenceItem, GroundingAudit, QAClaim, validate_claims
 
 VALID_QA_MODES = frozenset({"QA-S", "QA-C0", "QA-C1"})
 VALID_STATUSES = frozenset({"answered", "insufficient_evidence", "refused", "invalid_output", "generation_error"})

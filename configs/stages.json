@@ -6,7 +6,7 @@
       "gate": "infra",
       "device": "cpu",
       "internet": false,
-      "entrypoint": "kaggle/kernels/smoke/infra.py",
+      "entrypoint": "offline/kaggle/kernels/smoke/infra.py",
       "description": "Remote runtime connectivity and artifact round-trip only"
     },
     "data-audit": {
@@ -14,7 +14,7 @@
       "gate": "G0",
       "device": "cpu",
       "internet": true,
-      "entrypoint": "scripts/data/audit.py",
+      "entrypoint": "offline/datasets/audit.py",
       "description": "Dataset audit, leakage checks, and rights verification"
     },
     "retrieval-smoke": {
@@ -22,7 +22,7 @@
       "gate": "G1",
       "device": "t4",
       "internet": true,
-      "entrypoint": "kaggle/kernels/smoke/retrieval.py",
+      "entrypoint": "offline/kaggle/kernels/smoke/retrieval.py",
       "description": "SigLIP-2 retrieval encoder smoke on T4"
     },
     "serving-smoke": {
@@ -30,7 +30,7 @@
       "gate": "G5",
       "device": "t4",
       "internet": true,
-      "entrypoint": "kaggle/kernels/smoke/serving.py",
+      "entrypoint": "offline/kaggle/kernels/smoke/serving.py",
       "description": "Combined locked SigLIP-2 + Qwen3-VL-8B end-to-end serving smoke on T4"
     },
     "qa-smoke": {
@@ -38,7 +38,7 @@
       "gate": "G1",
       "device": "t4",
       "internet": true,
-      "entrypoint": "kaggle/kernels/smoke/qa.py",
+      "entrypoint": "offline/kaggle/kernels/smoke/qa.py",
       "description": "Qwen3-VL-8B-Instruct 4-bit NF4 FP16 smoke on T4"
     },
     "image-baseline": {
@@ -46,7 +46,7 @@
       "gate": "G2",
       "device": "t4",
       "internet": true,
-      "entrypoint": "kaggle/kernels/baselines/image_retrieval.py",
+      "entrypoint": "offline/kaggle/kernels/baselines/image_retrieval.py",
       "description": "UIT-OpenViIC image retrieval baseline"
     },
     "video-baseline": {
@@ -54,7 +54,7 @@
       "gate": "G2",
       "device": "t4",
       "internet": true,
-      "entrypoint": "kaggle/kernels/baselines/video_retrieval.py",
+      "entrypoint": "offline/kaggle/kernels/baselines/video_retrieval.py",
       "description": "MSVD-Vi clip retrieval baseline"
     },
     "derived-features": {
@@ -62,7 +62,7 @@
       "gate": "G3",
       "device": "t4",
       "internet": true,
-      "entrypoint": "kaggle/kernels/perception/features.py",
+      "entrypoint": "offline/kaggle/kernels/perception/features.py",
       "description": "Derived features (shots, adaptive keyframes, ASR silent-audio handling)"
     },
     "dev-ablation": {
@@ -70,7 +70,7 @@
       "gate": "G3",
       "device": "t4",
       "internet": true,
-      "entrypoint": "kaggle/kernels/ablation/retrieval_dev.py",
+      "entrypoint": "offline/kaggle/kernels/ablation/retrieval_dev.py",
       "description": "Retrieval dev ablations"
     },
     "retrieval-pilot": {
@@ -78,7 +78,7 @@
       "gate": "G3",
       "device": "t4",
       "internet": true,
-      "entrypoint": "kaggle/kernels/smoke/retrieval_ft.py",
+      "entrypoint": "offline/kaggle/kernels/smoke/retrieval_ft.py",
       "description": "SigLIP-2 smoke/pilot training (multi-positive sigmoid, SIGROT, temporal attention pool)"
     },
     "retrieval-ft": {
@@ -86,7 +86,7 @@
       "gate": "G3",
       "device": "t4",
       "internet": true,
-      "entrypoint": "kaggle/kernels/training/msvd_siglip2.py",
+      "entrypoint": "offline/kaggle/kernels/training/msvd_siglip2.py",
       "description": "Unified G3/G4 SigLIP-2 dual-tower LoRA trainer & R1-vs-R2 pilot (produced locked R2 adapter 4081c1525ab14172)"
     },
     "video-pooling-ablation": {
@@ -94,7 +94,7 @@
       "gate": "G3",
       "device": "t4",
       "internet": true,
-      "entrypoint": "kaggle/kernels/ablation/video_pooling.py",
+      "entrypoint": "offline/kaggle/kernels/ablation/video_pooling.py",
       "description": "MSVD-Vi frame count and pooling ablation (4f/8f x mean/max) + SIGROT smoke"
     },
     "openviic-transfer-eval": {
@@ -102,7 +102,7 @@
       "gate": "G3",
       "device": "t4",
       "internet": true,
-      "entrypoint": "kaggle/kernels/evaluation/retrieval.py",
+      "entrypoint": "offline/kaggle/kernels/evaluation/retrieval.py",
       "description": "Zero-shot cross-dataset transfer evaluation of locked MSVD-Vi LoRA on UIT-OpenViIC dev (VMS_EVAL_MODE=openviic_transfer)"
     },
     "qa-dev": {
@@ -110,7 +110,7 @@
       "gate": "G3",
       "device": "t4",
       "internet": true,
-      "entrypoint": "kaggle/kernels/ablation/qa_dev.py",
+      "entrypoint": "offline/kaggle/kernels/ablation/qa_dev.py",
       "description": "ViInfographicVQA dev evaluation (Qwen3-VL-8B-Instruct)"
     },
     "qa-qlora": {
@@ -118,7 +118,7 @@
       "gate": "G3",
       "device": "t4",
       "internet": true,
-      "entrypoint": "kaggle/kernels/training/qwen_qlora.py",
+      "entrypoint": "offline/kaggle/kernels/training/qwen_qlora.py",
       "description": "Canonical Qwen3-VL-8B-Instruct QLoRA trainer (fresh, warm_start, exact_resume, graceful stop)"
     },
     "qa-eval": {
@@ -126,7 +126,7 @@
       "gate": "G3",
       "device": "t4",
       "internet": true,
-      "entrypoint": "kaggle/kernels/evaluation/qa.py",
+      "entrypoint": "offline/kaggle/kernels/evaluation/qa.py",
       "description": "Canonical Qwen3-VL-8B val_300/dev_60 checkpoint evaluation via Qwen3VLAdapter (VMS_EVAL_MODE=dev_val300_dev60)"
     },
     "frozen-retrieval-eval": {
@@ -134,7 +134,7 @@
       "gate": "G4",
       "device": "t4",
       "internet": true,
-      "entrypoint": "kaggle/kernels/evaluation/retrieval.py",
+      "entrypoint": "offline/kaggle/kernels/evaluation/retrieval.py",
       "description": "Canonical G4 frozen retrieval evaluation (locked SigLIP-2 + LoRA adapter, VMS_EVAL_MODE=frozen)"
     },
     "frozen-qa-eval": {
@@ -142,7 +142,7 @@
       "gate": "G4",
       "device": "t4",
       "internet": true,
-      "entrypoint": "kaggle/kernels/evaluation/qa.py",
+      "entrypoint": "offline/kaggle/kernels/evaluation/qa.py",
       "description": "Canonical G4 frozen QA evaluation (locked Qwen3-VL-8B + FullCorpus_final adapter, VMS_EVAL_MODE=frozen)"
     }
   }

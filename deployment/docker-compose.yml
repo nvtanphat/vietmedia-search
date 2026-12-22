@@ -1,0 +1,232 @@
+name: vietmedia-search
+
+# Single-GPU-owner architecture:
+# - `ai-service` (profile: gpu) is the ONLY process that loads SigLIP-2 + Qwen3-VL-8B.
+# - `api` and `worker-cpu` stay lightweight CPU processes calling `ai-service` over HTTP.
+x-common-env: &common-env
+  VMS_ENVIRONMENT: ${VMS_ENVIRONMENT:-production}
+  VMS_DATABASE_URL: ${VMS_DATABASE_URL:-postgresql+psycopg://vietmedia:vietmedia@postgres:5432/vietmedia}
+  VMS_S3_ENDPOINT_URL: ${VMS_S3_ENDPOINT_URL:-http://minio:9000}
+  VMS_S3_PUBLIC_ENDPOINT_URL: ${VMS_S3_PUBLIC_ENDPOINT_URL:-http://localhost:9000}
+  VMS_S3_ACCESS_KEY: ${VMS_S3_ACCESS_KEY:?Set VMS_S3_ACCESS_KEY in .env}
+  VMS_S3_SECRET_KEY: ${VMS_S3_SECRET_KEY:?Set VMS_S3_SECRET_KEY in .env}
+  VMS_S3_BUCKET: ${VMS_S3_BUCKET:-vietmedia}
+  VMS_S3_REGION: ${VMS_S3_REGION:-us-east-1}
+  VMS_QDRANT_URL: ${VMS_QDRANT_URL:-http://qdrant:6333}
+  VMS_QDRANT_API_KEY: ${VMS_QDRANT_API_KEY:-}
+  VMS_QDRANT_COLLECTION_PREFIX: ${VMS_QDRANT_COLLECTION_PREFIX:-vietmedia}
+  VMS_REDIS_URL: ${VMS_REDIS_URL:-redis://redis:6379/0}
+  VMS_AUTH_JWT_SECRET: ${VMS_AUTH_JWT_SECRET:?Set VMS_AUTH_JWT_SECRET in .env}
+  VMS_AUTH_JWT_ISSUER: ${VMS_AUTH_JWT_ISSUER:-vietmedia-search}
+  VMS_CORS_ORIGINS: ${VMS_CORS_ORIGINS:-http://localhost:3000}
+  VMS_RELEASE_LOCK_PATH: /release/release_lock.json
+  VMS_RELEASE_BASE_DIR: /release
+  VMS_AI_SERVICE_URL: ${VMS_AI_SERVICE_URL:-http://ai-service:8100}
+  VMS_AI_SERVICE_TOKEN: ${VMS_AI_SERVICE_TOKEN:-}
+  VMS_AI_INFERENCE_TIMEOUT_S: ${VMS_AI_INFERENCE_TIMEOUT_S:-60}
+  VMS_AI_GPU_CONCURRENCY: ${VMS_AI_GPU_CONCURRENCY:-1}
+  VMS_AI_QUEUE_MAX_SIZE: ${VMS_AI_QUEUE_MAX_SIZE:-8}
+  VMS_ENABLE_OCR: ${VMS_ENABLE_OCR:-false}
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-vietmedia}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: ${POSTGRES_DB:-vietmedia}
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-vietmedia} -d ${POSTGRES_DB:-vietmedia}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  qdrant:
+    image: qdrant/qdrant:v1.12.4
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:6333:6333"
+    volumes:
+      - qdrant_data:/qdrant/storage
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c 'echo > /dev/tcp/127.0.0.1/6333'"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  minio:
+    image: minio/minio:RELEASE.2024-12-18T13-15-44Z
+    restart: unless-stopped
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${VMS_S3_ACCESS_KEY:?Set VMS_S3_ACCESS_KEY in .env}
+      MINIO_ROOT_PASSWORD: ${VMS_S3_SECRET_KEY:?Set VMS_S3_SECRET_KEY in .env}
+    ports:
+      - "127.0.0.1:9000:9000"
+      - "127.0.0.1:9001:9001"
+    volumes:
+      - minio_data:/data
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://127.0.0.1:9000/minio/health/live"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  minio-init:
+    image: minio/mc:RELEASE.2024-11-21T17-21-54Z
+    depends_on:
+      minio:
+        condition: service_healthy
+    environment:
+      VMS_S3_ACCESS_KEY: ${VMS_S3_ACCESS_KEY:?Set VMS_S3_ACCESS_KEY in .env}
+      VMS_S3_SECRET_KEY: ${VMS_S3_SECRET_KEY:?Set VMS_S3_SECRET_KEY in .env}
+      VMS_S3_BUCKET: ${VMS_S3_BUCKET:-vietmedia}
+    entrypoint: >
+      /bin/sh -c "
+      mc alias set local http://minio:9000 \"$VMS_S3_ACCESS_KEY\" \"$VMS_S3_SECRET_KEY\" &&
+      mc mb --ignore-existing \"local/$VMS_S3_BUCKET\" &&
+      mc anonymous set none \"local/$VMS_S3_BUCKET\"
+      "
+    restart: "no"
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+  migrate:
+    build:
+      context: ..
+      dockerfile: deployment/Dockerfile.api
+    command: ["alembic", "-c", "apps/api/migrations/alembic.ini", "upgrade", "head"]
+    environment: *common-env
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
+  ai-service:
+    profiles: ["gpu"]
+    build:
+      context: ..
+      dockerfile: deployment/Dockerfile.worker
+      target: gpu
+    restart: unless-stopped
+    command: ["uvicorn", "src.vietmedia.serving.app:get_serving_app", "--factory", "--host", "0.0.0.0", "--port", "8100"]
+    environment:
+      VMS_RELEASE_LOCK_PATH: /release/release_lock.json
+      VMS_RELEASE_BASE_DIR: /release
+      VMS_AI_DEVICE: ${VMS_AI_DEVICE:-cuda}
+      VMS_AI_ENABLE_LOCAL_LOAD: "true"
+      VMS_AI_VERIFY_ADAPTER_FILES: "true"
+      VMS_AI_SERVICE_TOKEN: ${VMS_AI_SERVICE_TOKEN:-}
+      VMS_AI_INFERENCE_TIMEOUT_S: ${VMS_AI_INFERENCE_TIMEOUT_S:-60}
+      VMS_AI_GPU_CONCURRENCY: ${VMS_AI_GPU_CONCURRENCY:-1}
+      VMS_AI_QUEUE_MAX_SIZE: ${VMS_AI_QUEUE_MAX_SIZE:-8}
+    volumes:
+      - ${VMS_RELEASE_BUNDLE_HOST_DIR:-../releases/vms-v2.1-g4-locked-fullcorpus-16119}:/release:ro
+      - hf_cache:/home/vms/.cache/huggingface
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8100/health/live', timeout=3)"]
+      interval: 20s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+
+  api:
+    build:
+      context: ..
+      dockerfile: deployment/Dockerfile.api
+    restart: unless-stopped
+    environment: *common-env
+    ports:
+      - "127.0.0.1:8000:8000"
+    volumes:
+      - ${VMS_RELEASE_BUNDLE_HOST_DIR:-../releases/vms-v2.1-g4-locked-fullcorpus-16119}:/release:ro
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      qdrant:
+        condition: service_healthy
+      minio-init:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/live', timeout=3)"]
+      interval: 20s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+
+  worker-cpu:
+    build:
+      context: ..
+      dockerfile: deployment/Dockerfile.worker
+      target: cpu
+    restart: unless-stopped
+    environment: *common-env
+    volumes:
+      - ${VMS_RELEASE_BUNDLE_HOST_DIR:-../releases/vms-v2.1-g4-locked-fullcorpus-16119}:/release:ro
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      qdrant:
+        condition: service_healthy
+      minio-init:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+
+  beat:
+    build:
+      context: ..
+      dockerfile: deployment/Dockerfile.worker
+      target: cpu
+    restart: unless-stopped
+    command: ["celery", "-A", "apps.worker.celery_app:celery_app", "beat", "--loglevel=INFO"]
+    environment: *common-env
+    depends_on:
+      redis:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+
+  frontend:
+    build:
+      context: ..
+      dockerfile: deployment/Dockerfile.web
+      args:
+        NEXT_PUBLIC_API_BASE_URL: ${NEXT_PUBLIC_API_BASE_URL:-http://localhost:8000}
+    restart: unless-stopped
+    environment:
+      NEXT_PUBLIC_API_BASE_URL: ${NEXT_PUBLIC_API_BASE_URL:-http://localhost:8000}
+    ports:
+      - "127.0.0.1:3000:3000"
+    depends_on:
+      api:
+        condition: service_healthy
+
+volumes:
+  pg_data:
+  qdrant_data:
+  minio_data:
+  redis_data:
+  hf_cache:

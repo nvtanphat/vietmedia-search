@@ -7,8 +7,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from scripts.release.build_bundle import build_bundle, verify_bundle
-from src.vietmedia.configuration import LoRAAdapterSpec, QAConfig, ReleaseLock, RetrievalConfig
+from offline.release.build_bundle import build_bundle, verify_bundle
+from src.vietmedia.config import LoRAAdapterSpec, QAConfig, ReleaseLock, RetrievalConfig
 
 
 def _write_adapter(dirpath: Path, base_model_id: str, data: bytes) -> str:

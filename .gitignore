@@ -12,7 +12,10 @@ kaggle.json
 *.zip
 *.parquet
 *.safetensors
-frontend/node_modules/
-frontend/.next/
-frontend/next-env.d.ts
-frontend/*.tsbuildinfo
+node_modules/
+.next/
+next-env.d.ts
+*.tsbuildinfo
+*.db
+.ruff_cache/
+deployment/docker-compose.override.yml

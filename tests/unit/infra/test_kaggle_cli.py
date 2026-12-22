@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from scripts import kaggle_cli as cli
+from offline.kaggle import cli as cli
 
 class ControllerTests(unittest.TestCase):
     def setUp(self):
@@ -25,7 +25,7 @@ class ControllerTests(unittest.TestCase):
         output = self.root / "output"
         env = dict(os.environ, VMS_RUN_ID=spec["run_id"], VMS_DEVICE="cpu",
                    VMS_SOURCE_SHA256=spec["source_sha256"], VMS_OUTPUT_DIR=str(output))
-        subprocess.run([sys.executable, str(cli.ROOT / "kaggle/kernels/smoke/infra.py")],
+        subprocess.run([sys.executable, str(cli.ROOT / "offline/kaggle/kernels/smoke/infra.py")],
                        env=env, check=True, capture_output=True)
         return output, spec
 
@@ -177,7 +177,7 @@ class ControllerTests(unittest.TestCase):
         resumed = cli.resume(legacy_run, checkpoint="checkpoint_step_6080")
         resumed_spec = cli.load(resumed / "run.json")
         self.assertEqual(resumed_spec["stage"], "qa-qlora")
-        self.assertEqual(resumed_spec["entrypoint_path"], "kaggle/kernels/training/qwen_qlora.py")
+        self.assertEqual(resumed_spec["entrypoint_path"], "offline/kaggle/kernels/training/qwen_qlora.py")
         self.assertEqual(resumed_spec["resumed_from_legacy_stage"], "nb05-qa-qlora")
         self.assertEqual(resumed_spec["resumed_from_legacy_entrypoint"], "kaggle/kernels/nb05_qa_qlora/train_qlora.py")
         self.assertEqual(resumed_spec["extra_env"]["VMS_TRAIN_MODE"], "exact_resume")
@@ -190,23 +190,25 @@ class ControllerTests(unittest.TestCase):
             "nb05-retrieval-ft", "kaggle/kernels/nb05_retrieval_ft/msvd_full_train_hf.py"
         )
         self.assertEqual(st_ret, "retrieval-ft")
-        self.assertEqual(ep_ret, "kaggle/kernels/training/msvd_siglip2.py")
+        self.assertEqual(ep_ret, "offline/kaggle/kernels/training/msvd_siglip2.py")
         _, ep_smoke = cli.resolve_stage_and_entrypoint("retrieval-pilot", "kaggle/kernels/training/siglip2.py")
-        self.assertEqual(ep_smoke, "kaggle/kernels/smoke/retrieval_ft.py")
+        self.assertEqual(ep_smoke, "offline/kaggle/kernels/smoke/retrieval_ft.py")
         for old_ret in (
             "kaggle/kernels/evaluation/retrieval_frozen.py",
             "kaggle/kernels/evaluation/openviic_transfer.py",
             "kaggle/kernels/nb06/frozen_retrieval_eval.py",
+            "kaggle/kernels/evaluation/retrieval.py",
         ):
             _, ep = cli.resolve_stage_and_entrypoint("frozen-retrieval-eval", old_ret)
-            self.assertEqual(ep, "kaggle/kernels/evaluation/retrieval.py")
+            self.assertEqual(ep, "offline/kaggle/kernels/evaluation/retrieval.py")
         for old_qa in (
             "kaggle/kernels/evaluation/qa_frozen.py",
             "kaggle/kernels/evaluation/qwen_eval.py",
             "kaggle/kernels/nb06_qa/frozen_qa_eval.py",
+            "kaggle/kernels/evaluation/qa.py",
         ):
             _, ep = cli.resolve_stage_and_entrypoint("frozen-qa-eval", old_qa)
-            self.assertEqual(ep, "kaggle/kernels/evaluation/qa.py")
+            self.assertEqual(ep, "offline/kaggle/kernels/evaluation/qa.py")
 
 if __name__ == "__main__":
     unittest.main()

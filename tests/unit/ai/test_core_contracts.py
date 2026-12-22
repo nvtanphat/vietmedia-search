@@ -6,9 +6,9 @@ from pathlib import Path
 
 import numpy as np
 
-from scripts.package_core import build_core_bundle
-from src.vietmedia.configuration import LoRAAdapterSpec, QAConfig, ReleaseLock
-from src.vietmedia.eval.qa_metrics import compute_exact_match, normalize_answer_vi
+from offline.kaggle.package_core import build_core_bundle
+from src.vietmedia.config import LoRAAdapterSpec, QAConfig, ReleaseLock
+from offline.evaluation.qa_metrics import compute_exact_match, normalize_answer_vi
 from src.vietmedia.grounding import EvidenceItem, QAClaim, validate_claims
 from src.vietmedia.qa import AdapterVerificationError, Qwen3VLAdapter, parse_structured_qa_output, run_qa_c0, run_qa_c1, run_qa_s
 from src.vietmedia.retrieval import (
@@ -17,7 +17,7 @@ from src.vietmedia.retrieval import (
     validate_and_normalize_embeddings,
     validate_unique_ids,
 )
-from src.vietmedia.training import CheckpointMetadata, restore_resumable_checkpoint, validate_resumable_checkpoint
+from offline.training import CheckpointMetadata, restore_resumable_checkpoint, validate_resumable_checkpoint
 
 
 class CoreRefactorTests(unittest.TestCase):
@@ -233,17 +233,17 @@ class CoreRefactorTests(unittest.TestCase):
 
     def test_migrated_kernels_import_shared_core_and_have_no_legacy_duplicates(self):
         migrated = [
-            "kaggle/kernels/smoke/retrieval.py",
-            "kaggle/kernels/smoke/qa.py",
-            "kaggle/kernels/baselines/image_retrieval.py",
-            "kaggle/kernels/baselines/video_retrieval.py",
-            "kaggle/kernels/ablation/retrieval_dev.py",
-            "kaggle/kernels/ablation/qa_dev.py",
-            "kaggle/kernels/ablation/video_pooling.py",
-            "kaggle/kernels/training/qwen_qlora.py",
-            "kaggle/kernels/training/msvd_siglip2.py",
-            "kaggle/kernels/evaluation/retrieval.py",
-            "kaggle/kernels/evaluation/qa.py",
+            "offline/kaggle/kernels/smoke/retrieval.py",
+            "offline/kaggle/kernels/smoke/qa.py",
+            "offline/kaggle/kernels/baselines/image_retrieval.py",
+            "offline/kaggle/kernels/baselines/video_retrieval.py",
+            "offline/kaggle/kernels/ablation/retrieval_dev.py",
+            "offline/kaggle/kernels/ablation/qa_dev.py",
+            "offline/kaggle/kernels/ablation/video_pooling.py",
+            "offline/kaggle/kernels/training/qwen_qlora.py",
+            "offline/kaggle/kernels/training/msvd_siglip2.py",
+            "offline/kaggle/kernels/evaluation/retrieval.py",
+            "offline/kaggle/kernels/evaluation/qa.py",
         ]
         forbidden = (
             "def _to_tensor(",
@@ -261,19 +261,30 @@ class CoreRefactorTests(unittest.TestCase):
                 self.assertNotIn(pat, text, f"{rel} still contains duplicate helper {pat}")
 
     def test_production_backend_never_imports_eval_or_training(self) -> None:
-        forbidden_imports = (
-            "src.vietmedia.eval",
-            "src.vietmedia.training",
-            "import kaggle",
-            "from kaggle",
-            "import scripts",
+        forbidden_prod = (
+            "offline.",
+            "from offline",
+            "import offline",
+            "backend.",
+            "from backend",
+            "import backend",
+            "scripts.",
             "from scripts",
+            "import scripts",
+            "kaggle.",
+            "from kaggle",
+            "import kaggle",
         )
-        for py in sorted(Path("backend").rglob("*.py")):
+        for base in ("apps/api", "apps/worker", "src/vietmedia"):
+            for py in sorted(Path(base).rglob("*.py")):
+                text = py.read_text(encoding="utf-8")
+                for bad in forbidden_prod:
+                    self.assertNotIn(bad, text, f"Production module {py} must not import {bad}")
+        for py in sorted(Path("src/vietmedia").rglob("*.py")):
             text = py.read_text(encoding="utf-8")
-            for bad in forbidden_imports:
-                self.assertNotIn(bad, text, f"Production module {py} must not import {bad}")
-        for py in sorted(Path("kaggle/kernels").rglob("*.py")):
+            for bad in ("apps.", "from apps", "import apps"):
+                self.assertNotIn(bad, text, f"Core runtime module {py} must not depend upward on {bad}")
+        for py in sorted(Path("offline/kaggle/kernels").rglob("*.py")):
             self.assertNotIn("def _sha256_file(", py.read_text(encoding="utf-8"), f"Duplicate _sha256_file in {py}")
 
 

@@ -16,7 +16,7 @@ from .preprocessing import (
     resize_image_max_side,
     resize_images_dynamic,
 )
-from .qwen_vl_adapter import AdapterVerificationError, DEFAULT_MODEL_ID, Qwen3VLAdapter
+from .qwen import AdapterVerificationError, DEFAULT_MODEL_ID, Qwen3VLAdapter
 
 __all__ = [
     "AdapterVerificationError",

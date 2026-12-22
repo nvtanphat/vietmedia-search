@@ -12,7 +12,7 @@ from pathlib import Path
 
 import torch
 
-from src.vietmedia.training import (
+from offline.training import (
     SessionTimeBudget,
     build_cosine_warmup_scheduler,
     commit_checkpoint_directory,

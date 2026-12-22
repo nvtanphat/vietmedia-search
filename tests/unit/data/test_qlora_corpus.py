@@ -3,9 +3,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from scripts.data import qlora_corpus as prep
-from src.vietmedia.qa.qlora_config import is_vision_parameter, mask_prompt_labels
-from src.vietmedia.training import compute_config_hash, compute_dataset_hash, extract_canonical_qa_pair
+from offline.datasets import qlora_corpus as prep
+from offline.training.qlora_config import is_vision_parameter, mask_prompt_labels
+from offline.training import compute_config_hash, compute_dataset_hash, extract_canonical_qa_pair
 
 
 def _write_json(path: Path, data) -> None:

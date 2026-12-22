@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from src.vietmedia.configuration import LoRAAdapterSpec, QAConfig, ReleaseLock, RetrievalConfig
+from src.vietmedia.config import LoRAAdapterSpec, QAConfig, ReleaseLock, RetrievalConfig
 from src.vietmedia.qa import AdapterVerificationError, Qwen3VLAdapter
 from src.vietmedia.retrieval import RetrievalAdapterError, SiglipRetrievalEncoder
 
@@ -105,7 +105,7 @@ class AdapterIntegrityAndParityTests(unittest.TestCase):
     def test_canonical_g4_entrypoints_import_cleanly(self) -> None:
         sys.path.insert(0, ".")
         for idx, path in enumerate(
-            ("kaggle/kernels/evaluation/retrieval.py", "kaggle/kernels/evaluation/qa.py")
+            ("offline/kaggle/kernels/evaluation/retrieval.py", "offline/kaggle/kernels/evaluation/qa.py")
         ):
             spec = importlib.util.spec_from_file_location(f"vms_g4_ep_{idx}", path)
             assert spec is not None and spec.loader is not None

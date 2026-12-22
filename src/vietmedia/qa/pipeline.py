@@ -12,7 +12,7 @@ from typing import Any, Callable
 
 import numpy as np
 
-from src.vietmedia.grounding.validation import EvidenceItem
+from src.vietmedia.grounding import EvidenceItem
 from src.vietmedia.retrieval.engine import chunked_exact_topk
 
 from .contracts import QAResponse

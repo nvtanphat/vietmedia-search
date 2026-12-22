@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from scripts.data import audit
+from offline.datasets import audit
 
 JPEG_MAGIC = b"\xff\xd8\xff\xe0\x00\x10JFIF"
 

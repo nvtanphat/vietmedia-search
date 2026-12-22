@@ -3,7 +3,7 @@ import unittest
 
 import numpy as np
 
-from src.vietmedia.eval import (
+from offline.evaluation import (
     compute_similarity_matrix,
     evaluate_rankings,
 )

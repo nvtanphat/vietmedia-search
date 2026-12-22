@@ -7,9 +7,9 @@ import unittest
 from pathlib import Path
 from unittest.mock import MagicMock
 
-from scripts import kaggle_cli as cli
-from src.vietmedia.eval.qa_metrics import compute_anls, compute_exact_match, compute_paper_anls
-from src.vietmedia.training import (
+from offline.kaggle import cli as cli
+from offline.evaluation.qa_metrics import compute_anls, compute_exact_match, compute_paper_anls
+from offline.training import (
     CheckpointMetadata,
     SessionTimeBudget,
     atomic_write_text,
@@ -105,7 +105,7 @@ class TrainingInfraTests(unittest.TestCase):
             SessionTimeBudget(max_seconds=100.0, safety_margin_seconds=100.0)
 
     def test_kaggle_cli_resume_inherits_entrypoint_and_env(self):
-        custom_ep = Path("kaggle/kernels/training/qwen_qlora.py")
+        custom_ep = Path("offline/kaggle/kernels/training/qwen_qlora.py")
         prev = cli.prepare(
             "qa-qlora",
             "demo_owner",
@@ -118,7 +118,7 @@ class TrainingInfraTests(unittest.TestCase):
         )
         resumed = cli.resume(prev, checkpoint="checkpoint_step_1600", extra_env={"VMS_LR": "2e-5"})
         spec = cli.load(resumed / "run.json")
-        self.assertEqual(spec["entrypoint_path"], "kaggle/kernels/training/qwen_qlora.py")
+        self.assertEqual(spec["entrypoint_path"], "offline/kaggle/kernels/training/qwen_qlora.py")
         # Must ALWAYS switch warm_start -> exact_resume automatically.
         self.assertEqual(spec["extra_env"]["VMS_TRAIN_MODE"], "exact_resume")
         self.assertEqual(spec["extra_env"]["VMS_LR"], "2e-5")
@@ -127,7 +127,7 @@ class TrainingInfraTests(unittest.TestCase):
 
     def test_validate_output_accepts_manifest_v2_and_dataset_hash_rejects_empty_sha_map(self):
         import json
-        from src.vietmedia.training import compute_dataset_hash
+        from offline.training import compute_dataset_hash
 
         out = self.root / "run_out"
         out.mkdir()

@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from src.vietmedia.eval import (
+from offline.evaluation import (
     assert_eval_isolation,
     load_msvd_queries,
     load_openviic_split,

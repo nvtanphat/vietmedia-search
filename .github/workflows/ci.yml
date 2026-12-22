@@ -21,17 +21,17 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install --index-url https://download.pytorch.org/whl/cpu torch==2.11.0
-          pip install -r backend/requirements.txt ruff
+          pip install -r apps/api/requirements.txt ruff
       - name: Lint Python sources
-        run: ruff check src scripts kaggle backend tests --select F401,F841,F811,F821
+        run: ruff check apps src offline tests --select F401,F841,F811,F821
       - name: Bytecode compile check
-        run: python -m compileall -q src backend scripts kaggle
-      - name: Validate Compose, Dockerfile, requirements, and stage registry contracts
+        run: python -m compileall -q apps src offline
+      - name: Validate Alembic, Compose, Dockerfiles, requirements, boundaries, and stage registry
         env:
           VMS_DATABASE_URL: sqlite:///./ci_alembic_check.db
         run: |
-          alembic -c backend/migrations/alembic.ini upgrade head
-          alembic -c backend/migrations/alembic.ini downgrade base
+          alembic -c apps/api/migrations/alembic.ini upgrade head
+          alembic -c apps/api/migrations/alembic.ini downgrade base
           rm -f ci_alembic_check.db
           python -c "
           import json, pathlib, yaml
@@ -39,20 +39,27 @@ jobs:
           for k, v in stages.items():
               ep = pathlib.Path(v['entrypoint'])
               assert ep.is_file(), f'Missing entrypoint for {k}: {ep}'
-          compose = yaml.safe_load(pathlib.Path('infra/docker-compose.yml').read_text())['services']
+          compose = yaml.safe_load(pathlib.Path('deployment/docker-compose.yml').read_text())['services']
           assert 'ai-service' in compose and 'worker-gpu' not in compose
-          assert 'backend.serving.app:get_serving_app' in ' '.join(compose['ai-service']['command'])
-          df_w = pathlib.Path('backend/Dockerfile.worker').read_text()
-          assert 'ubuntu24.04' in df_w and 'backend.serving.app:get_serving_app' in df_w
-          req_gpu = pathlib.Path('backend/requirements-gpu.txt').read_text()
+          assert 'src.vietmedia.serving.app:get_serving_app' in ' '.join(compose['ai-service']['command'])
+          df_w = pathlib.Path('deployment/Dockerfile.worker').read_text()
+          assert 'ubuntu24.04' in df_w and 'src.vietmedia.serving.app:get_serving_app' in df_w
+          req_gpu = pathlib.Path('src/vietmedia/serving/requirements-gpu.txt').read_text()
           assert '-r requirements.txt' in req_gpu
-          for req in ('backend/requirements.txt', 'backend/requirements-gpu.txt'):
+          for req in ('apps/api/requirements.txt', 'src/vietmedia/serving/requirements-gpu.txt'):
               for line in pathlib.Path(req).read_text().splitlines():
                   s = line.strip()
                   if not s or s.startswith('#') or s.startswith('-r '):
                       continue
                   assert '==' in s, f'Unpinned dependency in {req}: {s}'
-          print('STATIC_CONTRACTS_OK')
+          for base in ('apps/api', 'apps/worker', 'src/vietmedia'):
+              for py in pathlib.Path(base).rglob('*.py'):
+                  txt = py.read_text(encoding='utf-8')
+                  assert 'offline.' not in txt and 'from offline' not in txt and 'import offline' not in txt, f'Offline leak in {py}'
+          for py in pathlib.Path('src/vietmedia').rglob('*.py'):
+              txt = py.read_text(encoding='utf-8')
+              assert 'apps.' not in txt and 'from apps' not in txt and 'import apps' not in txt, f'Upward leak in {py}'
+          print('STATIC_CONTRACTS_OK', len(stages))
           "
       - name: Run unit and API integration tests
         run: python -m unittest discover -s tests -v
@@ -61,7 +68,7 @@ jobs:
     runs-on: ubuntu-latest
     defaults:
       run:
-        working-directory: frontend
+        working-directory: apps/web
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -91,13 +98,17 @@ jobs:
           VMS_S3_SECRET_KEY: ci-dummy-secret
           VMS_AUTH_JWT_SECRET: ci-dummy-jwt-secret
           VMS_AI_SERVICE_TOKEN: ci-dummy-internal-token
-        run: docker compose -f infra/docker-compose.yml config --quiet
-      - name: Build API image
-        run: docker build -f backend/Dockerfile.api -t vietmedia-api:ci .
-      - name: Build CPU worker image
-        run: docker build -f backend/Dockerfile.worker --target cpu -t vietmedia-worker-cpu:ci .
-      - name: Build Frontend image
-        run: docker build -f frontend/Dockerfile --build-arg NEXT_PUBLIC_API_BASE_URL=http://localhost:8000 -t vietmedia-web:ci .
+        run: docker compose -f deployment/docker-compose.yml config --quiet
+      - name: Build & verify API image (no offline code)
+        run: |
+          docker build -f deployment/Dockerfile.api -t vietmedia-api:ci .
+          docker run --rm --entrypoint python vietmedia-api:ci -c "import pathlib, apps.api.main; assert not pathlib.Path('/app/offline').exists(); print('API_IMAGE_ISOLATED_OK')"
+      - name: Build & verify CPU worker image (no offline code)
+        run: |
+          docker build -f deployment/Dockerfile.worker --target cpu -t vietmedia-worker-cpu:ci .
+          docker run --rm --entrypoint python vietmedia-worker-cpu:ci -c "import pathlib, apps.worker.tasks; assert not pathlib.Path('/app/offline').exists(); print('WORKER_IMAGE_ISOLATED_OK')"
+      - name: Build Web image
+        run: docker build -f deployment/Dockerfile.web --build-arg NEXT_PUBLIC_API_BASE_URL=http://localhost:8000 -t vietmedia-web:ci .
 
   gpu-serving-image:
     runs-on: ubuntu-latest
@@ -110,13 +121,14 @@ jobs:
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
           df -h
       - name: Build GPU serving image (Dockerfile.worker --target gpu)
-        run: docker build -f backend/Dockerfile.worker --target gpu -t vietmedia-ai-serving:ci .
-      - name: Smoke-test Python >= 3.11 and serving module import (CPU only)
+        run: docker build -f deployment/Dockerfile.worker --target gpu -t vietmedia-ai-serving:ci .
+      - name: Verify Python >= 3.11, serving imports, and zero offline/apps code
         run: |
           docker run --rm --entrypoint python vietmedia-ai-serving:ci -c "
-          import sys, hashlib
+          import sys, hashlib, pathlib
           assert sys.version_info >= (3, 11), sys.version
           assert hasattr(hashlib, 'file_digest')
-          import backend.serving.app, src.vietmedia.retrieval.siglip_runner, src.vietmedia.qa.qwen_vl_adapter
-          print('GPU_SERVING_IMAGE_IMPORT_OK', sys.version.split()[0])
+          assert not pathlib.Path('/app/offline').exists() and not pathlib.Path('/app/apps').exists()
+          import src.vietmedia.serving.app, src.vietmedia.retrieval.siglip, src.vietmedia.qa.qwen
+          print('GPU_SERVING_IMAGE_ISOLATED_OK', sys.version.split()[0])
           "

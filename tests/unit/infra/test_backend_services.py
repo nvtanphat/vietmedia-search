@@ -8,9 +8,9 @@ import unittest
 
 from fastapi import HTTPException
 
-from backend.services.auth import hash_password, issue_jwt, verify_jwt, verify_password
-from backend.services.jobs import make_owner_token
-from backend.storage import build_object_key, deterministic_point_id
+from apps.api.services.auth import hash_password, issue_jwt, verify_jwt, verify_password
+from apps.api.services.jobs import make_owner_token
+from apps.api.storage import build_object_key, deterministic_point_id
 
 
 class TestBackendServices(unittest.TestCase):

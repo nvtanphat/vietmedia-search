@@ -125,7 +125,7 @@ Retrieval training smoke verified FP32 multi-positive sigmoid loss (`4.22372`), 
 
 ### 6. Frozen QA test (`G4`, `FullCorpus_final`, `1.2M` dynamic res + Option C)
 
-Evaluated via canonical `evaluation/qa.py` (`VMS_EVAL_MODE=frozen`, `Qwen3VLAdapter` with SHA-256 + `adapter_config.json` verification):
+Evaluated via canonical `offline/kaggle/kernels/evaluation/qa.py` (`VMS_EVAL_MODE=frozen`, `Qwen3VLAdapter` with SHA-256 + `adapter_config.json` verification):
 
 | Split (`50`-item frozen subset) | **ANLS** | **Paper ANLS** | **Token-F1** | **EM** | Schema / Ref valid | Avg / P50 / P95 (ms) | Peak VRAM (`cuda:0` / `cuda:1`) |
 |---|---:|---:|---:|---:|---:|---:|---:|
@@ -138,30 +138,27 @@ Evaluated via canonical `evaluation/qa.py` (`VMS_EVAL_MODE=frozen`, `Qwen3VLAdap
 ## Architecture
 
 ```text
-src/vietmedia/          # Shared AI core (imported directly by API & workers)
-  configuration/        # Typed configs (RetrievalConfig, QAConfig, LoRAAdapterSpec, ReleaseLock)
-  retrieval/            # SigLIP2 encoder, Vietnamese normalization, PTS video sampling, BM25, RRF, losses, temporal pool
-  perception/           # ffprobe metadata/audio detection, shot boundaries, adaptive keyframes, OCR/ASR adapters
-  grounding/            # EvidenceItem, QAClaim, GroundingAudit, claim/citation validation
-  qa/                   # Preprocessing, QA contracts, Option C wrapper, Qwen3-VL adapter, QA-S/C0/C1 pipelines
-  training/             # Unified training engine, atomic v2 checkpoint transactions, multimodal SFT collation
-  eval/                 # Retrieval metrics (R@K, MRR, mAP, nDCG@10) and QA metrics (VietMedia/Paper ANLS, F1, EM)
-backend/                # G5 production modular monolith
-  api/                  # FastAPI entrypoint, Pydantic v2 schemas, versioned /v1/* routes, /health/*, /metrics
-  db/                   # SQLAlchemy 2.0 portable schema (workspaces, ACL, assets, segments, jobs, outbox)
-  migrations/           # Alembic migrations (0001_initial_schema, 0002_auth_users_and_outbox_leases)
-  serving/              # Single-GPU-owner internal FastAPI AI service (SigLIP-2 + Qwen3-VL-8B)
-  storage/              # MinIO/S3 presigned object store (s3.py) + versioned Qdrant store (qdrant.py)
-  services/             # scrypt+JWT AuthZ, AIRuntime/RemoteAIRuntime (bounded queue), jobs/outbox/purge, ingest, search, QA
-  workers/              # Thin Celery CPU task wrappers (atomic claim, outbox dispatch, lease recovery, purge)
-frontend/               # Next.js 15.5.12 + React 19 + TypeScript studio UI (login/register, Search, Library, Upload, QA)
-infra/                  # docker-compose.yml + GPU/CPU override example
-.github/workflows/      # CI: ruff, compileall, Alembic roundtrip, unit/integration tests, frontend ci/build, Docker builds
-scripts/data/           # Data audit (audit.py), corpus_manifest.py, qlora_corpus.py
-scripts/release/        # Portable release bundle builder/verifier (build_bundle.py)
+apps/
+  api/                  # FastAPI /v1/* routes, SQLAlchemy DB, Alembic migrations, storage (s3/qdrant), services
+  worker/               # Thin Celery CPU tasks (ingest, purge, outbox dispatch, lease recovery)
+  web/                  # Next.js 15.5.12 + React 19 + TypeScript studio UI
+src/vietmedia/          # Pure production AI runtime (zero offline/training/eval imports; zero upward apps/ imports)
+  config.py             # ReleaseLock, RetrievalConfig, QAConfig, LoRAAdapterSpec, GateResult
+  grounding.py          # EvidenceItem, QAClaim, GroundingAudit, citation validation
+  perception.py         # ffprobe/OpenCV probe, shot boundaries, adaptive keyframes, OCR/ASR adapters
+  retrieval/            # engine.py, hybrid.py (BM25 + RRF + routing), siglip.py (SiglipRetrievalEncoder)
+  qa/                   # contracts.py, preprocessing.py, pipeline.py, qwen.py (Qwen3VLAdapter)
+  serving/              # runtime.py (AIRuntime + bounded queue), client.py (RemoteAIRuntime), app.py (GPU service)
+offline/                # Strictly excluded from production Docker images via .dockerignore & COPY rules
+  datasets/             # audit.py, corpus_manifest.py, qlora_corpus.py
+  training/             # engine.py, qlora.py, qlora_config.py, checkpoint.py, unseen_corpus.py, retrieval_losses.py, temporal.py
+  evaluation/           # retrieval_metrics.py, retrieval_eval.py (+ assert_eval_isolation), qa_metrics.py, qa_eval.py
+  release/              # build_bundle.py (portable G4 release bundle builder/verifier)
+  kaggle/               # cli.py, package_core.py, metadata.json, kernels/{ablation,baselines,evaluation,perception,smoke,training}/
+deployment/             # docker-compose.yml, override example, Dockerfile.{api,worker,web}
 configs/                # stages.json, datasets.plan.json, models.json, releases/release_lock.json
-tests/                  # Organized by domain: unit/{ai,data,infra}/ and integration/
-docs/                   # Technical specification and operational docs
+tests/                  # unit/{ai,data,infra}/ and integration/
+docs/                   # Technical specification, ADRs, architecture docs
 ```
 
 ## Known Limitations
@@ -175,7 +172,7 @@ docs/                   # Technical specification and operational docs
 ## Local Verification & Startup
 
 ```powershell
-ruff check src scripts kaggle backend tests --select F401,F841,F811,F821
+ruff check apps src offline tests --select F401,F841,F811,F821
 python -m unittest discover -s tests -v
 ```
 

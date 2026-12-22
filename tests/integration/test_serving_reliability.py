@@ -16,13 +16,13 @@ from sqlalchemy import create_engine, select
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from backend.config import Settings
-from backend.db import Artifact, Asset, AssetVersion, Base, EmbeddingRef, Job, OutboxEvent, Segment
-from backend.services.ai_client import RemoteAIRuntime
-from backend.services.ai_runtime import AIRuntime, InferenceQueueFullError, InferenceTimeoutError
-from backend.serving.app import create_serving_app
-from backend.services.indexing import preprocess_and_index_asset
-from backend.services.jobs import (
+from apps.api.config import Settings
+from apps.api.db import Artifact, Asset, AssetVersion, Base, EmbeddingRef, Job, OutboxEvent, Segment
+from src.vietmedia.serving.client import RemoteAIRuntime
+from src.vietmedia.serving.runtime import AIRuntime, InferenceQueueFullError, InferenceTimeoutError
+from src.vietmedia.serving.app import create_serving_app
+from apps.api.services.indexing import preprocess_and_index_asset
+from apps.api.services.jobs import (
     JobSupersededError,
     cancel_active_asset_jobs,
     claim_job_atomic,
@@ -32,7 +32,7 @@ from backend.services.jobs import (
     purge_asset_data,
     recover_expired_job_leases,
 )
-from src.vietmedia.grounding.validation import EvidenceItem
+from src.vietmedia.grounding import EvidenceItem
 from src.vietmedia.qa import QAResponse
 
 
@@ -157,7 +157,7 @@ class TestServingBackpressure(unittest.TestCase):
 
     def test_serving_app_auth_backpressure_and_remote_client_roundtrip(self) -> None:
         settings = _make_locked_settings(ai_service_url="http://ai-service:8100")
-        from src.vietmedia.configuration import ReleaseLock
+        from src.vietmedia.config import ReleaseLock
 
         lock = ReleaseLock.from_file(settings.release_lock_path)
         stub = _StubRuntime(lock)
@@ -433,28 +433,28 @@ class TestPipelineReliability(unittest.TestCase):
         import yaml
 
         stages = json.loads(Path("configs/stages.json").read_text(encoding="utf-8"))["stages"]
-        self.assertEqual(stages["retrieval-ft"]["entrypoint"], "kaggle/kernels/training/msvd_siglip2.py")
-        self.assertEqual(stages["retrieval-pilot"]["entrypoint"], "kaggle/kernels/smoke/retrieval_ft.py")
-        self.assertEqual(stages["qa-qlora"]["entrypoint"], "kaggle/kernels/training/qwen_qlora.py")
-        self.assertEqual(stages["video-pooling-ablation"]["entrypoint"], "kaggle/kernels/ablation/video_pooling.py")
-        self.assertEqual(stages["openviic-transfer-eval"]["entrypoint"], "kaggle/kernels/evaluation/retrieval.py")
-        self.assertEqual(stages["frozen-retrieval-eval"]["entrypoint"], "kaggle/kernels/evaluation/retrieval.py")
-        self.assertEqual(stages["qa-eval"]["entrypoint"], "kaggle/kernels/evaluation/qa.py")
-        self.assertEqual(stages["frozen-qa-eval"]["entrypoint"], "kaggle/kernels/evaluation/qa.py")
+        self.assertEqual(stages["retrieval-ft"]["entrypoint"], "offline/kaggle/kernels/training/msvd_siglip2.py")
+        self.assertEqual(stages["retrieval-pilot"]["entrypoint"], "offline/kaggle/kernels/smoke/retrieval_ft.py")
+        self.assertEqual(stages["qa-qlora"]["entrypoint"], "offline/kaggle/kernels/training/qwen_qlora.py")
+        self.assertEqual(stages["video-pooling-ablation"]["entrypoint"], "offline/kaggle/kernels/ablation/video_pooling.py")
+        self.assertEqual(stages["openviic-transfer-eval"]["entrypoint"], "offline/kaggle/kernels/evaluation/retrieval.py")
+        self.assertEqual(stages["frozen-retrieval-eval"]["entrypoint"], "offline/kaggle/kernels/evaluation/retrieval.py")
+        self.assertEqual(stages["qa-eval"]["entrypoint"], "offline/kaggle/kernels/evaluation/qa.py")
+        self.assertEqual(stages["frozen-qa-eval"]["entrypoint"], "offline/kaggle/kernels/evaluation/qa.py")
         for key, spec in stages.items():
             ep = Path(spec["entrypoint"])
             self.assertTrue(ep.is_file(), f"Missing entrypoint for stage {key}: {ep}")
             compile(ep.read_bytes(), str(ep), "exec")
 
-        compose = yaml.safe_load(Path("infra/docker-compose.yml").read_text(encoding="utf-8"))
+        compose = yaml.safe_load(Path("deployment/docker-compose.yml").read_text(encoding="utf-8"))
         svcs = compose["services"]
         self.assertIn("ai-service", svcs)
         self.assertNotIn("worker-gpu", svcs)
         self.assertEqual(svcs["api"]["environment"]["VMS_AI_SERVICE_URL"], "${VMS_AI_SERVICE_URL:-http://ai-service:8100}")
 
-        df_w = Path("backend/Dockerfile.worker").read_text(encoding="utf-8")
+        df_w = Path("deployment/Dockerfile.worker").read_text(encoding="utf-8")
         self.assertIn("ubuntu24.04", df_w)
-        self.assertIn("backend.serving.app:get_serving_app", df_w)
+        self.assertIn("src.vietmedia.serving.app:get_serving_app", df_w)
         self.assertNotIn("worker\", \"-Q\", \"gpu\"", df_w)
 
         ci = yaml.safe_load(Path(".github/workflows/ci.yml").read_text(encoding="utf-8"))
@@ -466,8 +466,8 @@ class TestPipelineReliability(unittest.TestCase):
     def test_qdrant_order1_and_order2_stale_writes_and_search_pointer_filter(self) -> None:
         import hashlib
         import io
-        from backend.services.search import execute_search
-        from backend.storage.qdrant import deterministic_point_id
+        from apps.api.services.search import execute_search
+        from apps.api.storage.qdrant import deterministic_point_id
 
         buf = io.BytesIO()
         Image.new("RGB", (8, 8), color=(30, 60, 90)).save(buf, format="PNG")

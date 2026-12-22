@@ -6,14 +6,13 @@ import unittest
 import torch
 import torch.nn.functional as F
 
-from src.vietmedia.retrieval import (
+from offline.evaluation import extract_unique_captions, split_msvd_by_url_group
+from offline.training.retrieval_losses import (
     build_positive_mask,
-    build_temporal_attention_pool,
-    extract_unique_captions,
     multi_positive_sigmoid_loss,
     sigrot_unbalanced_ot_loss,
-    split_msvd_by_url_group,
 )
+from offline.training.temporal import build_temporal_attention_pool
 
 
 class RetrievalTrainingTests(unittest.TestCase):

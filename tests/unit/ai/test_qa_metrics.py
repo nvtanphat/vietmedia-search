@@ -1,6 +1,6 @@
 import unittest
 
-from src.vietmedia.eval.qa_metrics import compute_anls, compute_token_f1, normalize_answer_vi
+from offline.evaluation.qa_metrics import compute_anls, compute_token_f1, normalize_answer_vi
 
 
 class QAMetricsTests(unittest.TestCase):

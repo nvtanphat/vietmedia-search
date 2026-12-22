@@ -7,8 +7,8 @@ from unittest.mock import patch
 
 import numpy as np
 
-from src.vietmedia.grounding.validation import EvidenceItem
-from src.vietmedia.perception.derived import (
+from src.vietmedia.grounding import EvidenceItem
+from src.vietmedia.perception import (
     VietnameseASRAdapter,
     format_ocr_context,
     select_adaptive_keyframes,
@@ -78,12 +78,12 @@ class G3RecoveryAndPerceptionTests(unittest.TestCase):
 
     def test_asr_auto_detects_no_audio_stream(self):
         asr = VietnameseASRAdapter()
-        with patch("src.vietmedia.perception.derived.detect_audio_stream", return_value=False):
+        with patch("src.vietmedia.perception.detect_audio_stream", return_value=False):
             res = asr.transcribe(Path("dummy.avi"))
         self.assertEqual(res["status"], "no_audio_stream")
 
     def test_qa_config_and_release_lock_enforce_e2_dynamic_resolution_parity(self):
-        from src.vietmedia.configuration import ReleaseLock
+        from src.vietmedia.config import ReleaseLock
 
         lock = ReleaseLock.from_file(Path("configs/releases/release_lock.json"))
         lock.validate(require_locked=True)

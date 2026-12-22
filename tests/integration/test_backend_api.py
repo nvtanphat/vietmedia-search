@@ -13,10 +13,10 @@ from sqlalchemy import create_engine, select
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from backend.api.main import create_app
-from backend.config import Settings, get_settings
-from backend.db import Asset, AssetVersion, Base, EmbeddingRef, OutboxEvent, Segment, get_db
-from backend.services.auth import issue_jwt
+from apps.api.main import create_app
+from apps.api.config import Settings, get_settings
+from apps.api.db import Asset, AssetVersion, Base, EmbeddingRef, OutboxEvent, Segment, get_db
+from apps.api.services.auth import issue_jwt
 from src.vietmedia.qa import QAResponse
 
 _TEST_SECRET = "test-jwt-secret-only-for-unittest-012345"

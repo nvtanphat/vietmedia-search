@@ -1,15 +1,18 @@
-# `src/vietmedia` — Shared AI Core
+# `src/vietmedia` — Pure Production AI Runtime
 
-Package lõi dùng chung cho production backend (`backend/`), kiểm thử cục bộ và remote offline jobs (`kaggle/kernels/`, nhúng deterministic qua `scripts/package_core.py`).
+Package AI lõi dùng chung **chỉ chứa code production runtime** (configuration, retrieval, perception, grounding, QA, model serving). **Không chứa** training, evaluation, dataset audit hay Kaggle orchestration (tất cả nằm tại `offline/`).
 
-**Ranh giới Production vs Offline:** `backend/` chỉ được phép import nhóm **Production Runtime** (không import `eval/`, `training/`, `kaggle/`, hay `scripts/`; được khóa bằng test tự động trong `tests/unit/ai/test_core_contracts.py`).
+Ranh giới phụ thuộc một chiều (khóa bằng test tự động và CI):
+- `apps/{api,worker}` → `src/vietmedia`
+- `offline/{training,evaluation,datasets,kaggle}` → `src/vietmedia`
+- `src/vietmedia` **không** import `apps/` hay `offline/`.
+- Production Docker images (`deployment/Dockerfile.{api,worker}`) **không** copy `offline/`.
 
-| Subpackage | Nhóm | Trách nhiệm chính |
-|---|---|---|
-| `configuration/` | Runtime | Typed config (`RetrievalConfig`, `QAConfig`, `LoRAAdapterSpec`, `ReleaseLock`, `GateResult`) và kiểm tra tương thích T4 / khóa phát hành. |
-| `retrieval/` | Runtime (+ offline) | Runtime: `normalize_query_vi`, `l2_normalize`, `aggregate_frame_embeddings`, `SiglipRetrievalEncoder`, `validate_and_normalize_embeddings`, `chunked_exact_topk`, `VietnameseBM25Index`, `deduplicate_by_parent_asset`, `rrf_fuse_rankings`, `route_query`, `sample_uniform_frames*`. Offline training: `losses.py`, `temporal.py`. |
-| `perception/` | Runtime | Phát hiện chuyển cảnh (`detect_shot_boundaries`), chọn keyframe thích ứng (`select_adaptive_keyframes`), probe metadata (`ffprobe`/OpenCV), adapter OCR và ASR (xử lý rõ `no_audio_stream`). |
-| `grounding/` | Runtime | `EvidenceItem`, `QAClaim`, `GroundingAudit` và `validate_claims()` — tách bạch kiểm tra tham chiếu ID với hỗ trợ ngữ nghĩa. |
-| `qa/` | Runtime (+ offline) | Runtime: hợp đồng `QA-S` / `QA-C0` / `QA-C1`, preprocessing dynamic-resolution (`preprocessing.py`), `Qwen3VLAdapter` (4-bit NF4 FP16 `sdpa`, từ chối fallback). Offline training: `qlora_config.py`. |
-| `training/` | Offline only | Engine training hợp nhất (`engine.py`), vòng lặp QLoRA (`qlora_trainer.py`), hashing dataset/config, atomic v2 checkpoint (`checkpoint.py`) và khôi phục unseen corpus (`unseen_corpus.py`). |
-| `eval/` | Offline only | Metrics (`Recall@K`, `Hit@K`, `MRR`, `mAP`, `nDCG@10`, `compute_anls`, `compute_paper_anls`, `compute_token_f1`, `compute_exact_match`), shared runners (`retrieval_eval.py`, `qa_eval.py`), `write_eval_manifest`, và fail-closed `assert_eval_isolation`. |
+| Module / Subpackage | Trách nhiệm chính |
+|---|---|
+| `config.py` | Typed config (`RetrievalConfig`, `QAConfig`, `LoRAAdapterSpec`, `ReleaseLock`, `GateResult`) và kiểm tra tương thích T4 / khóa phát hành. |
+| `grounding.py` | `EvidenceItem`, `QAClaim`, `GroundingAudit`, `validate_claims()`. |
+| `perception.py` | Probe metadata (`ffprobe`/OpenCV), shot boundaries, adaptive keyframes, OCR/ASR adapters (`no_audio_stream`). |
+| `retrieval/` | `engine.py` (`normalize_query_vi`, `l2_normalize`, `aggregate_frame_embeddings`, exact top-k, frame sampling), `hybrid.py` (BM25, parent dedup, RRF, routing), `siglip.py` (`SiglipRetrievalEncoder`). |
+| `qa/` | `contracts.py`, `preprocessing.py`, `pipeline.py` (`QA-S`/`QA-C0`/`QA-C1`), `qwen.py` (`Qwen3VLAdapter`). |
+| `serving/` | `runtime.py` (`ServingSettings`, `AIRuntime`, bounded queue), `client.py` (`RemoteAIRuntime`), `app.py` (single-GPU-owner FastAPI service), `requirements-gpu.txt`. |
