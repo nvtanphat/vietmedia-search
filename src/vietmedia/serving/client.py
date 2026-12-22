@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import io
 from pathlib import Path
 from typing import Any
@@ -55,7 +56,12 @@ class RemoteAIRuntime:
 
     @property
     def active_generation(self) -> str:
-        return f"g_{self.lock_spec.config_hash()[:16]}"
+        base_hash = self.lock_spec.config_hash()
+        tag = str((self.runtime_policy.retrieval if self.runtime_policy else {}).get("embedding_generation_tag") or "").strip()
+        if not tag:
+            return f"g_{base_hash[:16]}"
+        gen_digest = hashlib.sha256(f"{base_hash}:{tag}".encode("utf-8")).hexdigest()
+        return f"g_{gen_digest[:16]}"
 
     @property
     def embedding_dim(self) -> int:

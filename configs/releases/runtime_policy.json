@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "policy_id": "vms-runtime-v1-dev60-locked",
+  "policy_id": "vms-runtime-v2-info-e2-locked",
   "base_release_id": "vms-v2.1-g4-locked-fullcorpus-16119",
   "base_retrieval_adapter_sha256": "ba3d0ceeb0529ac1c18326e8970f9bf4c8a8df2619a692d3d72b101177c08386",
   "base_qa_adapter_sha256": "7a76c467108ee69ab344c1930a6444323f669aacb981ebdf0ff13d7dc83698e8",
@@ -24,8 +24,8 @@
     "note": "Selected from run 66a5fa70bc804718 on identical 113 Vietnamese GT images (EasyOCR R1 BM25 R@5=0.8722, MRR@10=0.8870, non_empty=100%); PaddleOCR 3.x failed PIR/oneDNN CPU NotImplementedError."
   },
   "retrieval": {
-    "strategy": "r1_ocr_bm25",
-    "mode": "bm25",
+    "strategy": "r2_rrf_hybrid",
+    "mode": "hybrid",
     "top_k": 3,
     "selection_policy": "fixed_k3",
     "rrf_k": 60,
@@ -35,7 +35,11 @@
     "score_ratio_threshold": 0.85,
     "min_images": 1,
     "max_images": 4,
-    "note": "Selected strictly on dev_60 end-to-end V0 QA ANLS (run 66a5fa70bc804718): R1_ocr_bm25 k=3 = 0.5898 > R2_rrf_hybrid k=3 = 0.5700 > R0_global_visual k=3 = 0.4722; fixed_k3 beat k2/k4/adaptive/relevance_aware."
+    "effective_adapter_sha256": "d16fff303c3b59a184df67f9ac7caf0d92b4159d8ad990a9a1dd9a9750abe359",
+    "effective_adapter_run_id": "c1c5f4bf95824476",
+    "rollback_adapter_sha256": "ba3d0ceeb0529ac1c18326e8970f9bf4c8a8df2619a692d3d72b101177c08386",
+    "embedding_generation_tag": "siglip2_r2_info_e2_d16fff30",
+    "note": "Promoted E2 text-tower LoRA (run c1c5f4bf95824476, eval b6dae225f1104c37): strictly improved OpenViIC test T2I (+1.12 pp R@1), I2T (+1.15 pp Hit@1), MSVD-Vi test (+0.57 pp R@1), ViInfo val_300 (+1.28 pp R@1 / +0.75 pp R@5), and frozen_50 visual (+5.00 pp R@1 / +3.00 pp R@5). R2_rrf_hybrid (k=3) beat both R1_ocr_bm25 (0.5704) and visual-only (0.5612) on frozen_50 RAG ANLS (0.5804)."
   },
   "selective": {
     "enabled": true,
@@ -83,12 +87,18 @@
     "inference_timeout_s": 60.0
   },
   "provenance": {
-    "status": "frozen_ai_core_verified",
+    "status": "frozen_ai_core_info_e2_promoted",
     "rag_ablation_run_id": "66a5fa70bc804718",
     "frozen50_regression_run_id": "fd8f07c2d02f43a0",
     "single_t4_opt_run_id": "aa3bc119c80f4dc1",
     "stress_s2_run_id": "f20947f8bfd747df",
     "stress_s3_run_id": "0332c36bfabc4de2",
-    "final_regression_run_id": "ecfe9ba07e944ec4"
+    "final_regression_run_id": "ecfe9ba07e944ec4",
+    "info_smoke_run_id": "556e3f5fa5a34dc8",
+    "info_baseline_e0_run_id": "ea35ae9860ba42f3",
+    "info_train_e1_run_id": "e2e96aca6c7d4a0d",
+    "info_train_e2_run_id": "c1c5f4bf95824476",
+    "info_eval_final_run_id": "b6dae225f1104c37",
+    "selective_revalidation_note": "A2_full weights preserved from dev_60 (df15c3d9...); re-fit recommended on dev_60 when switching live Qdrant index to siglip2_r2_info_e2_d16fff30 because visual similarity score distributions shift slightly (+1-5 pp recall)."
   }
 }

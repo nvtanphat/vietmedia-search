@@ -306,6 +306,24 @@ Six root-cause parity defects were fixed with zero new dependencies, models, or 
 
 ---
 
+## 6.8 Infographic Retrieval Fine-Tuning (`E0 / E1 / E2`, Promoted `E2`)
+
+Initialized strictly from locked `SigLIP-2 SO400M + R2_dual_lora` (`ba3d0cee...`) with **100% frozen vision tower** (`666` tensors, `vision_l2_delta=0.0`), training **text-tower LoRA only** (`3,981,312 / 1,144,007,986` params, `0.35%`) with `MSVD-Vi` replay (`replay_weight=0.5`). `OpenViIC` stayed strictly out of training (zero-shot transfer).
+
+- **Data audit & caching:** `eligible_full` (`16,119` QA, `5,371` paths, `5,369` unique SHA-256, `2` exact dup pairs canonicalized); `0` path/SHA overlap vs `val_300`/`dev_60`/`official_test`; `15,849` multi-positive anchors (`9` generic `>4`-positive queries dropped). 4/4 `EasyOCR@960` shards (`e3e9f0a9`, `b839e50d`, `96f021b4`, `7c9cc7b7`): `5,369/5,369` (`100%` non-empty, `merged sha256=a3598b644bbfa8ea`). Smoke `556e3f5fa5a34dc8`: `fn_leaks=0`, `peak_vram=8,843.8 MB`.
+- **Validation (`lr=2e-5`, `1` epoch, `b_info=24`, `b_msvd=16`, `grad_accum=2`, `seed=42`):**
+  - `E0` (`ea35ae9860ba42f3`): `OpenViIC dev T2I=0.4225`, `I2T=0.1218` (`MRR=0.7065`), `MSVD-Vi dev=0.6468`, `ViInfo val_300 R@1=0.3453 / R@5=0.6478 / MRR=0.6208`.
+  - `E1` (`e2e96aca6c7d4a0d`, random/in-batch, `477.6s`): `OpenViIC dev T2I=0.4231`, `I2T=0.1207` (`MRR=0.7008`), `MSVD-Vi dev=0.6500`, `ViInfo val_300 R@1=0.3575 / R@5=0.6400 / MRR=0.6227`.
+  - **`E2` (`c1c5f4bf95824476`, semantic + OCR-BM25 semi-hard negatives + FN mask + balanced pos/neg loss, `526.6s`):** `OpenViIC dev T2I=0.4322` (`+0.97 pp`, paired `CI95=[+0.0066,+0.0152]`), `I2T=0.1234` (`MRR=0.7129`), `MSVD-Vi dev=0.6543` (`+0.75 pp`), `ViInfo val_300 R@1=0.3581 / R@5=0.6553 / R@10=0.7575 / MRR=0.6318 / P@3=0.3278`.
+- **Held-out Frozen Tests & RAG (`b6dae225f1104c37`, `manifest_ok=True`, `2,472.8s`, `E2` SHA-256 `d16fff303c3b59a184df67f9ac7caf0d92b4159d8ad990a9a1dd9a9750abe359`):**
+  - `OpenViIC test` (zero-shot): T2I `R@1 0.3950 → 0.4062 (+1.12 pp)`, `R@5 0.6271 → 0.6426`, `MRR 0.5032 → 0.5162`; I2T `Hit@1 0.5842 → 0.5957 (+1.15 pp)`, `R@1 0.1169 → 0.1192`, `MRR 0.6864 → 0.6958`.
+  - `MSVD-Vi test`: `R@1 0.6720 → 0.6777 (+0.57 pp)`, `R@5 0.8994 → 0.9017`, `R@10 0.9349 → 0.9371`, `MRR 0.7719 → 0.7745`.
+  - `ViInfo frozen_50` visual retrieval (`86` imgs): `R@1 0.4117 → 0.4617 (+5.00 pp)`, `R@5 0.8267 → 0.8567 (+3.00 pp)`, `R@10 0.9533 → 0.9600`, `MRR 0.7657 → 0.7871`, `AllReq@5 0.7400 → 0.7600`.
+  - `ViInfo frozen_50` RAG (same `Qwen3-VL-8B FullCorpus_final`, `k=3`): `R1_ocr_bm25=0.5704`, `R_visual_winner=0.5612`, **`R2_rrf_winner=0.5804` (`paper=0.5828`)**.
+- **Promotion & rollback:** `E2` promoted via `configs/releases/runtime_policy.json` (`vms-runtime-v2-info-e2-locked`, `embedding_generation_tag=siglip2_r2_info_e2_d16fff30`, auto-versioning `AIRuntime.active_generation` to isolate Qdrant/cache vectors); immutable `release_lock.json` (`R2_dual_lora`, `ba3d0cee...`) preserved as rollback. No WiSE-FT or distillation needed because zero old-task regression occurred. Visual-only `R@5=0.8567` and `RAG ANLS=0.5804` remain honestly below `0.90` / `0.68`.
+
+---
+
 ## 7. Acceptance Thresholds (Pre-Declared, Immutable)
 
 | Domain | Gate | Threshold |

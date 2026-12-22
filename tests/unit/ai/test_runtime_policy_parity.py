@@ -353,6 +353,33 @@ class RuntimePolicyParityTests(unittest.TestCase):
         self.assertNotIn('gate("evidence_recall_at_5_r2"', src)
         self.assertIn('gate(\n            "evidence_recall_at_5_active"', src)
 
+    def test_active_generation_changes_with_embedding_generation_tag(self) -> None:
+        lock_path = REPO_ROOT / "configs/releases/release_lock.json"
+        rp_path = REPO_ROOT / "configs/releases/runtime_policy.json"
+        rt_base = AIRuntime(
+            ServingSettings(
+                release_lock_path=lock_path,
+                runtime_policy_path=None,
+                release_base_dir=REPO_ROOT,
+                ai_verify_adapter_files=False,
+                ai_enable_local_load=False,
+            )
+        )
+        rt_e2 = AIRuntime(
+            ServingSettings(
+                release_lock_path=lock_path,
+                runtime_policy_path=rp_path,
+                release_base_dir=REPO_ROOT,
+                ai_verify_adapter_files=False,
+                ai_enable_local_load=False,
+            )
+        )
+        try:
+            self.assertNotEqual(rt_base.active_generation, rt_e2.active_generation)
+        finally:
+            rt_base.shutdown()
+            rt_e2.shutdown()
+
 
 if __name__ == "__main__":
     unittest.main()

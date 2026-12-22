@@ -89,6 +89,14 @@
       "entrypoint": "offline/kaggle/kernels/training/msvd_siglip2.py",
       "description": "Unified G3/G4 SigLIP-2 dual-tower LoRA trainer & R1-vs-R2 pilot (produced locked R2 adapter 4081c1525ab14172)"
     },
+    "infographic-retrieval-ft": {
+      "state": "implemented",
+      "gate": "G5",
+      "device": "t4",
+      "internet": true,
+      "entrypoint": "offline/kaggle/kernels/training/infographic_siglip2.py",
+      "description": "Focused SigLIP-2 text-tower LoRA infographic retrieval FT from locked R2_dual_lora (E0/smoke/mine_ocr/E1/E2/eval_final)"
+    },
     "video-pooling-ablation": {
       "state": "implemented",
       "gate": "G3",

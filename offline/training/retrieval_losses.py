@@ -30,13 +30,22 @@ def multi_positive_sigmoid_loss(
     logit_scale: Any,
     logit_bias: Any,
     *,
+    pos_mask_override: Any | None = None,
     ignore_mask: Any | None = None,
+    balance_pos_neg: bool = False,
+    pos_loss_weight: float = 0.5,
     max_logit_scale: float = 100.0,
 ) -> dict[str, Any]:
     """Native SigLIP sigmoid contrastive loss supporting rectangular & multi-positive batches.
 
     Computes S = clamp(exp(logit_scale), max=max_logit_scale) * (V @ T^T) + logit_bias
     in FP32 with stable logsigmoid: L = -log(sigmoid(y * S)), where y in {-1, +1}.
+
+    Optional controls for infographic retrieval fine-tuning:
+    - `pos_mask_override`: explicit float32 binary mask (B_v, B_t) supporting union multi-positives.
+    - `ignore_mask`: float32 mask (B_v, B_t) where 1 excludes false-negative/ambiguous pairs.
+    - `balance_pos_neg`: when True, computes weighted average of mean positive and mean negative
+      pair loss (`pos_loss_weight * mean_pos + (1 - pos_loss_weight) * mean_neg`).
     """
     import torch
     import torch.nn.functional as F
@@ -45,6 +54,8 @@ def multi_positive_sigmoid_loss(
         raise ValueError("vision_emb batch size must match vision_media_ids")
     if text_emb.shape[0] != len(text_media_ids):
         raise ValueError("text_emb batch size must match text_media_ids")
+    if not (0.0 < pos_loss_weight < 1.0):
+        raise ValueError(f"pos_loss_weight must be in (0, 1), got {pos_loss_weight}")
 
     with torch.amp.autocast(device_type=vision_emb.device.type, enabled=False):
         v = F.normalize(vision_emb.float(), p=2, dim=-1)
@@ -53,23 +64,45 @@ def multi_positive_sigmoid_loss(
         bias = logit_bias.float()
         logits = scale * (v @ t.T) + bias
 
-        pos_mask = build_positive_mask(vision_media_ids, text_media_ids, logits.device)
+        if pos_mask_override is not None:
+            if tuple(pos_mask_override.shape) != tuple(logits.shape):
+                raise ValueError(
+                    f"pos_mask_override shape {tuple(pos_mask_override.shape)} != logits shape {tuple(logits.shape)}"
+                )
+            pos_mask = pos_mask_override.float().to(logits.device).clamp(min=0.0, max=1.0)
+        else:
+            pos_mask = build_positive_mask(vision_media_ids, text_media_ids, logits.device)
         labels = 2.0 * pos_mask - 1.0  # +1 positive, -1 negative
         per_pair = -F.logsigmoid(labels * logits)
 
         if ignore_mask is not None:
-            valid = (1.0 - ignore_mask.float()).clamp(min=0.0, max=1.0)
-            per_pair = per_pair * valid
-            denom = valid.sum().clamp(min=1.0)
+            if tuple(ignore_mask.shape) != tuple(logits.shape):
+                raise ValueError(
+                    f"ignore_mask shape {tuple(ignore_mask.shape)} != logits shape {tuple(logits.shape)}"
+                )
+            valid = (1.0 - ignore_mask.float().to(logits.device)).clamp(min=0.0, max=1.0)
         else:
-            denom = float(logits.shape[0])
+            valid = torch.ones_like(per_pair)
 
-        loss = per_pair.sum() / denom
-        pos_count = int(pos_mask.sum().item())
+        pos_valid = pos_mask * valid
+        neg_valid = (1.0 - pos_mask) * valid
+        pos_count_f = pos_valid.sum()
+        neg_count_f = neg_valid.sum()
+
+        if balance_pos_neg:
+            pos_term = (per_pair * pos_valid).sum() / pos_count_f.clamp(min=1.0)
+            neg_term = (per_pair * neg_valid).sum() / neg_count_f.clamp(min=1.0)
+            loss = pos_loss_weight * pos_term + (1.0 - pos_loss_weight) * neg_term
+        elif ignore_mask is not None:
+            loss = (per_pair * valid).sum() / valid.sum().clamp(min=1.0)
+        else:
+            loss = per_pair.sum() / float(logits.shape[0])
+
         return {
             "loss": loss,
-            "pos_count": pos_count,
-            "pair_count": int(logits.numel()),
+            "pos_count": int(pos_count_f.item()),
+            "neg_count": int(neg_count_f.item()),
+            "pair_count": int(valid.sum().item()),
             "logit_scale_eff": float(scale.detach().item()),
         }
 
