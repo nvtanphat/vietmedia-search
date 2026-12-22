@@ -53,11 +53,24 @@
 - Git history/tag và artifact versioned là nơi lưu lịch sử và rollback; không lưu code backup lẫn trong source. Không xóa baseline/reference evaluator bắt buộc theo đặc tả benchmark, migration đang cần hoặc artifact phải lưu để tái lập; các trường hợp đó phải có vai trò rõ ràng và lý do giữ.
 - Không thay thế chỉ vì code mới hơn. Nếu chưa chứng minh tốt hơn, giữ baseline ổn định, đánh dấu candidate trong thí nghiệm và chưa promote.
 
-### 2.6. Definition of done cho mọi thay đổi
+#### 2.6. Definition of done cho mọi thay đổi
 
 - Contract rõ, code sạch, naming và folder structure nhất quán.
 - Tests/linters liên quan đã chạy; lỗi được xử lý tại nguyên nhân gốc; không có hack theo sample, leakage hoặc regression chưa giải thích.
 - Nếu đổi model/thuật toán: có evidence so sánh theo đúng split, metric, cost/latency và gate; không công bố số liệu chưa chạy.
 - Xóa implementation và dependency thừa sau khi migrate; cập nhật docs/config/entrypoint; báo rõ giả định, test chưa chạy và blocker.
 - Review diff cuối: không mở rộng scope, không tạo file thừa hoặc duplicate logic, không làm hỏng Kaggle workflow và reproducibility.
+
+## 3. Chính sách kích hoạt Agent Skills (`.agents/skills/`)
+
+Chỉ kích hoạt skill **thực sự liên quan** đến tác vụ hiện tại; không load toàn bộ 6 skills cho mọi task (progressive disclosure). Mỗi skill có file `PROVENANCE.txt` và license gốc:
+
+| Tác vụ | Skill kích hoạt | Ranh giới / Lưu ý |
+|---|---|---|
+| Bug phức tạp, test fail, behavior bất thường | `systematic-debugging` | Tái hiện và xác định root cause trước khi sửa |
+| Nghiên cứu paper, so sánh kỹ thuật / tài liệu | `literature-review` | Không chạy `scripts/generate_schematic*.py` (dùng OpenRouter API trả phí) |
+| Kiểm định thiết kế thí nghiệm, leakage, thống kê | `scientific-critical-thinking` | Rà soát bias, confounder, sai lầm thống kê |
+| Thiết kế/sửa AI Core, RAG, eval, serving, parity | `production-ai-engineering` | Chỉ đọc `references/*.md` đúng domain đang làm |
+| Lệnh Kaggle CLI, dataset, kernel, quota, logs | `kaggle-cli` | GPU workload chạy qua `offline/kaggle/cli.py`; không log API key |
+| Trước khi báo hoàn tất / PASS / commit / PR | `verification-before-completion` | Luôn có output kiểm chứng thực tế trước mọi khẳng định |
 

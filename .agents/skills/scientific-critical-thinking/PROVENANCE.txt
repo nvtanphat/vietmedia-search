@@ -1,0 +1,6 @@
+skill: scientific-critical-thinking
+upstream_repo: https://github.com/K-Dense-AI/scientific-agent-skills
+upstream_path: skills/scientific-critical-thinking
+commit_sha: e4e38c16181e688f379e7fbe287a9fae882b447d
+license: MIT
+copied_at_local_date: 2026-12-22

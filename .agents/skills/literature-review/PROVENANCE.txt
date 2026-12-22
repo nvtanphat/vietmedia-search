@@ -1,0 +1,7 @@
+skill: literature-review
+upstream_repo: https://github.com/K-Dense-AI/scientific-agent-skills
+upstream_path: skills/literature-review
+commit_sha: e4e38c16181e688f379e7fbe287a9fae882b447d
+license: MIT
+copied_at_local_date: 2026-12-22
+security_note: scripts/generate_schematic.py and scripts/generate_schematic_ai.py read OPENROUTER_API_KEY (env or .env) and send requests to openrouter.ai. Preserved verbatim for upstream fidelity; DO NOT execute them in this repo (no paid external APIs / confidentiality policy).

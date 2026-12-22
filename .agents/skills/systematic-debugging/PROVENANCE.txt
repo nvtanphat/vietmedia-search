@@ -1,0 +1,6 @@
+skill: systematic-debugging
+upstream_repo: https://github.com/obra/superpowers
+upstream_path: skills/systematic-debugging
+commit_sha: 522986dabe61efd8bee711a6ffe30df679cf6195
+license: MIT
+copied_at_local_date: 2026-12-22

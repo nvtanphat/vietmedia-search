@@ -1,0 +1,6 @@
+skill: kaggle-cli
+upstream_repo: https://github.com/Kaggle/kaggle-cli
+upstream_path: skills
+commit_sha: a734c03c8009466d8cfeb6a5a380c2c7d14ad14e
+license: Apache-2.0
+copied_at_local_date: 2026-12-22
