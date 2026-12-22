@@ -31,7 +31,7 @@
       "device": "t4",
       "internet": true,
       "entrypoint": "offline/kaggle/kernels/smoke/serving.py",
-      "description": "Unified Production AI Regression Suite on T4 (isolation, corruption guards, image/video retrieval, QA-S/QA-C0, parity, backpressure, cleanup)"
+      "description": "Unified Production AI Validation Suite on T4 (VMS_VALIDATION_MODE=smoke|full_retrieval|rag_and_profile|stress)"
     },
     "qa-smoke": {
       "state": "implemented",

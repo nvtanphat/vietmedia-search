@@ -118,6 +118,11 @@ class AIRuntime:
         self._retrieval: SiglipRetrievalEncoder | None = None
         self._qa: Qwen3VLAdapter | None = None
         self._text_cache = TextEmbeddingCache(max_size=512)
+        self._tls = threading.local()
+
+    def last_call_timing(self) -> dict[str, float]:
+        """Return queue_wait_ms and exec_ms measured for this thread's most recent runtime call."""
+        return dict(getattr(self._tls, "last_timing", {"queue_wait_ms": 0.0, "exec_ms": 0.0, "total_ms": 0.0}))
 
     @property
     def active_generation(self) -> str:
@@ -153,7 +158,8 @@ class AIRuntime:
 
     def _run_bounded(self, fn: Callable[[], T], timeout_s: float | None = None) -> T:
         budget = timeout_s if timeout_s is not None else self.settings.ai_inference_timeout_s
-        deadline = time.monotonic() + budget
+        t_enter = time.monotonic()
+        deadline = t_enter + budget
         max_total = self._max_concurrency + self._max_queue
 
         with self._admit_cond:
@@ -179,11 +185,16 @@ class AIRuntime:
             # Promote atomically from queued -> inflight before releasing condition lock.
             self._queued -= 1
             self._inflight += 1
+            queue_wait_ms = (time.monotonic() - t_enter) * 1000.0
+
+        exec_holder: dict[str, float] = {"exec_ms": 0.0}
 
         def _invoke() -> T:
+            t_exec0 = time.monotonic()
             try:
                 return fn()
             finally:
+                exec_holder["exec_ms"] = (time.monotonic() - t_exec0) * 1000.0
                 with self._admit_cond:
                     self._inflight -= 1
                     self._admit_cond.notify()
@@ -193,11 +204,22 @@ class AIRuntime:
         if remaining <= 0.0:
             # Best-effort cancel if still unstarted; otherwise _invoke releases slot when done.
             future.cancel()
+            self._tls.last_timing = {
+                "queue_wait_ms": round(queue_wait_ms, 2),
+                "exec_ms": round(exec_holder["exec_ms"], 2),
+                "total_ms": round((time.monotonic() - t_enter) * 1000.0, 2),
+            }
             raise InferenceTimeoutError(f"Inference deadline expired before execution ({budget:.1f}s)")
         try:
             return future.result(timeout=remaining)
         except TimeoutError as exc:
             raise InferenceTimeoutError(f"Inference timed out after {budget:.1f}s") from exc
+        finally:
+            self._tls.last_timing = {
+                "queue_wait_ms": round(queue_wait_ms, 2),
+                "exec_ms": round(exec_holder["exec_ms"], 2),
+                "total_ms": round((time.monotonic() - t_enter) * 1000.0, 2),
+            }
 
     def queue_stats(self) -> dict[str, int]:
         with self._admit_cond:
@@ -231,6 +253,7 @@ class AIRuntime:
         cache_key = TextEmbeddingCache.make_key(self.active_generation, normed)
         cached = self._text_cache.get(cache_key)
         if cached is not None:
+            self._tls.last_timing = {"queue_wait_ms": 0.0, "exec_ms": 0.0, "total_ms": 0.0}
             return cached, True
         vec = self._run_bounded(lambda: self.retrieval_encoder().encode_texts([query_vi])[0])
         self._text_cache.put(cache_key, vec)

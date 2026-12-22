@@ -72,13 +72,19 @@ class Qwen3VLAdapter:
         self.processor = AutoProcessor.from_pretrained(
             self.config.model_id, revision=self.config.processor_revision
         )
+        # Respect single-GPU placement when CUDA_VISIBLE_DEVICES restricts visibility to one GPU.
+        # On 1x T4, device_map={"": 0} avoids accidental CPU offloading inside Transformers/accelerate.
+        if torch.cuda.is_available() and torch.cuda.device_count() == 1:
+            device_map: Any = {"": 0}
+        else:
+            device_map = "auto"
         base_model = Qwen3VLForConditionalGeneration.from_pretrained(
             self.config.model_id,
             revision=self.config.model_revision,
             quantization_config=bnb_config,
             dtype=compute_dtype,
             attn_implementation=self.config.attn_implementation,
-            device_map="auto",
+            device_map=device_map,
         )
         if adapter_path is not None:
             from peft import PeftModel  # type: ignore[import-not-found]
