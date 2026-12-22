@@ -19,7 +19,7 @@ from typing import Any, Callable, Generic, TypeVar
 
 T = TypeVar("T")
 
-VALID_POLICIES = frozenset({"bounded_fifo", "deadline_admission", "edf_dual_lane"})
+VALID_POLICIES = frozenset({"bounded_fifo", "deadline_admission", "edf_dual_lane", "cost_aware_deadline"})
 
 
 class InferenceTimeoutError(TimeoutError):
@@ -38,66 +38,97 @@ class InferenceQueueFullError(RuntimeError):
 class RequestCostSpec:
     """Features used to predict single-T4 execution time without GT leakage."""
 
-    task_kind: str = "retrieval_text"  # retrieval_text | retrieval_image | qa_single | qa_multi | qa_verify
+    task_kind: str = "retrieval_text"  # generic | retrieval_text | retrieval_image | qa_single | qa_multi | qa_verify
     num_images: int = 0
+    crop_count: int = 0
+    input_text_tokens: int = 0
+    visual_tokens: int = 0
     total_pixels: int = 0
     max_new_tokens: int = 0
 
 
 class RequestCostModel:
-    """Conservative P95-biased linear cost model with online EMA refinement (Clockwork-style)."""
+    """Conservative quantile-based latency estimator (Clockwork/DistServe/Tempo style).
 
-    # Default Tesla T4 priors seeded from measured single-T4 profiling (ba353ef255ca4caa & 6ff4c9f8fc6a4244).
+    Combines operation-level prefill/decode priors with rolling per-task empirical P90/P95
+    quantiles rather than trusting naive averages.
+    """
+
+    # Default Tesla T4 priors seeded from measured single-T4 profiling (0a51533db3374c6b).
     _DEFAULT_BASE_MS: dict[str, float] = {
         "generic": 20.0,
-        "retrieval_text": 45.0,
-        "retrieval_image": 160.0,
-        "qa_single": 3200.0,
-        "qa_multi": 5500.0,
-        "qa_verify": 1600.0,
+        "retrieval_text": 38.0,
+        "retrieval_image": 120.0,
+        "qa_single": 3100.0,
+        "qa_multi": 4800.0,
+        "qa_verify": 2150.0,
     }
 
-    def __init__(self, safety_margin: float = 1.15, ema_alpha: float = 0.25) -> None:
+    def __init__(self, safety_margin: float = 1.15, ema_alpha: float = 0.25, quantile: float = 0.90, window: int = 64) -> None:
         self._lock = threading.Lock()
         self._safety_margin = max(1.0, float(safety_margin))
         self._ema_alpha = min(1.0, max(0.01, float(ema_alpha)))
+        self._quantile = min(0.99, max(0.50, float(quantile)))
+        self._window = max(8, int(window))
         self._base_ms: dict[str, float] = dict(self._DEFAULT_BASE_MS)
+        self._history: dict[str, deque[float]] = {}
         self._obs_count: dict[str, int] = {}
 
     def predict_ms(self, spec: RequestCostSpec) -> float:
         with self._lock:
-            base = self._base_ms.get(spec.task_kind, 3200.0)
+            hist = self._history.get(spec.task_kind)
+            if hist and len(hist) >= 5:
+                vals = sorted(hist)
+                q_idx = min(len(vals) - 1, int(self._quantile * len(vals)))
+                base = max(vals[q_idx], self._base_ms.get(spec.task_kind, vals[q_idx]) * 0.85)
+            else:
+                base = self._base_ms.get(spec.task_kind, 3100.0)
             margin = self._safety_margin
+
         extra = 0.0
         if spec.task_kind.startswith("qa_"):
-            # Scale gently with image count and pixel budget only when above single-image baseline.
+            # Explicit prefill (visual + text tokens) and decode budget components.
+            if spec.visual_tokens > 1000:
+                extra += 0.9 * (spec.visual_tokens - 1000)
+            elif spec.total_pixels > 1_000_000:
+                extra += 0.0005 * (spec.total_pixels - 1_000_000)
+            if spec.input_text_tokens > 256:
+                extra += 0.4 * (spec.input_text_tokens - 256)
             if spec.num_images > 1:
-                extra += 450.0 * (spec.num_images - 1)
-            if spec.total_pixels > 1_000_000:
-                extra += 0.0004 * (spec.total_pixels - 1_000_000)
+                extra += 350.0 * (spec.num_images - 1)
+            if spec.crop_count > 0:
+                extra += 220.0 * spec.crop_count
             if spec.max_new_tokens > 64:
-                extra += 18.0 * min(spec.max_new_tokens - 64, 256)
+                extra += 14.0 * min(spec.max_new_tokens - 64, 256)
         elif spec.task_kind == "retrieval_image" and spec.num_images > 1:
-            extra += 140.0 * (spec.num_images - 1)
+            extra += 85.0 * (spec.num_images - 1)
         return round((base + extra) * margin, 2)
 
     def observe(self, spec: RequestCostSpec, actual_exec_ms: float) -> None:
         if actual_exec_ms <= 0.0:
             return
         with self._lock:
+            hist = self._history.setdefault(spec.task_kind, deque(maxlen=self._window))
+            hist.append(float(actual_exec_ms))
             prev = self._base_ms.get(spec.task_kind, actual_exec_ms)
             n = self._obs_count.get(spec.task_kind, 0) + 1
             alpha = self._ema_alpha if n > 3 else 0.5
-            # Asymmetric update: react faster upward to protect SLOs, decay slower downward.
             eff_alpha = min(0.6, alpha * 1.6) if actual_exec_ms > prev else alpha
             self._base_ms[spec.task_kind] = round((1.0 - eff_alpha) * prev + eff_alpha * actual_exec_ms, 2)
             self._obs_count[spec.task_kind] = n
 
     def snapshot(self) -> dict[str, Any]:
         with self._lock:
+            q_ms = {}
+            for k, hist in self._history.items():
+                if hist:
+                    vals = sorted(hist)
+                    q_ms[k] = round(vals[min(len(vals) - 1, int(self._quantile * len(vals)))], 2)
             return {
                 "safety_margin": self._safety_margin,
+                "quantile": self._quantile,
                 "estimated_base_ms": dict(self._base_ms),
+                "empirical_quantile_ms": q_ms,
                 "observations": dict(self._obs_count),
             }
 
@@ -135,6 +166,8 @@ class DeadlineScheduler:
         anti_starvation_max_retrieval: int = 4,
         cost_model: RequestCostModel | None = None,
         enable_cooperative_cancel: bool = True,
+        memory_probe: Callable[[], float] | None = None,
+        max_memory_reserved_ratio: float = 0.90,
     ) -> None:
         if policy not in VALID_POLICIES:
             raise ValueError(f"Unsupported scheduler policy={policy!r}; expected {sorted(VALID_POLICIES)}")
@@ -144,6 +177,8 @@ class DeadlineScheduler:
         self.anti_starvation_max_retrieval = max(1, int(anti_starvation_max_retrieval))
         self.cost_model = cost_model or RequestCostModel()
         self.enable_cooperative_cancel = bool(enable_cooperative_cancel)
+        self._memory_probe = memory_probe
+        self._max_memory_reserved_ratio = float(max_memory_reserved_ratio)
 
         self._cond = threading.Condition()
         self._fifo_queue: deque[_ScheduledTask[Any]] = deque()
@@ -181,8 +216,11 @@ class DeadlineScheduler:
         for t in self._workers:
             t.start()
 
+    def _is_dual_lane(self) -> bool:
+        return self.policy in ("edf_dual_lane", "cost_aware_deadline")
+
     def _queued_count_locked(self) -> int:
-        if self.policy == "edf_dual_lane":
+        if self._is_dual_lane():
             return len(self._retrieval_queue) + len(self._qa_queue)
         return len(self._fifo_queue)
 
@@ -192,7 +230,7 @@ class DeadlineScheduler:
         for t_start, t_est_ms in self._inflight_started_at.values():
             elapsed_ms = (now - t_start) * 1000.0
             est += max(5.0, t_est_ms - elapsed_ms)
-        if self.policy == "edf_dual_lane":
+        if self._is_dual_lane():
             if lane == "retrieval":
                 est += sum(t.estimated_exec_ms for t in self._retrieval_queue)
             else:
@@ -203,7 +241,7 @@ class DeadlineScheduler:
         return est / max(1, self.max_concurrency)
 
     def _pop_next_locked(self) -> _ScheduledTask[Any] | None:
-        if self.policy != "edf_dual_lane":
+        if not self._is_dual_lane():
             if not self._fifo_queue:
                 return None
             return self._fifo_queue.popleft()
@@ -298,14 +336,17 @@ class DeadlineScheduler:
         cost_spec: RequestCostSpec | None = None,
         timeout_s: float = 60.0,
         cancel_event: threading.Event | None = None,
+        offered_at: float | None = None,
     ) -> tuple[T, dict[str, Any]]:
-        """Submit work with exact-once slot ownership; returns `(result, timing_dict)`."""
+        """Submit work with exact-once slot ownership; queue wait is measured from true `offered_at`."""
         if lane not in ("retrieval", "qa"):
             raise ValueError(f"Invalid lane={lane!r}")
         spec = cost_spec or RequestCostSpec(task_kind="generic")
         est_ms = self.cost_model.predict_ms(spec)
         budget_s = max(0.001, float(timeout_s))
-        t_enter = time.monotonic()
+        now = time.monotonic()
+        # Measure queue wait and deadline strictly from actual offered arrival time when supplied.
+        t_enter = float(offered_at) if offered_at is not None else now
         deadline = t_enter + budget_s
         max_total = self.max_concurrency + self.max_queue
         caller_cancel = cancel_event if cancel_event is not None else threading.Event()
@@ -318,6 +359,17 @@ class DeadlineScheduler:
                 reason = self._fail_closed_reason or "shutting_down"
                 raise InferenceQueueFullError(f"AI runtime unavailable: {reason}", reason=reason)
 
+            # Memory-aware admission for heavy QA requests under cost_aware_deadline (S3).
+            if self.policy == "cost_aware_deadline" and lane == "qa" and self._memory_probe is not None:
+                mem_ratio = float(self._memory_probe())
+                if mem_ratio >= self._max_memory_reserved_ratio:
+                    self._counters["rejected_capacity"] += 1
+                    self._counters["slo_missed"] += 1
+                    raise InferenceQueueFullError(
+                        f"Memory-aware admission rejected (reserved_ratio={mem_ratio:.3f} >= {self._max_memory_reserved_ratio:.3f})",
+                        reason="memory_pressure",
+                    )
+
             queued_now = self._queued_count_locked()
             if self._inflight + queued_now >= max_total:
                 self._counters["rejected_capacity"] += 1
@@ -327,15 +379,15 @@ class DeadlineScheduler:
                     reason="capacity_full",
                 )
 
-            if self.policy in ("deadline_admission", "edf_dual_lane"):
+            if self.policy in ("deadline_admission", "edf_dual_lane", "cost_aware_deadline"):
                 est_wait_ms = self._estimate_wait_ms_locked(lane)
-                remaining_ms = budget_s * 1000.0
-                # Only reject when predicted completion clearly violates caller's deadline budget.
+                remaining_ms = max(0.0, (deadline - now) * 1000.0)
+                # Only reject when predicted completion violates remaining caller deadline budget.
                 if est_wait_ms + est_ms > remaining_ms:
                     self._counters["rejected_deadline"] += 1
                     self._counters["slo_missed"] += 1
                     raise InferenceQueueFullError(
-                        f"Deadline admission rejected (est_wait={est_wait_ms:.0f}ms + est_exec={est_ms:.0f}ms > budget={remaining_ms:.0f}ms)",
+                        f"Deadline admission rejected (est_wait={est_wait_ms:.0f}ms + est_exec={est_ms:.0f}ms > rem={remaining_ms:.0f}ms)",
                         reason="deadline_admission_rejected",
                     )
 
@@ -351,7 +403,7 @@ class DeadlineScheduler:
                 fn=fn,
                 cancel_event=caller_cancel,
             )
-            if self.policy == "edf_dual_lane":
+            if self._is_dual_lane():
                 if lane == "retrieval":
                     self._retrieval_queue.append(task)
                 else:
@@ -373,7 +425,7 @@ class DeadlineScheduler:
                 started = task.started
                 # If still queued (never started), remove cleanly so it cannot run uselessly later.
                 if not started:
-                    if self.policy == "edf_dual_lane":
+                    if self._is_dual_lane():
                         q = self._retrieval_queue if lane == "retrieval" else self._qa_queue
                         if task in q:
                             q.remove(task)
@@ -435,8 +487,8 @@ class DeadlineScheduler:
 
     def queue_stats(self) -> dict[str, Any]:
         with self._cond:
-            q_ret = len(self._retrieval_queue) if self.policy == "edf_dual_lane" else 0
-            q_qa = len(self._qa_queue) if self.policy == "edf_dual_lane" else len(self._fifo_queue)
+            q_ret = len(self._retrieval_queue) if self._is_dual_lane() else 0
+            q_qa = len(self._qa_queue) if self._is_dual_lane() else len(self._fifo_queue)
             return {
                 "policy": self.policy,
                 "inflight": self._inflight,
@@ -462,7 +514,7 @@ class DeadlineScheduler:
             # Fail any waiting queued requests cleanly instead of leaving callers hung.
             pending = (
                 list(self._retrieval_queue) + list(self._qa_queue)
-                if self.policy == "edf_dual_lane"
+                if self._is_dual_lane()
                 else list(self._fifo_queue)
             )
             self._retrieval_queue.clear()

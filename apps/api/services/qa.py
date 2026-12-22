@@ -143,7 +143,8 @@ def execute_grounded_qa(
             images=images,
             evidence=evidence,
             qa_mode=qa_mode,
-            annotated_relevant_sources={e.source_image_id for e in evidence},
+            # Production API never fabricates ground-truth relevance from supplied evidence IDs.
+            annotated_relevant_sources=None,
         )
         out_status = resp.status
         out_answer = resp.answer_vi

@@ -224,3 +224,33 @@ class TestDeadlineScheduler(unittest.TestCase):
         )
         self.assertEqual(r.status_code, 200)
         self.assertIsNone(seen["annotated_relevant_sources"])
+
+    def test_cost_aware_memory_pressure_and_offered_at_lag(self) -> None:
+        sched = DeadlineScheduler(
+            policy="cost_aware_deadline",
+            max_concurrency=1,
+            max_queue=4,
+            memory_probe=lambda: 0.95,
+            max_memory_reserved_ratio=0.90,
+        )
+        try:
+            with self.assertRaises(InferenceQueueFullError) as ctx:
+                sched.submit(
+                    lambda _ev: "heavy",
+                    lane="qa",
+                    cost_spec=RequestCostSpec(task_kind="qa_multi", num_images=3, crop_count=1, visual_tokens=1200),
+                    timeout_s=30.0,
+                )
+            self.assertEqual(ctx.exception.reason, "memory_pressure")
+            # Retrieval remains unaffected by QA memory-pressure guard.
+            val, tm = sched.submit(
+                lambda _ev: "ok_ret",
+                lane="retrieval",
+                cost_spec=RequestCostSpec(task_kind="retrieval_text"),
+                timeout_s=10.0,
+                offered_at=time.monotonic() - 0.15,
+            )
+            self.assertEqual(val, "ok_ret")
+            self.assertGreaterEqual(tm["queue_wait_ms"], 100.0)
+        finally:
+            sched.shutdown()

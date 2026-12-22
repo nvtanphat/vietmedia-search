@@ -24,7 +24,8 @@ Upstream model revisions are pinned in [configs/models.json](configs/models.json
 
 - **Retrieval:** `google/siglip2-so400m-patch14-384` (`e8e487298228002f3d8a82e0cd5c8ea9c567f57f`) — `padding="max_length"`, `max_length=64`, `lowercase=True`, `float16`, `batch_size=32`, `embedding_dim=1152`, video `4` uniform frames + `mean` pooling, `cosine_exact`.
 - **Multimodal QA:** `Qwen/Qwen3-VL-8B-Instruct` (`0c351dd01ed87e9c1b53cbc748cba10e6187ff3b`) — HF Transformers, BitsAndBytes 4-bit NF4, double quant, `float16` compute, `sdpa`, frozen vision encoder, language-only LoRA (`r=16`, `alpha=32`, `dropout=0.05`, `batch_size=1`, `max_new_tokens=256`, `temperature=0.0`).
-- **Locked QA inference preprocessing:** dynamic resolution with shared `1.2M` total pixel budget (`per_image_min=200,704`, `per_image_max=1,003,520`, snapped to `28px` patch grid) and `response_strategy="option_c_direct_wrapper"`.
+- **Locked QA inference preprocessing:** dynamic resolution with shared `1.2M` total pixel budget (`per_image_min=200,704`, `per_image_max=1,003,520`, snapped to Qwen3-VL's true `32px` grid: `patch_size=16 × spatial_merge_size=2`) and `response_strategy="option_c_direct_wrapper"`.
+- **Single-T4 serving default:** `DeadlineScheduler` with `cost_aware_deadline` (`S3`, quantile latency estimator + memory-aware admission + cooperative generation cancellation). Sustained `1,051.6s` T4 stress: `0` timeouts / `0` failures across all 6 stages, `c ≤ 4` `228/228 = 100%`, memory growth `1.42%`, peak reserved VRAM `69.46%`, shutdown freed `99.78%`.
 - **Locked LoRA adapter (`FullCorpus_final`, `16,119` QA) SHA-256:** `7a76c467108ee69ab344c1930a6444323f669aacb981ebdf0ff13d7dc83698e8` (rollback `ExpA_final`: `a47564ae1f3814f2b18e3a7b9e919fc194a7b81d6f6fc0de8df6a3e915b43834`, `E1`: `3543de5197f5c82b79d4e75a582340185dfe3c33061e2884894f8dbaa404064a`).
 - **Datasets (3 approved):**
   1. `UIT-OpenViIC` — Vietnamese image retrieval (`9,044` train / `2,006` dev / `2,001` test images).
@@ -146,9 +147,9 @@ src/vietmedia/          # Pure production AI runtime (zero offline/training/eval
   config.py             # ReleaseLock, RetrievalConfig, QAConfig, LoRAAdapterSpec, GateResult
   grounding.py          # EvidenceItem, QAClaim, GroundingAudit, citation validation
   perception.py         # ffprobe/OpenCV probe, shot boundaries, adaptive keyframes, OCR/ASR adapters
-  retrieval/            # engine.py, hybrid.py (BM25 + RRF + routing), siglip.py (SiglipRetrievalEncoder)
-  qa/                   # contracts.py, preprocessing.py, pipeline.py, qwen.py (Qwen3VLAdapter), rag.py
-  serving/              # scheduler.py (DeadlineScheduler), runtime.py (AIRuntime), client.py, app.py
+  retrieval/            # engine.py, hybrid.py (BM25 + RRF + numeric tokenize_vi), hierarchical.py, siglip.py
+  qa/                   # contracts.py, preprocessing.py (32px Qwen3-VL grid), pipeline.py, qwen.py, rag.py, evidence_qa.py
+  serving/              # scheduler.py (DeadlineScheduler S0-S3), runtime.py (AIRuntime), client.py, app.py
 offline/                # Strictly excluded from production Docker images via .dockerignore & COPY rules
   datasets/             # audit.py, corpus_manifest.py, qlora_corpus.py
   training/             # engine.py, qlora.py, qlora_config.py, checkpoint.py, unseen_corpus.py, retrieval_losses.py, temporal.py

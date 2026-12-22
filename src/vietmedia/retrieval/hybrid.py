@@ -6,14 +6,17 @@ import re
 import unicodedata
 from collections import Counter, defaultdict
 
-_TOKEN_RE = re.compile(r"\w+", re.UNICODE)
+# Preserve Vietnamese diacritics, numeric decimals (10,5 / 10.5), percentages (10,5%), and ratios/units (km/h).
+_TOKEN_RE = re.compile(r"\d+(?:[.,]\d+)+%?(?:/[^\s,;()]+)?|\d+%|\w+(?:/\w+)*", re.UNICODE)
+_DECIMAL_COMMA_RE = re.compile(r"(\d),(\d)")
 _QA_PREFIXES = ("bao nhiêu", "khi nào", "ai ", "ở đâu", "tại sao", "như thế nào", "có phải", "so sánh", "tăng hay giảm")
 _VIDEO_HINTS = ("video", "clip", "đoạn", "cảnh", "đang chạy", "đang nấu", "đang đi", "thứ hai")
 
 
 def tokenize_vi(text: str) -> list[str]:
-    """Syllable-level Vietnamese tokenization preserving Unicode NFC diacritics."""
+    """Syllable-level Vietnamese tokenization preserving diacritics, numbers, decimals, %, and units."""
     nfc = unicodedata.normalize("NFC", text).lower()
+    nfc = _DECIMAL_COMMA_RE.sub(r"\1.\2", nfc)
     return _TOKEN_RE.findall(nfc)
 
 

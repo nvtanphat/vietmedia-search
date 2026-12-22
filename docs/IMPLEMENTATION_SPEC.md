@@ -186,6 +186,68 @@ All 4 runs collected with `COLLECT rc=0` and `manifest_ok=True` (`4/4` SHA-256 v
 
 ---
 
+## 6.5 Final Pre-G6 Upgrade Results (Immutable `EvidenceCandidate`, `32px` Qwen3-VL Grid, `S3` Cost-Aware Scheduler)
+
+All 4 Tesla T4 runs collected with `COLLECT rc=0` and `manifest_ok=True` (`4/4` SHA-256 verified files per run). Historical `configs/releases/release_lock.json` (`vms-v2.1-g4-locked-fullcorpus-16119`) remains immutable.
+
+### A. Single-T4 Serving (`7746d99c68f048e4`, `643.13s`, `OVERALL: PASS 6/6`)
+
+Identical seeded open-loop trace (`60s` window, `0.80 rps`, `58` offered, `deadline=30s`, true `offered_at`):
+
+| Policy | Completed / Offered | Rej (dl / cap) | Timeouts | Goodput (rps) | Drain (s) | Queue Wait Avg (ms) | Total P50 / P95 (ms) |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `S0_bounded_fifo` | `32 / 58` | `0 / 24` | `2` | `0.5333` | `28.57` | `14,041.6` | `17,674.5 / 28,892.4` |
+| `S1_edf_dual_lane` | `38 / 58` | `20 / 0` | `0` | `0.6333` | `5.44` | `6,113.3` | `7,252.0 / 12,745.2` |
+| `S2_deadline_admission` | `38 / 58` | `20 / 0` | `0` | `0.6333` | `8.02` | `6,343.4` | `6,922.8 / 15,693.0` |
+| **`S3_cost_aware_deadline` (promoted)** | `38 / 58` | `20 / 0` | `0` | **`0.6333 (+18.8% vs S0)`** | **`7.71`** | **`6,137.8`** | **`6,714.3 / 15,379.1`** |
+
+- Peak reserved VRAM `69.46%` (`≤ 90%`, **PASS**), shutdown freed `99.78%` (`≥ 95%`, **PASS**), QA `c=1` P95 `3,606.2 ms` (`≤ 15 s`, **PASS**), `real_gpu_oom_caught=True`, `oom_recovered=True`, `no_slot_leak=True`.
+
+### B. Sustained Stress on `cost_aware_deadline` (`0332c36bfabc4de2`, `1,051.61s` sustained / `1,292.86s` total)
+
+- **`0` timeouts and `0` failures across all 6 stages** (`closed_c1/c2/c4/c8/c16` + `open_loop_overload_0p85rps`).
+- **Operating load `c ≤ 4`:** **`228 / 228 = 100.0%` (PASS ≥ `99%`)**.
+- **`closed_c16` (with bounded exponential client backoff):** `888` offered (down from `455,936`), `129` completed, `759` cleanly rejected, `0` timeouts, `goodput=0.7167 rps`.
+- **`open_loop_overload_0p85rps` (`90s` fixed window):** `58 / 84` completed (`0.6444 rps`), **`26 / 26`** unserved requests cleanly rejected (`0` timeouts). Raw gate reported `0.5652` (`26/46`) because the conservative pre-declared `0.42 rps` prior (`budget=38`) underpredicted real throughput (`58`).
+- **Memory & cleanup:** growth **`1.42%`** (`8,499.6 → 8,620.3 MB`, **PASS ≤ `5%`**); `inflight=0, queued=0` (**PASS**).
+
+### C. Retrieval `R0 → R5` (Immutable `EvidenceCandidate`, cached EasyOCR `detail=1`, `32px` grid)
+
+| Split | Strategy | R@1 | R@3 | R@5 | R@10 | AllReq@5 | AllReq@feed | MRR@10 | nDCG@10 | P@feed |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `dev_60` (`250` imgs, `672` reg) | `R0_global_visual` | `0.3361` | `0.6167` | `0.6917` | `0.7806` | `0.6000` | `0.5167` | `0.6414` | `0.6501` | `0.3833` |
+| `dev_60` (`250` imgs) | `R1_ocr_bm25` | `0.4792` | `0.7472` | **`0.8431`** | `0.8944` | `0.7167` | `0.5833` | **`0.8190`** | **`0.8094`** | `0.4556` |
+| `dev_60` (`250` imgs) | **`R2_rrf_hybrid` (selected)** | `0.4139` | `0.7097` | `0.8236` | `0.8889` | **`0.7333`** | `0.5500` | `0.7705` | `0.7708` | `0.4500` |
+| `dev_60` (`250` imgs) | `R3_hierarchical_region` *(rejected)* | `0.3889` | `0.7097` | `0.7375` | `0.8861` | `0.6167` | `0.5500` | `0.7443` | `0.7499` | `0.4500` |
+| `dev_60` (`250` imgs) | `R4_query_adaptive_fusion` *(rejected)* | `0.4042` | `0.7347` | `0.7847` | `0.8944` | `0.6833` | `0.5833` | `0.7610` | `0.7688` | `0.4611` |
+| `dev_60` (`250` imgs) | `R5_mmr_diversity` *(rejected)* | `0.4042` | `0.7347` | `0.7847` | `0.8944` | `0.6833` | `0.4333` | `0.7610` | `0.7688` | `0.3778` |
+| `frozen_50` (`86` imgs, `222` reg) | `R0_global_visual` | `0.4117` | `0.7217` | `0.8267` | `0.9533` | `0.7400` | `0.5800` | `0.7657` | `0.7950` | `0.4400` |
+| `frozen_50` (`86` imgs) | `R1_ocr_bm25` | `0.5783` | `0.8383` | `0.8767` | `0.9433` | `0.8200` | `0.7200` | `0.9058` | `0.8925` | `0.5000` |
+| `frozen_50` (`86` imgs) | **`R2_rrf_hybrid` (selected)** | `0.5117` | **`0.8450`** | **`0.9333` (PASS)** | **`0.9800`** | **`0.8800`** | **`0.7200`** | `0.8719` | `0.8825` | `0.5067` |
+| `frozen_50` (`86` imgs) | `R3_hierarchical_region` *(rejected)* | `0.4917` | `0.8383` | `0.9233` | `0.9800` | `0.8600` | `0.7000` | `0.8600` | `0.8740` | `0.5000` |
+| `frozen_50` (`86` imgs) | `R4_query_adaptive_fusion` *(rejected)* | `0.5183` | `0.8450` | `0.9033` | `0.9500` | `0.8400` | `0.7000` | `0.8750` | `0.8738` | `0.5067` |
+| `frozen_50` (`86` imgs) | `R5_mmr_diversity` *(rejected)* | `0.5183` | `0.8450` | `0.9033` | `0.9500` | `0.8400` | `0.5400` | `0.8750` | `0.8738` | `0.4200` |
+
+### D. Visual QA `V0 → V3` (`spatial_factor=32`, `6c1eaef5ceba4e7b` & `8922d97b13a54960`)
+
+- **Qwen3-VL true `32px` grid effect on `frozen_50` Oracle QA-S:** **`0.7447 → 0.7537`** (`Paper: 0.7470 → 0.7620`, `single: 0.8760 → 0.9019`, `multi: 0.6055`).
+- **`dev_60` (`6c1eaef5ceba4e7b`, `avg_vtok ≈ 1,130–1,149`):** `oracle=0.6920`, `V0_r0_baseline=0.4722`, **`V0_r4_mmr=0.5172` (winner, `3,766 ms`)**, `V1_crops_uniform=0.4324`, `V2_evidence_tokens=0.4400`, `V3_extract_synth=0.4762` (`10,355 ms`, `2.75×` slower → rejected).
+- **`frozen_50` (`8922d97b13a54960`):** `V0_r0_baseline=0.5255` vs `V0_r4_mmr=0.5600` (`+0.0345`, `CI95=[-0.0532,+0.1232]`, **FAIL** vs `0.68`).
+
+### E. Risk-Controlled Selective Answering (`A0 → A3 CRC`, pre-abstention candidate losses)
+
+- **`dev_60` connected-component disjoint (`fit=24+3, cal=18+3, eval=18+4`):**
+  - `A0` always-answer binary risk: `0.5455`.
+  - `A1` single confidence `AURC_bin`: `0.5058`.
+  - **`A2` multivariate logistic (`thr=0.74`):** `AURC_bin = 0.4212`, `AURC_cont = 0.5074`, `ECE = 0.1480`, `Brier = 0.0444`.
+  - `A3` Conformal Risk Control (`alpha=0.25, n_cal=21, thr=0.9505`): eval coverage `0.5000`, verified neg refusal `1.0000`, combined refusal `1.0000`, false-answer rate `0.0000`. *(Finite-sample CRC bound assumes exchangeability; with `n_cal=21` treat as empirical risk control.)*
+- **Zero-tuning cross-split transfer (`dev_60` `A2` → `frozen_50`):**
+  - **`A2` (`thr=0.74`, selected default):** coverage **`50 / 50 = 100.0%` (PASS ≥ `85%`)**, verified neg refusal **`9 / 10 = 90.0%` (PASS ≥ `90%`)**, combined refusal **`14 / 15 = 93.33%` (PASS ≥ `90%`)**, **`AURC_bin = 0.2280`** (`-49.3%` vs always-answer `0.4500`), `ECE = 0.1046`, `Brier = 0.0508`.
+  - `A3` CRC (`thr=0.9505`): combined refusal `100.0%`, coverage `58.0%` (`< 85%`, retained as optional strict mode).
+  - `semantic_claim_support`: **`NOT_EVALUATED`** (no claim-span annotations).
+
+---
+
 ## 7. Acceptance Thresholds (Pre-Declared, Immutable)
 
 | Domain | Gate | Threshold |

@@ -93,6 +93,76 @@ def gate(name: str, passed: bool | None, actual: Any, threshold: Any, note: str 
     return out
 
 
+def build_connected_component_splits(
+    items: list[dict[str, Any]],
+    *,
+    fractions: tuple[float, float, float] = (0.4, 0.3, 0.3),
+    seed: int = 42,
+) -> tuple[list[int], list[int], list[int]]:
+    """Partition QA items into image-group-disjoint (fit, cal, eval) via connected components.
+
+    Uses Union-Find across ALL `image_paths` referenced by each item so multi-image questions
+    sharing even one image NEVER straddle split boundaries.
+    """
+    if not items:
+        return [], [], []
+    if abs(sum(fractions) - 1.0) > 1e-6:
+        raise ValueError(f"fractions must sum to 1.0, got {fractions}")
+
+    parent: dict[str, str] = {}
+
+    def _find(x: str) -> str:
+        parent.setdefault(x, x)
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    def _union(a: str, b: str) -> None:
+        ra, rb = _find(a), _find(b)
+        if ra != rb:
+            parent[ra] = rb
+
+    for idx, it in enumerate(items):
+        imgs = list(it.get("image_paths") or [])
+        if not imgs:
+            parent[f"__empty_{idx}"] = f"__empty_{idx}"
+            continue
+        for im in imgs[1:]:
+            _union(imgs[0], im)
+
+    comps: dict[str, list[int]] = {}
+    for idx, it in enumerate(items):
+        imgs = list(it.get("image_paths") or [])
+        key = _find(imgs[0]) if imgs else f"__empty_{idx}"
+        comps.setdefault(key, []).append(idx)
+
+    comp_keys = sorted(comps.keys())
+    rng = random.Random(seed)
+    rng.shuffle(comp_keys)
+
+    total = len(items)
+    t_fit = int(round(fractions[0] * total))
+    t_cal = int(round((fractions[0] + fractions[1]) * total))
+    fit_idx: list[int] = []
+    cal_idx: list[int] = []
+    eval_idx: list[int] = []
+    seen = 0
+    for ck in comp_keys:
+        grp = comps[ck]
+        if seen < t_fit or not fit_idx:
+            fit_idx.extend(grp)
+        elif seen < t_cal or not cal_idx:
+            cal_idx.extend(grp)
+        else:
+            eval_idx.extend(grp)
+        seen += len(grp)
+    # Guarantee eval non-empty if at least 3 components exist.
+    if not eval_idx and len(cal_idx) > 1:
+        eval_idx.append(cal_idx.pop())
+    return sorted(fit_idx), sorted(cal_idx), sorted(eval_idx)
+
+
 def compute_paired_bootstrap_ci(
     cand: list[float],
     base: list[float],

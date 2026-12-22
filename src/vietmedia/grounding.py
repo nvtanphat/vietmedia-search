@@ -15,12 +15,32 @@ from dataclasses import dataclass, field
 class EvidenceItem:
     evidence_id: str
     source_image_id: str
-    media_type: str = "image"  # "image" | "video_keyframe" | "ocr_span"
+    media_type: str = "image"  # "image" | "video_keyframe" | "ocr_span" | "image_region"
     width: int | None = None
     height: int | None = None
     timestamp_ms: int | None = None
     ocr_text: str | None = None
     bbox: tuple[float, float, float, float] | None = None
+
+
+@dataclass(frozen=True)
+class EvidenceCandidate:
+    """Immutable scored retrieval candidate binding ID, source, score, rank, and modality.
+
+    Prevents positional score misalignment when comparing or fusing ranking strategies.
+    """
+
+    evidence_id: str
+    source_id: str
+    score: float
+    rank: int
+    modality: str  # "global_visual" | "ocr_bm25" | "region_visual" | "rrf_hybrid" | "adaptive_fusion" | "rerank"
+    parent_id: str | None = None
+    region_id: str | None = None
+    bbox_norm: tuple[float, float, float, float] | None = None
+    content_hash: str | None = None
+    text_snippet: str = ""
+    text_density: float = 0.0
 
 
 @dataclass(frozen=True)

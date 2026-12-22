@@ -190,16 +190,6 @@ def build_answer_verification_prompt(question_vi: str, candidate_answer: str) ->
     )
 
 
-def build_rerank_prompt(question_vi: str) -> str:
-    """Prompt for R3: single-image relevance score 0-5 via base instruction model."""
-    return (
-        "Đánh giá mức độ hữu ích của hình ảnh này để trả lời câu hỏi bên dưới trên thang 0 đến 5 "
-        "(0 = hoàn toàn không liên quan, 5 = chứa trực tiếp đáp án).\n"
-        "Chỉ trả lời DUY NHẤT một chữ số từ 0 đến 5.\n"
-        f"Câu hỏi: {question_vi}"
-    )
-
-
 def parse_sufficiency_label(raw_text: str) -> str:
     t = _norm_vi(raw_text)
     if re.search(r"\binsufficient\b", t) or any(k in t for k in _NO_TOKENS):
@@ -220,13 +210,6 @@ def parse_verification_label(raw_text: str) -> str:
     return "unknown"
 
 
-def parse_rerank_score(raw_text: str) -> float:
-    m = re.search(r"([0-5](?:\.\d+)?)", str(raw_text or ""))
-    if not m:
-        return 0.0
-    return min(5.0, max(0.0, float(m.group(1))))
-
-
 @dataclass(frozen=True)
 class SelectiveAnswerPolicy:
     """Calibrated selective answering gate (A3) combining retrieval, sufficiency, and verification."""
@@ -239,11 +222,16 @@ class SelectiveAnswerPolicy:
     def featurize(signal: dict[str, Any]) -> dict[str, float]:
         suff = str(signal.get("sufficiency_label", "unknown"))
         ver = str(signal.get("verification_label", "unknown"))
+        lp = signal.get("mean_logprob")
+        lp_norm = max(-1.0, min(0.0, float(lp))) if lp is not None else -0.5
         return {
             "top1_visual": float(signal.get("top1_visual", 0.0)),
             "visual_margin": float(signal.get("visual_margin", 0.0)),
             "ocr_overlap": float(signal.get("ocr_overlap", 0.0)),
             "bm25_top1_norm": min(1.0, float(signal.get("bm25_top1", 0.0)) / 10.0),
+            "mean_logprob": lp_norm,
+            "evidence_agreement": float(signal.get("evidence_agreement", 0.0)),
+            "source_coverage": float(signal.get("source_coverage", 0.0)),
             "is_sufficient": 1.0 if suff == "sufficient" else 0.0,
             "is_insufficient": 1.0 if suff == "insufficient" else 0.0,
             "is_supported": 1.0 if ver == "supported" else 0.0,
@@ -307,19 +295,106 @@ class SelectiveAnswerPolicy:
         return cls(weights={k: round(float(val), 6) for k, val in zip(keys, w)}, bias=round(b, 6), threshold=best_thr)
 
 
-def compute_risk_coverage(confidences: list[float], errors: list[float]) -> dict[str, Any]:
-    """Compute risk-coverage curve points and AURC (Area Under Risk-Coverage curve)."""
-    if len(confidences) != len(errors) or not confidences:
-        return {"aurc": 0.0, "points": []}
-    order = sorted(range(len(confidences)), key=lambda i: -confidences[i])
-    cum_err = 0.0
+def compute_risk_coverage(confidences: list[float], candidate_losses: list[float]) -> dict[str, Any]:
+    """Compute true selective risk-coverage curve & AURC from PRE-ABSTENTION candidate losses.
+
+    NEVER assign 0.0 loss to abstained samples before calling this function: selective risk at
+    coverage k/n is the mean candidate loss over the top-k highest-confidence predictions.
+    """
+    if len(confidences) != len(candidate_losses) or not confidences:
+        return {"aurc": 0.0, "points": [], "risk_at_coverage": {}, "coverage_at_risk": {}}
+    order = sorted(range(len(confidences)), key=lambda i: (-float(confidences[i]), i))
+    cum_loss = 0.0
     points: list[dict[str, float]] = []
     risks: list[float] = []
+    coverages: list[float] = []
     n = len(order)
     for k, idx in enumerate(order, start=1):
-        cum_err += float(errors[idx])
-        risk = cum_err / k
+        cum_loss += float(candidate_losses[idx])
+        risk = cum_loss / k
+        cov = k / n
         risks.append(risk)
+        coverages.append(cov)
         if k == n or k % max(1, n // 10) == 0:
-            points.append({"coverage": round(k / n, 4), "risk": round(risk, 4), "threshold": round(confidences[idx], 4)})
-    return {"aurc": round(sum(risks) / n, 4), "points": points}
+            points.append({"coverage": round(cov, 4), "risk": round(risk, 4), "threshold": round(float(confidences[idx]), 4)})
+
+    risk_at_cov: dict[str, float] = {}
+    for target_c in (0.5, 0.7, 0.8, 0.85, 0.9, 1.0):
+        idx_c = next((i for i, c in enumerate(coverages) if c >= target_c - 1e-9), n - 1)
+        risk_at_cov[f"{target_c:.2f}"] = round(risks[idx_c], 4)
+
+    cov_at_risk: dict[str, float] = {}
+    for target_r in (0.1, 0.2, 0.3, 0.4):
+        valid = [c for c, r in zip(coverages, risks) if r <= target_r + 1e-9]
+        cov_at_risk[f"{target_r:.2f}"] = round(max(valid), 4) if valid else 0.0
+
+    return {
+        "aurc": round(sum(risks) / n, 4),
+        "points": points,
+        "risk_at_coverage": risk_at_cov,
+        "coverage_at_risk": cov_at_risk,
+    }
+
+
+def compute_ece_and_brier(probs: list[float], labels: list[int], num_bins: int = 10) -> dict[str, float]:
+    """Compute Expected Calibration Error (ECE) and Brier score."""
+    if len(probs) != len(labels) or not probs:
+        return {"ece": 0.0, "brier": 0.0}
+    n = len(probs)
+    brier = sum((float(p) - float(y)) ** 2 for p, y in zip(probs, labels)) / n
+    ece = 0.0
+    for b in range(num_bins):
+        lo = b / num_bins
+        hi = (b + 1) / num_bins
+        bucket = [(float(p), float(y)) for p, y in zip(probs, labels) if (lo <= float(p) < hi or (b == num_bins - 1 and float(p) == 1.0))]
+        if not bucket:
+            continue
+        avg_p = sum(p for p, _ in bucket) / len(bucket)
+        avg_y = sum(y for _, y in bucket) / len(bucket)
+        ece += (len(bucket) / n) * abs(avg_p - avg_y)
+    return {"ece": round(ece, 4), "brier": round(brier, 4)}
+
+
+def fit_conformal_risk_threshold(
+    cal_confidences: list[float],
+    cal_losses: list[float],
+    *,
+    alpha: float = 0.20,
+    bound_b: float = 1.0,
+) -> dict[str, Any]:
+    """Select threshold via Conformal Risk Control (Angelopoulos et al., ICLR 2024).
+
+    Guarantees E[L_{n+1}(lambda_hat)] <= alpha under exchangeability and monotone loss bounded in [0, B]:
+        lambda_hat = inf { lambda : (n / (n + 1)) * R_hat_n(lambda) + B / (n + 1) <= alpha }
+    Here loss for rejected examples is strictly abstention risk (0.0 on accepted false-answer risk
+    or conditional risk reported separately — callers must state loss definition explicitly).
+    """
+    n = len(cal_confidences)
+    if n == 0 or n != len(cal_losses):
+        return {"threshold": 1.0, "alpha": alpha, "n_cal": 0, "empirical_risk": 1.0, "crc_bound": 1.0, "feasible": False}
+    candidates = sorted({round(float(c), 6) for c in cal_confidences})
+    best_thr = 1.01
+    best_emp = 0.0
+    best_crc = bound_b / (n + 1.0)
+    feasible = False
+    for lam in candidates:
+        # Accepted predictions incur their true loss; abstained incur 0 for the controlled false-answer loss.
+        loss_sum = sum(float(lv) for cv, lv in zip(cal_confidences, cal_losses) if float(cv) >= lam)
+        emp_r = loss_sum / n
+        crc_r = (loss_sum + bound_b) / (n + 1.0)
+        if crc_r <= alpha + 1e-12:
+            best_thr = lam
+            best_emp = emp_r
+            best_crc = crc_r
+            feasible = True
+            break
+    return {
+        "threshold": round(best_thr, 6),
+        "alpha": alpha,
+        "bound_b": bound_b,
+        "n_cal": n,
+        "empirical_risk": round(best_emp, 4),
+        "crc_bound": round(best_crc, 4),
+        "feasible": feasible,
+        "assumption_note": "Finite-sample bound assumes exchangeability; with small n or distribution shift treat as empirical risk control.",
+    }

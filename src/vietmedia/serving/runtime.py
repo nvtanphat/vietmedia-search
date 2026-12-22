@@ -58,7 +58,7 @@ class ServingSettings:
     ai_inference_timeout_s: float = 60.0
     ai_gpu_concurrency: int = 1
     ai_queue_max_size: int = 8
-    ai_scheduler_policy: str = "deadline_admission"  # bounded_fifo | deadline_admission | edf_dual_lane
+    ai_scheduler_policy: str = "cost_aware_deadline"  # bounded_fifo | edf_dual_lane | deadline_admission | cost_aware_deadline
     ai_anti_starvation_max_retrieval: int = 4
     ai_verify_adapter_files: bool = True
     ai_enable_local_load: bool = True
@@ -74,7 +74,7 @@ class ServingSettings:
             ai_inference_timeout_s=float(os.environ.get("VMS_AI_INFERENCE_TIMEOUT_S", "60.0")),
             ai_gpu_concurrency=int(os.environ.get("VMS_AI_GPU_CONCURRENCY", "1")),
             ai_queue_max_size=int(os.environ.get("VMS_AI_QUEUE_MAX_SIZE", "8")),
-            ai_scheduler_policy=os.environ.get("VMS_AI_SCHEDULER_POLICY", "deadline_admission"),
+            ai_scheduler_policy=os.environ.get("VMS_AI_SCHEDULER_POLICY", "cost_aware_deadline"),
             ai_anti_starvation_max_retrieval=int(os.environ.get("VMS_AI_ANTI_STARVATION_MAX_RETRIEVAL", "4")),
             ai_verify_adapter_files=os.environ.get("VMS_AI_VERIFY_ADAPTER_FILES", "true").lower() not in ("0", "false", "no"),
             ai_enable_local_load=os.environ.get("VMS_AI_ENABLE_LOCAL_LOAD", "true").lower() not in ("0", "false", "no"),
@@ -188,12 +188,13 @@ class AIRuntime:
         lane: str = "qa",
         cost_spec: RequestCostSpec | None = None,
         cancel_event: threading.Event | None = None,
+        offered_at: float | None = None,
     ) -> T:
         budget = timeout_s if timeout_s is not None else self.settings.ai_inference_timeout_s
         # Sync dynamic max_queue overrides if callers adjust _max_queue for profiling.
         self._scheduler.max_queue = self._max_queue
         self._tls.last_timing = None
-        t0 = time.monotonic()
+        t0 = offered_at if offered_at is not None else time.monotonic()
         try:
             res, timing = self._scheduler.submit(
                 lambda _ev: fn(),
@@ -201,6 +202,7 @@ class AIRuntime:
                 cost_spec=cost_spec,
                 timeout_s=budget,
                 cancel_event=cancel_event,
+                offered_at=offered_at,
             )
             self._tls.last_timing = timing
             return res
@@ -248,7 +250,14 @@ class AIRuntime:
             **stats,
         }
 
-    def encode_query_text(self, query_vi: str, *, use_cache: bool = True, timeout_s: float | None = None) -> tuple[np.ndarray, bool]:
+    def encode_query_text(
+        self,
+        query_vi: str,
+        *,
+        use_cache: bool = True,
+        timeout_s: float | None = None,
+        offered_at: float | None = None,
+    ) -> tuple[np.ndarray, bool]:
         normed = normalize_query_vi(query_vi, lowercase=self.lock_spec.retrieval.lowercase)
         cache_key = TextEmbeddingCache.make_key(self.active_generation, normed)
         if use_cache:
@@ -268,6 +277,7 @@ class AIRuntime:
             timeout_s=timeout_s,
             lane="retrieval",
             cost_spec=RequestCostSpec(task_kind="retrieval_text"),
+            offered_at=offered_at,
         )
         if use_cache:
             self._text_cache.put(cache_key, vec)
@@ -309,6 +319,7 @@ class AIRuntime:
         qa_mode: str = "QA-S",
         annotated_relevant_sources: set[str] | None = None,
         timeout_s: float | None = None,
+        offered_at: float | None = None,
     ) -> QAResponse:
         """Execute grounded QA strictly through production runtime; empty evidence refuses cleanly."""
         if not images or not evidence:
@@ -327,9 +338,12 @@ class AIRuntime:
                 latency_ms=0.0,
                 annotated_relevant_sources=annotated_relevant_sources,
             )
+        crop_n = sum(1 for e in evidence if e.media_type == "image_region")
         spec = RequestCostSpec(
             task_kind="qa_multi" if len(images) > 1 else "qa_single",
             num_images=len(images),
+            crop_count=crop_n,
+            input_text_tokens=max(16, len(question_vi) // 3),
             total_pixels=sum(im.size[0] * im.size[1] for im in images if hasattr(im, "size")),
             max_new_tokens=self.lock_spec.qa.max_new_tokens,
         )
@@ -347,6 +361,7 @@ class AIRuntime:
             lane="qa",
             cost_spec=spec,
             cancel_event=ev,
+            offered_at=offered_at,
         )
 
     def generate_auxiliary_text(
@@ -357,13 +372,17 @@ class AIRuntime:
         max_new_tokens: int = 16,
         use_adapter: bool = False,
         total_pixel_budget: int | None = None,
+        allocation_weights: list[float] | None = None,
+        return_logprobs: bool = False,
         timeout_s: float | None = None,
-    ) -> tuple[str, float, dict[str, int]]:
-        """Reuse loaded Qwen3-VL base/adapter weights for reranking, sufficiency, or verification."""
+        offered_at: float | None = None,
+    ) -> tuple[str, float, dict[str, Any]]:
+        """Reuse loaded Qwen3-VL base/adapter weights for crops, reranking, sufficiency, or verification."""
         ev = threading.Event()
         spec = RequestCostSpec(
-            task_kind="qa_verify",
+            task_kind="qa_multi" if (use_adapter and len(images) > 1) else ("qa_single" if use_adapter else "qa_verify"),
             num_images=len(images),
+            input_text_tokens=max(16, len(prompt) // 3),
             total_pixels=sum(im.size[0] * im.size[1] for im in images if hasattr(im, "size")),
             max_new_tokens=max_new_tokens,
         )
@@ -375,11 +394,14 @@ class AIRuntime:
                 use_adapter=use_adapter,
                 cancel_event=ev,
                 total_pixel_budget=total_pixel_budget,
+                allocation_weights=allocation_weights,
+                return_logprobs=return_logprobs,
             ),
             timeout_s=timeout_s,
             lane="qa",
             cost_spec=spec,
             cancel_event=ev,
+            offered_at=offered_at,
         )
 
     def metadata(self) -> dict[str, Any]:

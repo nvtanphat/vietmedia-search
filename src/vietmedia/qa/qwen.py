@@ -21,7 +21,12 @@ from .contracts import (
     parse_structured_qa_output,
     wrap_direct_answer_as_grounded_response,
 )
-from .preprocessing import preprocess_qa_images
+from .preprocessing import (
+    VisionGridSpec,
+    compute_visual_tokens_from_grid,
+    preprocess_qa_images,
+    resolve_vision_grid_spec,
+)
 
 DEFAULT_MODEL_ID = "Qwen/Qwen3-VL-8B-Instruct"
 
@@ -39,6 +44,7 @@ class Qwen3VLAdapter:
         self.processor: Any = None
         self.load_time_s: float = 0.0
         self.loaded_adapter_sha256: str | None = None
+        self.grid_spec: VisionGridSpec = VisionGridSpec()
 
     def _validate_adapter_if_required(self, base_dir: Path | None = None) -> Path | None:
         if self.config.mode == "base":
@@ -96,6 +102,7 @@ class Qwen3VLAdapter:
         else:
             self.model = base_model
         self.model.eval()
+        self.grid_spec = resolve_vision_grid_spec(self.processor, getattr(self.model, "config", None))
         self.load_time_s = time.perf_counter() - t0
 
     def unload(self) -> None:
@@ -113,14 +120,19 @@ class Qwen3VLAdapter:
         use_adapter: bool = True,
         cancel_event: threading.Event | None = None,
         total_pixel_budget: int | None = None,
-    ) -> tuple[str, float, dict[str, int]]:
-        """Run single-loaded Qwen3-VL generation with optional base-instruct toggle and cooperative cancel."""
+        allocation_weights: list[float] | None = None,
+        return_logprobs: bool = False,
+    ) -> tuple[str, float, dict[str, Any]]:
+        """Run single-loaded Qwen3-VL generation with dynamic grid alignment, cancel, and optional logprob."""
         if self.model is None or self.processor is None:
             raise RuntimeError("Call load() before generate_text()")
         import torch
+        import torch.nn.functional as F
         from transformers import StoppingCriteria, StoppingCriteriaList
 
         budget = total_pixel_budget if total_pixel_budget is not None else self.config.total_pixel_budget
+        # Derive exact spatial alignment from loaded processor/model config (32px for Qwen3-VL).
+        grid_factor = self.grid_spec.spatial_factor
         processed_images = preprocess_qa_images(
             images,
             dynamic_resolution=self.config.dynamic_resolution,
@@ -128,7 +140,8 @@ class Qwen3VLAdapter:
             total_pixel_budget=budget,
             per_image_min_pixels=self.config.per_image_min_pixels,
             per_image_max_pixels=self.config.per_image_max_pixels,
-            patch_multiple=self.config.patch_multiple,
+            patch_multiple=grid_factor,
+            weights=allocation_weights,
         )
         content: list[dict[str, Any]] = [{"type": "image", "image": img} for img in processed_images]
         content.append({"type": "text", "text": prompt})
@@ -144,11 +157,11 @@ class Qwen3VLAdapter:
         )
         inputs = {k: v.to(self.model.device) if hasattr(v, "to") else v for k, v in inputs.items()}
         input_tokens = int(inputs["input_ids"].shape[-1]) if "input_ids" in inputs else 0
-        # Estimate visual token count from image_grid_thw (Qwen3-VL merges 2x2 patches).
-        visual_tokens = 0
-        if "image_grid_thw" in inputs and inputs["image_grid_thw"] is not None:
-            grid = inputs["image_grid_thw"]
-            visual_tokens = int((grid[:, 0] * grid[:, 1] * grid[:, 2]).sum().item()) // 4
+        # Exact visual tokens emitted AFTER processor resizing via real image_grid_thw & merge_size.
+        visual_tokens = compute_visual_tokens_from_grid(
+            inputs.get("image_grid_thw"),
+            spatial_merge_size=self.grid_spec.spatial_merge_size,
+        )
 
         stop_list = None
         if cancel_event is not None:
@@ -170,17 +183,38 @@ class Qwen3VLAdapter:
         }
         if stop_list is not None:
             gen_kwargs["stopping_criteria"] = stop_list
+        if return_logprobs:
+            gen_kwargs["return_dict_in_generate"] = True
+            gen_kwargs["output_scores"] = True
+
         with torch.inference_mode(), ctx:
-            generated = self.model.generate(**gen_kwargs)
-        trimmed = [out[len(inp):] for inp, out in zip(inputs["input_ids"], generated)]
+            gen_out = self.model.generate(**gen_kwargs)
+
+        mean_logprob: float | None = None
+        if return_logprobs:
+            sequences = gen_out.sequences
+            scores = list(gen_out.scores or ())
+            trimmed = [out[len(inp):] for inp, out in zip(inputs["input_ids"], sequences)]
+            if scores and trimmed and len(trimmed[0]) > 0:
+                tok_lps: list[float] = []
+                for step_logits, tok_id in zip(scores, trimmed[0].tolist()):
+                    lp = F.log_softmax(step_logits[0].float(), dim=-1)[tok_id].item()
+                    tok_lps.append(float(lp))
+                if tok_lps:
+                    mean_logprob = round(sum(tok_lps) / len(tok_lps), 6)
+        else:
+            trimmed = [out[len(inp):] for inp, out in zip(inputs["input_ids"], gen_out)]
+
         output_tokens = int(len(trimmed[0])) if trimmed else 0
         raw_text = self.processor.batch_decode(trimmed, skip_special_tokens=True)[0]
         latency_ms = (time.perf_counter() - t0) * 1000.0
-        token_stats = {
+        token_stats: dict[str, Any] = {
             "input_tokens": input_tokens,
             "visual_tokens": visual_tokens,
             "output_tokens": output_tokens,
             "total_pixels": sum(im.size[0] * im.size[1] for im in processed_images),
+            "spatial_factor": grid_factor,
+            "mean_logprob": mean_logprob,
         }
         return raw_text, latency_ms, token_stats
 

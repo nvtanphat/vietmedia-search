@@ -84,7 +84,7 @@ def main() -> None:
     out = Path(os.environ["VMS_OUTPUT_DIR"])
     out.mkdir(parents=True, exist_ok=True)
     workload_seed = int(os.environ.get("VMS_WORKLOAD_SEED", "42"))
-    policy = os.environ.get("VMS_SCHEDULER_POLICY", "edf_dual_lane")
+    policy = os.environ.get("VMS_SCHEDULER_POLICY", "cost_aware_deadline")
     mode = _MODE
     valid_modes = ("smoke", "full_retrieval", "rag_ablation", "rag_regression", "single_t4_opt", "stress")
     if mode not in valid_modes:
@@ -155,7 +155,7 @@ def main() -> None:
         prof_it, prof_imgs = singles[0]
         prof_ev = [EvidenceItem(evidence_id="ev_0", source_image_id=prof_it["image_paths"][0], media_type="image")]
         mem_prof = run_single_gpu_memory_profile(rt, torch, prof_it["question"], prof_imgs[0], prof_ev)
-        sched_cmp = run_scheduler_comparison(rt, torch, singles, multis, deadline_s=30.0, seed=workload_seed)
+        sched_cmp = run_scheduler_comparison(rt, torch, singles, multis, sustainable_rps=0.42, duration_s=60.0, offered_rps=0.80, deadline_s=30.0, seed=workload_seed)
         cleanup = measure_shutdown_cleanup(rt, torch, mem_prof["alloc_dual_mb"])
 
         all_fc = all(fc[k] for k in ("timeout_raised", "slot_held_until_exit", "cancelled_pre_exec", "queue_overflow_rejected", "injected_oom_caught", "real_gpu_oom_caught", "oom_recovered", "no_slot_leak"))

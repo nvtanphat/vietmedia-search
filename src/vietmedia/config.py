@@ -106,7 +106,8 @@ class QAConfig:
     total_pixel_budget: int = 1_200_000
     per_image_min_pixels: int = 200_704
     per_image_max_pixels: int = 1_003_520
-    patch_multiple: int = 28
+    # Qwen3-VL pinned revision 0c351dd0: patch_size=16 * spatial_merge_size=2 = 32 (NOT 28).
+    patch_multiple: int = 32
     response_strategy: str = "option_c_direct_wrapper"  # "option_c_direct_wrapper" | "grounded_json"
     max_new_tokens: int = 256
     temperature: float = 0.0

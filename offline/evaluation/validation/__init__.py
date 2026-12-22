@@ -2,6 +2,7 @@
 from .common import (
     G4_REF,
     THRESHOLDS,
+    build_connected_component_splits,
     check_adapter_corruption_guards,
     check_invalid_inputs,
     check_runtime_isolation,
@@ -22,6 +23,7 @@ from .rag import (
 )
 from .retrieval import run_full_retrieval
 from .stress import (
+    build_seeded_arrival_trace,
     check_failure_and_cancel_controls,
     compute_overload_metrics,
     run_scheduler_comparison,
@@ -31,7 +33,9 @@ from .stress import (
 __all__ = [
     "G4_REF",
     "THRESHOLDS",
+    "build_connected_component_splits",
     "build_or_load_ocr_cache",
+    "build_seeded_arrival_trace",
     "check_adapter_corruption_guards",
     "check_failure_and_cancel_controls",
     "check_invalid_inputs",

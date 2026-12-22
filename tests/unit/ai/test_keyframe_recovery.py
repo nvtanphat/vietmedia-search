@@ -44,18 +44,19 @@ class G3RecoveryAndPerceptionTests(unittest.TestCase):
         single = allocate_dynamic_image_sizes([(1200, 2517)], total_pixel_budget=1_200_000)
         self.assertEqual(len(single), 1)
         w, h = single[0]
-        self.assertEqual(w % 28, 0)
-        self.assertEqual(h % 28, 0)
+        # Qwen3-VL rev 0c351dd0: patch_size=16 * spatial_merge_size=2 = 32 (NOT 28).
+        self.assertEqual(w % 32, 0)
+        self.assertEqual(h % 32, 0)
         self.assertGreater(w * h, 700_000)
         self.assertLessEqual(h / w, 2.3)
 
         multi = allocate_dynamic_image_sizes([(1200, 2400), (1200, 2400), (1200, 2400)], total_pixel_budget=1_200_000)
         self.assertEqual(len(multi), 3)
         total_px = sum(tw * th for tw, th in multi)
-        self.assertLessEqual(total_px, 1_350_000)
+        self.assertLessEqual(total_px, 1_200_000)
         for tw, th in multi:
-            self.assertEqual(tw % 28, 0)
-            self.assertEqual(th % 28, 0)
+            self.assertEqual(tw % 32, 0)
+            self.assertEqual(th % 32, 0)
 
     def test_format_ocr_context_orders_dedups_and_preserves_vietnamese_numbers(self):
         spans = [

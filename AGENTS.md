@@ -2,8 +2,8 @@
 
 ## 1. Quy tắc triển khai VietMedia Search
 
-1. Đọc `docs/IMPLEMENTATION_SPEC.md` (v2.1 header + release lock `configs/releases/release_lock.json`) trước khi thay đổi kiến trúc hoặc contract. Nó là source of truth; không mở rộng dataset/task nếu chưa có quyết định mới.
-2. Trạng thái hiện tại: AI core G0–G4 đã khóa (`vms-v2.1-g4-locked-fullcorpus-16119`); G5 (`apps/`, `src/vietmedia/`, `deployment/`, `.github/workflows/ci.yml`) đã `READY FOR DEPLOYMENT`; **G6 (live Docker deployment & E2E) chưa chạy/chưa PASS**.
+1. Đọc `docs/IMPLEMENTATION_SPEC.md` (v2.2 + release lock `configs/releases/release_lock.json`) trước khi thay đổi kiến trúc hoặc contract. Nó là source of truth; không mở rộng dataset/task nếu chưa có quyết định mới.
+2. Trạng thái hiện tại: AI core G0–G4 đã khóa (`vms-v2.1-g4-locked-fullcorpus-16119`); G5 (`apps/`, `src/vietmedia/`, `deployment/`, `.github/workflows/ci.yml`) đã `READY FOR DEPLOYMENT` với `DeadlineScheduler` (`cost_aware_deadline`), `patch_multiple=32` cho Qwen3-VL, `EvidenceCandidate` bất biến, và `annotated_relevant_sources=None` trong production API; **G6 (live Docker deployment & E2E) chưa chạy/chưa PASS**.
 3. Chỉ triển khai theo thứ tự gate G0 → G1 → G2 → G3 → G4 → G5 → G6. Dừng khi fail và báo evidence; không đánh dấu G6 PASS trước khi triển khai thực tế.
 4. G0 xác nhận download/decode, split, hash, provenance, quyền sử dụng. Không tự upload dữ liệu chưa được phép hoặc bật public dữ liệu/kernel private.
 5. Giữ test frozen; không dựa vào test để chọn prompt, threshold, model, rerank. Metric, protocol, split, seed, model revision, logs, latency, chi phí phải lưu đúng đặc tả. Không gọi kết quả synthetic là benchmark.
