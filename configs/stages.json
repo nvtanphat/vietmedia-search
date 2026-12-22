@@ -31,7 +31,7 @@
       "device": "t4",
       "internet": true,
       "entrypoint": "offline/kaggle/kernels/smoke/serving.py",
-      "description": "Combined locked SigLIP-2 + Qwen3-VL-8B end-to-end serving smoke on T4"
+      "description": "Unified Production AI Regression Suite on T4 (isolation, corruption guards, image/video retrieval, QA-S/QA-C0, parity, backpressure, cleanup)"
     },
     "qa-smoke": {
       "state": "implemented",
