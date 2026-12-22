@@ -39,20 +39,21 @@ def _sha256_bytes(data: bytes) -> str:
 def _extract_optional_ocr(image_path: Path, source_id: str, settings: Settings, runtime: Any = None) -> tuple[str, float, str] | None:
     """Optional canonical Vietnamese OCR extraction governed by RuntimePolicy / VMS_ENABLE_OCR."""
     global _OCR_ADAPTER
+    del source_id  # Keep stored OCR text clean (no [asset_id] UUID prefix) for eval/prod BM25 parity.
     rp = getattr(runtime, "runtime_policy", None)
     ocr_cfg = (rp.ocr if rp is not None else {}) or {}
     enabled = bool(getattr(settings, "enable_ocr", False) or ocr_cfg.get("enabled", False))
     if not enabled:
         return None
-    backend = str(ocr_cfg.get("backend", "paddleocr"))
-    min_conf = float(ocr_cfg.get("min_confidence", 0.35))
+    backend = str(ocr_cfg.get("backend", "easyocr"))
+    min_conf = float(ocr_cfg.get("min_confidence", 0.25 if backend == "easyocr" else 0.35))
     max_chars = int(ocr_cfg.get("max_chars", 2400))
     if _OCR_ADAPTER is None or getattr(_OCR_ADAPTER, "backend", None) != backend:
         adapter = VietnameseOCRAdapter(lang="vi", backend=backend)
         adapter.load()
         _OCR_ADAPTER = adapter
     spans = _OCR_ADAPTER.extract_text(image_path)
-    text = format_ocr_context(spans, source_image_id=source_id, min_confidence=min_conf, max_chars=max_chars)
+    text = format_ocr_context(spans, source_image_id=None, min_confidence=min_conf, max_chars=max_chars)
     if not text:
         return None
     confs = [float(s.get("confidence", 0.0)) for s in spans if float(s.get("confidence", 0.0)) >= min_conf]

@@ -9,7 +9,7 @@ from typing import Any
 import httpx
 import numpy as np
 
-from src.vietmedia.config import ReleaseLock, RuntimePolicy
+from src.vietmedia.config import ReleaseLock, RuntimePolicy, load_runtime_policy
 from src.vietmedia.grounding import EvidenceItem
 from src.vietmedia.qa import QAResponse
 from src.vietmedia.retrieval import normalize_query_vi
@@ -39,18 +39,9 @@ class RemoteAIRuntime:
             verify_adapter_files=False,
             base_dir=settings.release_base_dir,
         )
-        self.runtime_policy: RuntimePolicy | None = None
-        rp_path = getattr(settings, "runtime_policy_path", None)
-        if rp_path is not None:
-            cand = Path(rp_path)
-            if not cand.is_absolute() and not cand.is_file():
-                alt = Path(settings.release_base_dir) / cand
-                if alt.is_file():
-                    cand = alt
-            if cand.is_file():
-                rp = RuntimePolicy.from_file(cand)
-                rp.validate(release_lock=self.lock_spec, release_lock_path=Path(settings.release_lock_path))
-                self.runtime_policy = rp
+        self.runtime_policy: RuntimePolicy | None = load_runtime_policy(
+            settings, self.lock_spec, Path(settings.release_lock_path)
+        )
         headers: dict[str, str] = {}
         if settings.ai_service_token:
             headers["X-Internal-Token"] = settings.ai_service_token
@@ -127,6 +118,7 @@ class RemoteAIRuntime:
         evidence: list[EvidenceItem],
         qa_mode: str = "QA-S",
         annotated_relevant_sources: set[str] | None = None,
+        return_logprobs: bool = False,
     ) -> QAResponse:
         payload = {
             "question_vi": question_vi,
@@ -136,6 +128,7 @@ class RemoteAIRuntime:
                 for e in evidence
             ],
             "qa_mode": qa_mode,
+            "return_logprobs": bool(return_logprobs),
         }
         data = self._post("/internal/qa", payload)
         return QAResponse(
@@ -146,6 +139,7 @@ class RemoteAIRuntime:
             invalid_evidence_ids=list(data.get("invalid_evidence_ids") or []),
             validation_error=data.get("validation_error"),
             latency_ms=float(data.get("latency_ms") or 0.0),
+            mean_logprob=float(data["mean_logprob"]) if data.get("mean_logprob") is not None else None,
         )
 
     def evaluate_selective_gate(
@@ -159,7 +153,7 @@ class RemoteAIRuntime:
         mean_logprob: float | None = None,
     ) -> dict[str, Any]:
         if not self.runtime_policy or not (self.runtime_policy.selective or {}).get("enabled"):
-            return {"enabled": False, "should_answer": True, "score": 1.0, "threshold": 0.0}
+            return {"enabled": False, "should_answer": True, "score": 1.0, "threshold": 0.0, "verify_latency_ms": 0.0}
         payload = {
             "question_vi": question_vi,
             "candidate_answer": candidate_answer,

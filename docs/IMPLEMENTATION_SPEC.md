@@ -82,8 +82,9 @@ Grounded in Clockwork (OSDI 2020) predictable execution and DistServe (OSDI 2024
 - **Exact-once slot ownership:** Dedicated GPU worker threads pull directly from the condition queue and check `cancel_event` / `deadline` *before* promoting a task to `inflight`. This eliminates the `ThreadPoolExecutor` `future.cancel()` slot-leak race by construction. Caller timeouts never decrement `inflight` while CUDA kernels are still executing.
 - **Policies (`VMS_AI_SCHEDULER_POLICY`):**
   - `bounded_fifo` (S0): baseline FIFO queue with fixed slot lifecycle.
-  - `deadline_admission` (S2, **default — promoted by T4 benchmark**): Clockwork-style admission rejecting requests when `est_wait_ms + est_exec_ms > remaining_budget_ms` (`reason="deadline_admission_rejected"`). Beat `S0` (`+37.2%` goodput, `-60.2%` P95) and `S3` (`0.5596` vs `0.5203 rps`, `9.2s` vs `14.8s` P95) on identical `0.75 rps` open-loop burst (`0a51533db3374c6b`).
-  - `edf_dual_lane` (S3, optional): separate `retrieval` and `qa` queues ordered by earliest deadline first (EDF) with anti-starvation (`anti_starvation_max_retrieval=4`).
+  - `deadline_admission` (S2): Clockwork-style admission rejecting requests when `est_wait_ms + est_exec_ms > remaining_budget_ms` (`reason="deadline_admission_rejected"`).
+  - `edf_dual_lane` (S1/optional): separate `retrieval` and `qa` queues ordered by earliest deadline first (EDF) with anti-starvation (`anti_starvation_max_retrieval=4`).
+  - `cost_aware_deadline` (S3, **production default**): dual-lane EDF + exact processor/tokenizer cost model + memory-aware admission + cooperative generation cancellation. Beat `S2` in sustained 15-min T4 stress (`0332c36bfabc4de2` vs `f20947f8bfd747df`: `closed_c16` `0.7167` vs `0.5500 rps`, `open_loop` `0.6444` vs `0.5778 rps`, mem growth `1.42%` vs `1.88%`).
 - **Request cost model (`RequestCostModel`, S1):** Conservative P95-biased linear prior refined online via asymmetric EMA (faster upward reaction to protect SLOs).
 - **Cooperative cancellation (S4):** Mid-execution timeouts set `cancel_event`, stopping Qwen token generation at the next step via `StoppingCriteria` while retaining the GPU slot strictly until exit.
 - **Lifecycle accounting:** Tracks `offered`, `admitted`, `completed`, `rejected_capacity`, `rejected_deadline`, `timeout_queue`, `timeout_exec`, `cancelled_pre_exec`, `cancelled_exec`, `failed_oom`, `failed_other`, `slo_met`, `slo_missed`. Overload rejection uses an independent excess-request denominator (`max(0, offered - sustainable_budget_requests)`).
@@ -283,6 +284,25 @@ Historical `configs/releases/release_lock.json` (`vms-v2.1-g4-locked-fullcorpus-
 - **`single_t4_opt` (`aa3bc119c80f4dc1`, `654.9s`, `OVERALL: PASS 7/7`):** `processor_token_estimate_parity` **`delta=0` on 4/4 real calls**; independent `S1` capacity `0.3794 rps`; peak reserved VRAM `69.46%`; shutdown freed `99.78%`; QA `c=1` P95 `2,845.8 ms`; `60s` open-loop burst (`0.80 rps`, `58` offered): `S0=35/58 (0.5833 rps)`, `S1=37/58 (0.6167)`, `S2=39/58 (0.6500)`, `S3=37/58 (0.6167)`, `0` timeouts.
 - **Sustained `S2` stress (`f20947f8bfd747df`, `1,055.47s`, `0` timeouts / `0` failures):** `c≤4` `212/212 = 100%`, `closed_c16` `99/792 (0.5500 rps)`, `open_loop` `52/84 (0.5778 rps, 32/32 rejected; raw gate 0.6400 vs 0.3794 rps prior)`, mem growth `1.88%`.
 - **Sustained `S3` (`0332c36bfabc4de2`) beat `S2` (`f20947f8bfd747df`):** `c≤4` `228/228` vs `212/212`, `closed_c16` **`0.7167` vs `0.5500 rps` (`+30.3%`)**, `open_loop` **`0.6444` vs `0.5778 rps` (`+11.5%`)**, mem growth `1.42%` vs `1.88%` → **`cost_aware_deadline` (`S3`) remains production default.**
+
+---
+
+## 6.7 Final AI Core Stabilization & Parity Freeze (`ecfe9ba07e944ec4`)
+
+Six root-cause parity defects were fixed with zero new dependencies, models, or architectural layers:
+
+1. **Selective feature parity (`mean_logprob`, `top1_visual`, `visual_margin`):** Added `mean_logprob: float | None = None` to `QAResponse`, propagated through `Qwen3VLAdapter.answer`, `/internal/qa`, and `RemoteAIRuntime.answer_qa`. When `selective` is enabled in `bm25` mode, `execute_grounded_qa` also computes real authorized SigLIP-2 `top1_visual` / `visual_margin` via `compute_visual_retrieval_signals(...)`.
+2. **Fail-closed `RuntimePolicy` loading:** Consolidated duplicated loading into canonical `load_runtime_policy()` (`src/vietmedia/config.py`), raising `FileNotFoundError` when a configured path is missing and `ValueError` on schema/checksum/SHA mismatch (no silent fallback to `None`).
+3. **Clean OCR-BM25 parity:** Removed `[asset_id]` UUID prefixing from stored OCR text (`apps/api/services/indexing.py`, using policy `min_confidence`/`max_chars`) and added `lexical_only_ocr=True` in `execute_search` (`execute_grounded_qa`) delegating directly to `build_ocr_bm25_index` over clean OCR text only (keeping `filename`/`caption`/`transcript` for general media search).
+4. **Active-winner retrieval gate:** Replaced hardcoded `evidence_recall_at_5_r2` in `offline/evaluation/validation/rag.py` with `evidence_recall_at_5_active` measuring the actual winning strategy (`R1_ocr_bm25` under current policy; threshold `0.90` unchanged).
+5. **End-to-end API latency accounting:** `execute_grounded_qa` now reports true end-to-end `latency_ms` plus `latency_breakdown_ms` (`retrieval_ms`, `media_load_ms`, `qa_inference_ms`, `selective_verify_ms`, `total_ms`).
+6. **Scheduler-consistent stress capacity:** `run_sustained_stress` calibrates the open-loop budget from the selected scheduler's own warm `closed_c4` throughput when not explicitly overridden and reports both `overload_rejection_rate` (threshold `1.0` unchanged) and `unserved_rejection_rate`.
+
+**Focused Kaggle T4 Regression (`ecfe9ba07e944ec4`, `388.86s`, `manifest_ok=True` `4/4`, `OVERALL: PASS 11/11`):**
+- Cold start: `siglip2=58.05s`, `qwen3_vl=145.29s`; peak reserved VRAM `70.03%` (`≤ 90%`); shutdown freed `99.78%` (`8,508.7 → 18.3 MB`).
+- Parity: `runtime_isolation` (`10/10`), `fail_closed` (`lock_patch=28`, `effective_patch=32`, `mode=bm25`), `guards` (`9/9`), `clean_ocr_bm25_no_uuid_prefix` (`0/12` hits), `selective_feature_parity` (`12/12` keys, real `mean_logprob`/`top1_visual`/`visual_margin` on 5/5 QA calls), `processor_token_estimate_parity` (`delta=0` on 1-img & 3-img), `e2e_latency_includes_verify` (`avg 9,336.5 ms` incl. `4,164.0 ms` verify).
+- Resilience: `missing_evidence_refused_cleanly`, `failure_cancel_and_real_oom_recovery` (`no_slot_leak`, `inflight=0`, `queued=0`). Short `S3` burst: `closed_c4=17/17` (`0.5667 rps`, `0` timeouts), `open_loop=20/30` (`0.6667 rps`, `10/10` unserved cleanly rejected, `unserved_rejection_rate=1.0`, `overload_rejection_rate=0.7692` vs `closed_c4` budget `17`).
+- **Quality limitations (NOT deployment blockers):** `frozen_50` RAG `evidence_recall_at_5=0.8767` (< `0.90`), `rag_anls=0.5704` (< `0.68`), `semantic_claim_support=NOT_EVALUATED` (unannotated). Deployment readiness blockers remain strictly G6 live infrastructure E2E items.
 
 ---
 

@@ -316,7 +316,7 @@ class Qwen3VLAdapter:
             prompt = f"Trả lời ngắn gọn bằng tiếng Việt dựa trên hình ảnh.\nCâu hỏi: {question_vi}"
         else:
             prompt = build_grounded_qa_prompt(question_vi, evidence, prompt_version=self.config.prompt_version)
-        raw_text, latency_ms, _ = self.generate_text(
+        raw_text, latency_ms, tstats = self.generate_text(
             prompt=prompt,
             images=images,
             use_adapter=True,
@@ -325,17 +325,20 @@ class Qwen3VLAdapter:
             return_logprobs=return_logprobs,
         )
         if use_option_c:
-            return wrap_direct_answer_as_grounded_response(
+            resp = wrap_direct_answer_as_grounded_response(
                 raw_text,
                 evidence,
                 qa_mode=qa_mode,
                 latency_ms=latency_ms,
                 annotated_relevant_sources=annotated_relevant_sources,
             )
-        return parse_structured_qa_output(
-            raw_text,
-            evidence,
-            latency_ms=latency_ms,
-            qa_mode=qa_mode,
-            annotated_relevant_sources=annotated_relevant_sources,
-        )
+        else:
+            resp = parse_structured_qa_output(
+                raw_text,
+                evidence,
+                latency_ms=latency_ms,
+                qa_mode=qa_mode,
+                annotated_relevant_sources=annotated_relevant_sources,
+            )
+        resp.mean_logprob = tstats.get("mean_logprob")
+        return resp

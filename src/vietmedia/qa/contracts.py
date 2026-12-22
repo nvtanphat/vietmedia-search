@@ -30,6 +30,7 @@ class QAResponse:
     validation_error: str | None = None
     raw_text: str = ""
     latency_ms: float = 0.0
+    mean_logprob: float | None = None
 
 
 def validate_citations(

@@ -54,6 +54,8 @@ def compute_overload_metrics(
     failed_total = failed_oom + failed_other
     excess_offered = max(0, offered - max(0, sustainable_budget_requests))
     overload_rejection_rate = round(min(1.0, rejected_total / excess_offered), 4) if excess_offered > 0 else None
+    unserved = max(0, offered - completed)
+    unserved_rejection_rate = round(min(1.0, rejected_total / unserved), 4) if unserved > 0 else 1.0
     return {
         "offered": offered,
         "completed": completed,
@@ -72,6 +74,7 @@ def compute_overload_metrics(
         "sustainable_budget_requests": sustainable_budget_requests,
         "excess_offered": excess_offered,
         "overload_rejection_rate": overload_rejection_rate,
+        "unserved_rejection_rate": unserved_rejection_rate,
     }
 
 
@@ -391,16 +394,17 @@ def run_sustained_stress(
     single_imgs: list[tuple[dict[str, Any], list[Image.Image]]],
     multi_imgs: list[tuple[dict[str, Any], list[Image.Image]]],
     *,
-    sustainable_rps: float = 0.42,
+    sustainable_rps: float | None = None,
     stage_duration_s: float = 180.0,
     deadline_s: float = 60.0,
     seed: int = 42,
 ) -> tuple[dict[str, Any], dict[str, Any], list[dict[str, Any]], list[dict[str, Any]]]:
-    """Run >=15-min sustained stress with bounded client backoff + identical open-loop burst."""
+    """Run >=15-min sustained stress with bounded client backoff + scheduler-consistent open-loop burst."""
     t_stress0 = time.monotonic()
     mem_samples: list[float] = []
     stages: dict[str, Any] = {}
     all_logs: list[dict[str, Any]] = []
+    provisional_rps = float(sustainable_rps) if sustainable_rps is not None else 0.42
 
     for c in (1, 2, 4, 8, 16):
         res, logs = _execute_mixed_stage(
@@ -412,13 +416,25 @@ def run_sustained_stress(
             concurrency=c,
             duration_s=stage_duration_s,
             deadline_s=deadline_s,
-            sustainable_rps=sustainable_rps,
+            sustainable_rps=provisional_rps,
             seed=seed + c,
             sample_mem=mem_samples,
             client_backoff_s=0.25,
         )
         stages[f"closed_c{c}"] = res
         all_logs.extend(logs[:80])
+
+    if sustainable_rps is not None:
+        eff_sustainable_rps = float(sustainable_rps)
+        rps_source = "explicit_override"
+    else:
+        # Calibrate open-loop budget strictly against the selected scheduler's own warm closed-loop capacity.
+        ref_stage = stages["closed_c4"] if stages["closed_c4"]["completed"] > 0 else stages["closed_c1"]
+        eff_sustainable_rps = round(
+            ref_stage["completed"] / max(float(ref_stage["observation_window_s"]), 1e-6),
+            4,
+        )
+        rps_source = "scheduler_self_closed_c4" if ref_stage is stages["closed_c4"] else "scheduler_self_closed_c1"
 
     open_trace = build_seeded_arrival_trace(90.0, 0.85, seed + 100)
     open_res, open_logs = _execute_mixed_stage(
@@ -430,7 +446,7 @@ def run_sustained_stress(
         concurrency=0,
         duration_s=90.0,
         deadline_s=deadline_s,
-        sustainable_rps=sustainable_rps,
+        sustainable_rps=eff_sustainable_rps,
         seed=seed + 100,
         arrival_trace=open_trace,
         sample_mem=mem_samples,
@@ -458,14 +474,15 @@ def run_sustained_stress(
     gates = [
         gate("sustained_duration_s", total_stress_s >= THRESHOLDS["stress_min_duration_s"], total_stress_s, THRESHOLDS["stress_min_duration_s"]),
         gate("operating_load_c4_success_rate", op_sr >= THRESHOLDS["operating_load_success_rate_min"], round(op_sr, 4), THRESHOLDS["operating_load_success_rate_min"], note=f"declared_operating_load=c<=4 ({op_completed}/{op_offered})"),
-        gate("overload_controlled_rejection_open_loop", None if ov_rate is None else ov_rate >= THRESHOLDS["overload_rejection_rate_min"], ov_rate, THRESHOLDS["overload_rejection_rate_min"], note=f"fixed_window=90s excess={open_res['excess_offered']} rejected={open_res['rejected_total']} timeout={open_res['timeout_total']}"),
+        gate("overload_controlled_rejection_open_loop", None if ov_rate is None else ov_rate >= THRESHOLDS["overload_rejection_rate_min"], ov_rate, THRESHOLDS["overload_rejection_rate_min"], note=f"fixed_window=90s rps_src={rps_source} sust_rps={eff_sustainable_rps} excess={open_res['excess_offered']} rejected={open_res['rejected_total']} unserved_rej={open_res['unserved_rejection_rate']} timeout={open_res['timeout_total']}"),
         gate("post_warmup_memory_growth_ratio", growth_ratio <= THRESHOLDS["memory_growth_ratio_max"], round(growth_ratio, 4), THRESHOLDS["memory_growth_ratio_max"], note=f"early_median={early_mb:.1f}MB late_median={late_mb:.1f}MB"),
         gate("no_slot_leak_after_stress", no_leak, {"inflight": final_stats["inflight"], "queued": final_stats["queued"]}, {"inflight": 0, "queued": 0}),
     ]
     report = {
         "single_gpu_visible_devices": torch_mod.cuda.device_count(),
         "scheduler_policy": final_stats.get("policy"),
-        "sustainable_rps_estimate": sustainable_rps,
+        "sustainable_rps_estimate": eff_sustainable_rps,
+        "sustainable_rps_source": rps_source,
         "sustained_duration_s": total_stress_s,
         "operating_load_success_rate": round(op_sr, 4),
         "stages": stages,

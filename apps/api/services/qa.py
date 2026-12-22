@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import tempfile
+import time
 import uuid
 from pathlib import Path
 from typing import Any
@@ -11,7 +12,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from apps.api.db import Artifact, Asset, AssetVersion, Segment
-from apps.api.services.search import execute_search
+from apps.api.services.search import compute_visual_retrieval_signals, execute_search
 from apps.api.storage import ObjectStore, QdrantStore
 from src.vietmedia.grounding import EvidenceItem
 from src.vietmedia.qa import select_evidence_adaptive
@@ -34,13 +35,21 @@ def execute_grounded_qa(
     Uses the versioned RuntimePolicy retrieval strategy, top_k, and selective answering gate
     (identical policy to offline validation). NEVER fabricates citations.
     """
+    t_req0 = time.perf_counter()
     request_id = str(uuid.uuid4())
     rp = getattr(runtime, "runtime_policy", None)
     ret_cfg = (rp.retrieval if rp is not None else {}) or {}
+    sel_cfg = (rp.selective if rp is not None else {}) or {}
     eff_mode = str(ret_cfg.get("mode", "hybrid"))
     eff_top_k = max(1, min(int(top_k if top_k is not None else ret_cfg.get("top_k", 3)), 4))
     sel_policy_name = str(ret_cfg.get("selection_policy", "fixed_top_k"))
     retrieval_signals: dict[str, Any] = {}
+    retrieval_ms = 0.0
+    media_load_ms = 0.0
+    qa_inference_ms = 0.0
+    selective_verify_ms = 0.0
+
+    need_selective_cfg = bool(sel_cfg.get("enabled")) and hasattr(runtime, "evaluate_selective_gate")
 
     resolved_assets: list[Asset] = []
     seen_ids: set[str] = set()
@@ -61,6 +70,7 @@ def execute_grounded_qa(
             seen_ids.add(aid)
         qa_mode = "QA-S"
     else:
+        t_ret0 = time.perf_counter()
         search_res = execute_search(
             db,
             store,
@@ -70,8 +80,21 @@ def execute_grounded_qa(
             query_vi=question_vi,
             top_k=max(eff_top_k, 4),
             mode=eff_mode,
+            lexical_only_ocr=True,
         )
         retrieval_signals = dict(search_res.get("retrieval_signals") or {})
+        if need_selective_cfg and eff_mode == "bm25":
+            vis_sig = compute_visual_retrieval_signals(
+                db,
+                qdrant,
+                runtime,
+                workspace_id=workspace_id,
+                query_vi=question_vi,
+                limit=10,
+            )
+            retrieval_signals["top1_visual"] = float(vis_sig["top1_visual"])
+            retrieval_signals["visual_margin"] = float(vis_sig["visual_margin"])
+        retrieval_ms = (time.perf_counter() - t_ret0) * 1000.0
         hits = list(search_res["results"])
         if sel_policy_name == "adaptive_score_ratio" and hits:
             sel = select_evidence_adaptive(
@@ -96,10 +119,13 @@ def execute_grounded_qa(
                 seen_ids.add(aid)
         qa_mode = "QA-C0"
 
+    need_selective = need_selective_cfg and qa_mode == "QA-C0"
     model_version = f"{runtime.lock_spec.qa.model_id}@{runtime.lock_spec.qa.model_revision[:8]}"
     adapter_sha = runtime.lock_spec.qa.adapter.sha256 if runtime.lock_spec.qa.adapter else None
 
     if not resolved_assets:
+        wall_ms = (time.perf_counter() - t_req0) * 1000.0
+        total_ms = round(max(wall_ms, retrieval_ms + media_load_ms + qa_inference_ms + selective_verify_ms), 2)
         return {
             "request_id": request_id,
             "status": "insufficient_evidence",
@@ -111,13 +137,21 @@ def execute_grounded_qa(
             "semantic_claim_support_status": "unannotated_not_evaluated",
             "model_version": model_version,
             "adapter_sha256": adapter_sha,
-            "latency_ms": 0.0,
+            "latency_ms": total_ms,
+            "latency_breakdown_ms": {
+                "retrieval_ms": round(retrieval_ms, 2),
+                "media_load_ms": 0.0,
+                "qa_inference_ms": 0.0,
+                "selective_verify_ms": 0.0,
+                "total_ms": total_ms,
+            },
         }
 
     from PIL import Image
 
     with tempfile.TemporaryDirectory(prefix="vms_qa_") as td:
         tmp_dir = Path(td)
+        t_media0 = time.perf_counter()
         images: list[Any] = []
         evidence: list[EvidenceItem] = []
         citation_meta: dict[str, dict[str, Any]] = {}
@@ -156,8 +190,11 @@ def execute_grounded_qa(
                 "start_ms": seg.start_ms if seg else None,
                 "end_ms": seg.end_ms if seg else None,
             }
+        media_load_ms = (time.perf_counter() - t_media0) * 1000.0
 
         if not images:
+            wall_ms = (time.perf_counter() - t_req0) * 1000.0
+            total_ms = round(max(wall_ms, retrieval_ms + media_load_ms + qa_inference_ms + selective_verify_ms), 2)
             return {
                 "request_id": request_id,
                 "status": "insufficient_evidence",
@@ -169,9 +206,17 @@ def execute_grounded_qa(
                 "semantic_claim_support_status": "unannotated_not_evaluated",
                 "model_version": model_version,
                 "adapter_sha256": adapter_sha,
-                "latency_ms": 0.0,
+                "latency_ms": total_ms,
+                "latency_breakdown_ms": {
+                    "retrieval_ms": round(retrieval_ms, 2),
+                    "media_load_ms": round(media_load_ms, 2),
+                    "qa_inference_ms": 0.0,
+                    "selective_verify_ms": 0.0,
+                    "total_ms": total_ms,
+                },
             }
 
+        t_qa0 = time.perf_counter()
         resp = runtime.answer_qa(
             question_vi=question_vi,
             images=images,
@@ -179,21 +224,26 @@ def execute_grounded_qa(
             qa_mode=qa_mode,
             # Production API never fabricates ground-truth relevance from supplied evidence IDs.
             annotated_relevant_sources=None,
+            return_logprobs=need_selective,
         )
+        qa_inference_ms = max((time.perf_counter() - t_qa0) * 1000.0, float(resp.latency_ms or 0.0))
         out_status = resp.status
         out_answer = resp.answer_vi
         validation_error = resp.validation_error
         schema_valid = resp.validation_error is None
         citations: list[dict[str, Any]] = []
 
-        if resp.status == "answered" and qa_mode == "QA-C0" and hasattr(runtime, "evaluate_selective_gate"):
+        if resp.status == "answered" and need_selective:
+            t_ver0 = time.perf_counter()
             sel_res = runtime.evaluate_selective_gate(
                 question_vi=question_vi,
                 candidate_answer=resp.answer_vi,
                 images=images,
                 ocr_snippets=[e.ocr_text or "" for e in evidence],
                 retrieval_signals=retrieval_signals,
+                mean_logprob=getattr(resp, "mean_logprob", None),
             )
+            selective_verify_ms = max((time.perf_counter() - t_ver0) * 1000.0, float(sel_res.get("verify_latency_ms") or 0.0))
             if sel_res.get("enabled") and not sel_res.get("should_answer", True):
                 out_status = "insufficient_evidence"
                 out_answer = "Không đủ bằng chứng đáng tin cậy trong tài nguyên đã truy xuất để trả lời câu hỏi này."
@@ -212,6 +262,8 @@ def execute_grounded_qa(
                 schema_valid = False
                 validation_error = validation_error or "missing_valid_citations"
 
+        wall_ms = (time.perf_counter() - t_req0) * 1000.0
+        total_ms = round(max(wall_ms, retrieval_ms + media_load_ms + qa_inference_ms + selective_verify_ms), 2)
         return {
             "request_id": request_id,
             "status": out_status,
@@ -223,5 +275,12 @@ def execute_grounded_qa(
             "semantic_claim_support_status": "unannotated_not_evaluated",
             "model_version": model_version,
             "adapter_sha256": adapter_sha,
-            "latency_ms": round(resp.latency_ms, 2),
+            "latency_ms": total_ms,
+            "latency_breakdown_ms": {
+                "retrieval_ms": round(retrieval_ms, 2),
+                "media_load_ms": round(media_load_ms, 2),
+                "qa_inference_ms": round(qa_inference_ms, 2),
+                "selective_verify_ms": round(selective_verify_ms, 2),
+                "total_ms": total_ms,
+            },
         }

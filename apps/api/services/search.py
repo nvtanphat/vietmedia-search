@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 
 from apps.api.db import Artifact, Asset, AssetVersion, EmbeddingRef, SearchRun, Segment
 from apps.api.storage import ObjectStore, QdrantStore
+from src.vietmedia.qa import build_ocr_bm25_index
 from src.vietmedia.retrieval import (
     VietnameseBM25Index,
     deduplicate_by_parent_asset,
@@ -21,6 +22,94 @@ from src.vietmedia.retrieval import (
 
 logger = logging.getLogger(__name__)
 _LEXICAL_MODALITIES = ("ocr", "caption", "transcript")
+
+
+def _search_dense_authorized(
+    db: Session,
+    qdrant: QdrantStore,
+    runtime: Any,
+    *,
+    workspace_id: str,
+    query_vi: str,
+    limit: int,
+    target_kind: str | None = None,
+) -> tuple[list[dict[str, Any]], bool, bool, str | None]:
+    """Run dense SigLIP-2 Qdrant search and filter against authoritative EmbeddingRef rows."""
+    generation = runtime.active_generation
+    qvec, cache_hit = runtime.encode_query_text(query_vi)
+    degraded = False
+    degraded_reason: str | None = None
+    try:
+        dense_hits = qdrant.search_vectors(
+            generation=generation,
+            workspace_id=workspace_id,
+            query_vector=qvec,
+            embedding_dim=runtime.embedding_dim,
+            limit=limit,
+            target_kind=target_kind,
+        )
+    except Exception as exc:
+        logger.warning("qdrant_search_failed workspace=%s gen=%s err=%s", workspace_id, generation, exc)
+        degraded = True
+        degraded_reason = "qdrant_unavailable"
+        dense_hits = []
+    if dense_hits:
+        hit_seg_ids = {h["payload"]["segment_id"] for h in dense_hits if h.get("payload", {}).get("segment_id")}
+        auth_points: dict[str, str] = {}
+        if hit_seg_ids:
+            ref_rows = db.execute(
+                select(EmbeddingRef.segment_id, EmbeddingRef.point_id).where(
+                    EmbeddingRef.segment_id.in_(hit_seg_ids),
+                    EmbeddingRef.generation == generation,
+                    EmbeddingRef.vector_name == QdrantStore.VECTOR_NAME,
+                )
+            ).all()
+            auth_points = {sid: pid for sid, pid in ref_rows}
+        dense_hits = [
+            h
+            for h in dense_hits
+            if (sid := h.get("payload", {}).get("segment_id"))
+            and sid in auth_points
+            and h.get("point_id") == auth_points[sid]
+        ]
+    return dense_hits, cache_hit, degraded, degraded_reason
+
+
+def _summarize_visual_signals(dense_hits: list[dict[str, Any]]) -> dict[str, float]:
+    top1 = round(float(dense_hits[0]["score"]), 4) if dense_hits else 0.0
+    margin = (
+        round(float(dense_hits[0]["score"]) - float(dense_hits[1]["score"]), 4)
+        if len(dense_hits) > 1
+        else 0.0
+    )
+    return {"top1_visual": top1, "visual_margin": margin}
+
+
+def compute_visual_retrieval_signals(
+    db: Session,
+    qdrant: QdrantStore,
+    runtime: Any,
+    *,
+    workspace_id: str,
+    query_vi: str,
+    target_kind: str | None = None,
+    limit: int = 10,
+) -> dict[str, Any]:
+    """Compute real SigLIP-2 top1_visual and visual_margin for selective answering when mode='bm25'."""
+    dense_hits, _cache_hit, degraded, degraded_reason = _search_dense_authorized(
+        db,
+        qdrant,
+        runtime,
+        workspace_id=workspace_id,
+        query_vi=query_vi,
+        limit=limit,
+        target_kind=target_kind,
+    )
+    return {
+        **_summarize_visual_signals(dense_hits),
+        "visual_signal_available": not degraded and bool(dense_hits),
+        "degraded_reason": degraded_reason,
+    }
 
 
 def execute_search(
@@ -34,6 +123,7 @@ def execute_search(
     target_kind: str | None = None,
     top_k: int = 10,
     mode: str = "hybrid",
+    lexical_only_ocr: bool = False,
 ) -> dict[str, Any]:
     """Run tenant-isolated hybrid (dense Qdrant + Vietnamese BM25) search with PG ACL recheck."""
     t0 = time.perf_counter()
@@ -51,40 +141,15 @@ def execute_search(
     degraded = False
     degraded_reason: str | None = None
     if mode in ("dense", "hybrid"):
-        qvec, cache_hit = runtime.encode_query_text(query_vi)
-        try:
-            dense_hits = qdrant.search_vectors(
-                generation=generation,
-                workspace_id=workspace_id,
-                query_vector=qvec,
-                embedding_dim=runtime.embedding_dim,
-                limit=min(100, top_k * 5),
-                target_kind=target_kind,
-            )
-        except Exception as exc:
-            logger.warning("qdrant_search_failed workspace=%s gen=%s err=%s", workspace_id, generation, exc)
-            degraded = True
-            degraded_reason = "qdrant_unavailable"
-            dense_hits = []
-        if dense_hits:
-            hit_seg_ids = {h["payload"]["segment_id"] for h in dense_hits if h.get("payload", {}).get("segment_id")}
-            auth_points: dict[str, str] = {}
-            if hit_seg_ids:
-                ref_rows = db.execute(
-                    select(EmbeddingRef.segment_id, EmbeddingRef.point_id).where(
-                        EmbeddingRef.segment_id.in_(hit_seg_ids),
-                        EmbeddingRef.generation == generation,
-                        EmbeddingRef.vector_name == QdrantStore.VECTOR_NAME,
-                    )
-                ).all()
-                auth_points = {sid: pid for sid, pid in ref_rows}
-            dense_hits = [
-                h
-                for h in dense_hits
-                if (sid := h.get("payload", {}).get("segment_id"))
-                and sid in auth_points
-                and h.get("point_id") == auth_points[sid]
-            ]
+        dense_hits, cache_hit, degraded, degraded_reason = _search_dense_authorized(
+            db,
+            qdrant,
+            runtime,
+            workspace_id=workspace_id,
+            query_vi=query_vi,
+            limit=min(100, top_k * 5),
+            target_kind=target_kind,
+        )
 
     # 2. Lexical branch (Vietnamese BM25 with single batched Artifact query — no N+1)
     bm25_ranked: list[tuple[str, float]] = []
@@ -107,12 +172,13 @@ def execute_search(
         rows = list(db.execute(q_assets).all())
         seg_ids = [seg.id for _asset, seg in rows]
 
+        active_modalities = ("ocr",) if lexical_only_ocr else _LEXICAL_MODALITIES
         artifacts_by_seg: dict[str, list[tuple[str, str]]] = defaultdict(list)
         if seg_ids:
             art_rows = db.execute(
                 select(Artifact.segment_id, Artifact.modality, Artifact.text_content).where(
                     Artifact.segment_id.in_(seg_ids),
-                    Artifact.modality.in_(_LEXICAL_MODALITIES),
+                    Artifact.modality.in_(active_modalities),
                     Artifact.text_content.is_not(None),
                 )
             ).all()
@@ -120,23 +186,37 @@ def execute_search(
                 if txt and txt.strip():
                     artifacts_by_seg[sid].append((mod, txt.strip()))
 
-        doc_ids: list[str] = []
-        texts: list[str] = []
-        for asset, seg in rows:
-            extra_texts = []
-            for mod, txt in artifacts_by_seg.get(seg.id, []):
-                extra_texts.append(txt)
-                lexical_sources_used.add(mod)
-            if asset.filename:
-                lexical_sources_used.add("filename")
-            combined = " ".join([asset.filename, *extra_texts]).strip()
-            if combined:
-                doc_ids.append(seg.id)
-                texts.append(combined)
+        if lexical_only_ocr:
+            # Strict eval/prod parity: build BM25 over clean OCR text only (no filename/UUID/caption/transcript)
+            # and keep every READY segment in the corpus so IDF denominators match offline evaluation.
+            ocr_by_seg: dict[str, str] = {}
+            for asset, seg in rows:
+                ocr_texts = [txt for mod, txt in artifacts_by_seg.get(seg.id, []) if mod == "ocr"]
+                if ocr_texts:
+                    lexical_sources_used.add("ocr")
+                ocr_by_seg[seg.id] = " ".join(ocr_texts).strip()
                 seg_to_asset[seg.id] = asset.id
-        if doc_ids:
-            bm25 = VietnameseBM25Index(doc_ids, texts)
-            bm25_ranked = bm25.search(query_vi, top_k=min(100, max(bm25_top_k_cfg, top_k * 5)))
+            if ocr_by_seg:
+                bm25 = build_ocr_bm25_index(ocr_by_seg)
+                bm25_ranked = bm25.search(query_vi, top_k=min(100, max(bm25_top_k_cfg, top_k)))
+        else:
+            doc_ids: list[str] = []
+            texts: list[str] = []
+            for asset, seg in rows:
+                extra_texts = []
+                for mod, txt in artifacts_by_seg.get(seg.id, []):
+                    extra_texts.append(txt)
+                    lexical_sources_used.add(mod)
+                if asset.filename:
+                    lexical_sources_used.add("filename")
+                combined = " ".join([asset.filename, *extra_texts]).strip()
+                if combined:
+                    doc_ids.append(seg.id)
+                    texts.append(combined)
+                    seg_to_asset[seg.id] = asset.id
+            if doc_ids:
+                bm25 = VietnameseBM25Index(doc_ids, texts)
+                bm25_ranked = bm25.search(query_vi, top_k=min(100, max(bm25_top_k_cfg, top_k * 5)))
 
     # 3. Fusion + parent-asset deduplication
     dense_seg_ids = [h["payload"]["segment_id"] for h in dense_hits if h["payload"].get("segment_id")]
@@ -260,8 +340,7 @@ def execute_search(
         "lexical_sources": sorted(lexical_sources_used),
         "results": results,
         "retrieval_signals": {
-            "top1_visual": round(float(dense_hits[0]["score"]), 4) if dense_hits else 0.0,
-            "visual_margin": round(float(dense_hits[0]["score"]) - float(dense_hits[1]["score"]), 4) if len(dense_hits) > 1 else 0.0,
+            **_summarize_visual_signals(dense_hits),
             "bm25_top1": round(float(bm25_ranked[0][1]), 4) if bm25_ranked else 0.0,
         },
         "latency_ms": {"total": round(total_ms, 2), "retrieval": round(retrieval_ms, 2), "rerank": 0.0},

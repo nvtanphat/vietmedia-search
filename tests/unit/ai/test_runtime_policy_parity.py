@@ -7,16 +7,29 @@ import unittest
 from pathlib import Path
 from unittest.mock import MagicMock
 
+import numpy as np
+from fastapi.testclient import TestClient
 from PIL import Image
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
 
+from apps.api.db import Artifact, Asset, AssetVersion, Base, EmbeddingRef, Segment
+from apps.api.services.qa import execute_grounded_qa
+from apps.api.services.search import execute_search
+from apps.api.storage import QdrantStore
 from offline.evaluation.validation import (
     attribute_counterfactual_gaps,
     compute_independent_sustainable_rps,
+    compute_overload_metrics,
     select_candidates_by_policy,
 )
-from src.vietmedia.config import ReleaseLock, RuntimePolicy, canonical_json_sha256
+from src.vietmedia.config import ReleaseLock, RuntimePolicy, canonical_json_sha256, load_runtime_policy
 from src.vietmedia.grounding import EvidenceCandidate
-from src.vietmedia.qa import Qwen3VLAdapter, SelectiveAnswerPolicy
+from src.vietmedia.perception import format_ocr_context
+from src.vietmedia.qa import QAResponse, Qwen3VLAdapter, SelectiveAnswerPolicy, build_ocr_bm25_index
+from src.vietmedia.serving.app import create_serving_app
+from src.vietmedia.serving.client import RemoteAIRuntime
 from src.vietmedia.serving.runtime import AIRuntime, ServingSettings
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -151,6 +164,194 @@ class RuntimePolicyParityTests(unittest.TestCase):
         })
         self.assertGreater(rps, 0.30)
         self.assertLess(rps, 0.40)
+
+    def test_runtime_policy_missing_fails_closed(self) -> None:
+        lock_path = REPO_ROOT / "configs/releases/release_lock.json"
+        missing = REPO_ROOT / "configs/releases/does_not_exist_policy.json"
+        with self.assertRaises(FileNotFoundError):
+            AIRuntime(
+                ServingSettings(
+                    release_lock_path=lock_path,
+                    runtime_policy_path=missing,
+                    release_base_dir=REPO_ROOT,
+                    ai_verify_adapter_files=False,
+                    ai_enable_local_load=False,
+                )
+            )
+        lock = ReleaseLock.from_file(lock_path)
+        with self.assertRaises(FileNotFoundError):
+            load_runtime_policy(
+                ServingSettings(release_lock_path=lock_path, runtime_policy_path=missing, release_base_dir=REPO_ROOT),
+                lock,
+                lock_path,
+            )
+        # Explicit None disables runtime policy intentionally.
+        self.assertIsNone(
+            load_runtime_policy(
+                ServingSettings(release_lock_path=lock_path, runtime_policy_path=None, release_base_dir=REPO_ROOT),
+                lock,
+                lock_path,
+            )
+        )
+
+    def test_remote_runtime_and_serving_app_propagate_mean_logprob(self) -> None:
+        lock_path = REPO_ROOT / "configs/releases/release_lock.json"
+        rp_path = REPO_ROOT / "configs/releases/runtime_policy.json"
+        settings = ServingSettings(
+            release_lock_path=lock_path,
+            runtime_policy_path=rp_path,
+            release_base_dir=REPO_ROOT,
+            ai_service_url="http://testserver",
+            ai_verify_adapter_files=False,
+            ai_enable_local_load=False,
+        )
+        lock = ReleaseLock.from_file(lock_path)
+        seen_kwargs: dict = {}
+
+        class _StubRT:
+            def __init__(self) -> None:
+                self.lock_spec = lock
+
+            def ready(self):
+                return True, {"status": "ok"}
+
+            def answer_qa(self, **kwargs):
+                seen_kwargs.update(kwargs)
+                return QAResponse(
+                    status="answered",
+                    answer_vi="42%",
+                    cited_evidence_ids=["ev_0"],
+                    latency_ms=111.0,
+                    mean_logprob=-0.1234,
+                )
+
+            def shutdown(self):
+                return None
+
+        app = create_serving_app(settings, runtime=_StubRT())
+        with TestClient(app) as client:
+            remote = RemoteAIRuntime(settings, http_client=client)
+            from src.vietmedia.grounding import EvidenceItem
+
+            resp = remote.answer_qa(
+                question_vi="Tỷ lệ là bao nhiêu?",
+                images=[Image.new("RGB", (32, 32))],
+                evidence=[EvidenceItem("ev_0", "img_0", "image")],
+                qa_mode="QA-C0",
+                return_logprobs=True,
+            )
+        self.assertTrue(seen_kwargs.get("return_logprobs"))
+        self.assertAlmostEqual(resp.mean_logprob or 0.0, -0.1234, places=4)
+
+    def test_clean_ocr_bm25_parity_and_bm25_visual_signals_and_e2e_latency(self) -> None:
+        engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool, future=True)
+        Base.metadata.create_all(engine)
+        Session = sessionmaker(bind=engine, autoflush=False, autocommit=False, expire_on_commit=False)
+
+        with tempfile.TemporaryDirectory() as td:
+            img_path = Path(td) / "a.png"
+            Image.new("RGB", (32, 32), color=(50, 100, 150)).save(img_path)
+
+            class _MemStore:
+                def download_to_file(self, key: str, dest: Path) -> str:
+                    dest.write_bytes(img_path.read_bytes())
+                    return "sha"
+
+                def presign_get(self, key: str) -> str:
+                    return f"http://mem/{key}"
+
+            captured_qa_kwargs: dict = {}
+            captured_sel_kwargs: dict = {}
+            lock = ReleaseLock.from_file(REPO_ROOT / "configs/releases/release_lock.json")
+            rp = RuntimePolicy.from_file(REPO_ROOT / "configs/releases/runtime_policy.json")
+
+            class _RT:
+                active_generation = "g_test000000000000"
+                embedding_dim = 4
+                lock_spec = lock
+                runtime_policy = rp
+
+                def encode_query_text(self, q: str):
+                    return np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float32), False
+
+                def answer_qa(self, **kwargs):
+                    captured_qa_kwargs.update(kwargs)
+                    return QAResponse(
+                        status="answered",
+                        answer_vi="15%",
+                        cited_evidence_ids=["ev_0"],
+                        latency_ms=50.0,
+                        mean_logprob=-0.08,
+                    )
+
+                def evaluate_selective_gate(self, **kwargs):
+                    captured_sel_kwargs.update(kwargs)
+                    return {"enabled": True, "should_answer": True, "score": 0.91, "threshold": 0.7755, "verify_latency_ms": 120.5}
+
+            class _Qdrant:
+                def search_vectors(self, **kwargs):
+                    return [
+                        {"point_id": "pt1", "score": 0.82, "payload": {"workspace_id": "ws1", "asset_id": "a1", "segment_id": "s1"}},
+                        {"point_id": "pt2", "score": 0.61, "payload": {"workspace_id": "ws1", "asset_id": "a2", "segment_id": "s2"}},
+                    ]
+
+            clean_a = format_ocr_context([{"text": "Doanh thu quý 1 tăng 15%", "confidence": 0.9, "polygon": [[0, 0], [10, 0], [10, 10], [0, 10]]}], source_image_id=None, min_confidence=0.25)
+            clean_b = format_ocr_context([{"text": "Thời tiết hôm nay nắng đẹp", "confidence": 0.9, "polygon": [[0, 0], [10, 0], [10, 10], [0, 10]]}], source_image_id=None, min_confidence=0.25)
+            self.assertFalse(clean_a.startswith("["))
+
+            with Session() as db:
+                for aid, sid, pid, fname, ocr_txt, cap_txt in [
+                    ("a1", "s1", "pt1", "chart_alpha.png", clean_a, "thời tiết"),
+                    ("a2", "s2", "pt2", "doanh_thu_quy_1_tang_15.png", clean_b, "doanh thu quý 1 tăng 15%"),
+                ]:
+                    db.add(Asset(id=aid, workspace_id="ws1", kind="image", filename=fname, status="READY", active_generation="g_test000000000000"))
+                    db.add(AssetVersion(id=f"v_{aid}", asset_id=aid, blob_key=f"{aid}.png", mime="image/png", bytes=10, sha256="0" * 64))
+                    db.add(Segment(id=sid, asset_version_id=f"v_{aid}", generation="g_test000000000000", kind="image", thumbnail_key=f"{aid}.png", feature_state="ready"))
+                    db.add(EmbeddingRef(segment_id=sid, generation="g_test000000000000", vector_name=QdrantStore.VECTOR_NAME, point_id=pid, embedding_hash="1" * 64))
+                    db.add(Artifact(segment_id=sid, modality="ocr", text_content=ocr_txt, confidence=0.9, producer_version="easyocr-vi", source_hash="0" * 64))
+                    db.add(Artifact(segment_id=sid, modality="caption", text_content=cap_txt, confidence=0.9, producer_version="cap", source_hash="0" * 64))
+                db.commit()
+
+                # Clean OCR-BM25 parity: must match offline build_ocr_bm25_index and ignore filename/caption!
+                offline_bm25 = build_ocr_bm25_index({"s1": clean_a, "s2": clean_b})
+                off_top = offline_bm25.search("doanh thu quý 1 tăng 15%", top_k=2)[0]
+                prod_res = execute_search(db, _MemStore(), _Qdrant(), _RT(), workspace_id="ws1", query_vi="doanh thu quý 1 tăng 15%", top_k=2, mode="bm25", lexical_only_ocr=True)
+                self.assertEqual(prod_res["results"][0]["segment_id"], off_top[0])
+                self.assertAlmostEqual(prod_res["results"][0]["ranking_score"], off_top[1], places=5)
+                self.assertEqual(prod_res["lexical_sources"], ["ocr"])
+
+                # QA end-to-end: gets real top1_visual/visual_margin, mean_logprob, and includes verify latency!
+                out = execute_grounded_qa(db, _MemStore(), _Qdrant(), _RT(), workspace_id="ws1", question_vi="doanh thu quý 1 tăng 15%")
+                self.assertTrue(captured_qa_kwargs.get("return_logprobs"))
+                self.assertAlmostEqual(captured_sel_kwargs.get("mean_logprob") or 0.0, -0.08, places=4)
+                rsig = captured_sel_kwargs.get("retrieval_signals") or {}
+                self.assertAlmostEqual(rsig.get("top1_visual", 0.0), 0.82, places=4)
+                self.assertAlmostEqual(rsig.get("visual_margin", 0.0), 0.21, places=4)
+                self.assertGreaterEqual(out["latency_breakdown_ms"]["selective_verify_ms"], 120.5)
+                self.assertGreaterEqual(out["latency_ms"], 170.0)
+
+    def test_overload_metrics_includes_unserved_rejection_rate(self) -> None:
+        m = compute_overload_metrics(
+            offered=84,
+            completed=52,
+            rejected_capacity=20,
+            rejected_deadline=12,
+            timeout_queue=0,
+            timeout_exec=0,
+            failed_oom=0,
+            failed_other=0,
+            observation_window_s=90.0,
+            slo_met=52,
+            sustainable_budget_requests=58,
+        )
+        self.assertEqual(m["excess_offered"], 26)
+        self.assertEqual(m["overload_rejection_rate"], 1.0)
+        self.assertEqual(m["unserved_rejection_rate"], 1.0)
+
+    def test_rag_ablation_gates_active_winner_not_hardcoded_r2(self) -> None:
+        src = (REPO_ROOT / "offline/evaluation/validation/rag.py").read_text(encoding="utf-8")
+        self.assertNotIn('gate("evidence_recall_at_5_r2"', src)
+        self.assertIn('gate(\n            "evidence_recall_at_5_active"', src)
 
 
 if __name__ == "__main__":

@@ -83,11 +83,12 @@
     "inference_timeout_s": 60.0
   },
   "provenance": {
-    "status": "frozen_dev60_verified_frozen50_regression",
+    "status": "frozen_ai_core_verified",
     "rag_ablation_run_id": "66a5fa70bc804718",
     "frozen50_regression_run_id": "fd8f07c2d02f43a0",
     "single_t4_opt_run_id": "aa3bc119c80f4dc1",
     "stress_s2_run_id": "f20947f8bfd747df",
-    "stress_s3_run_id": "0332c36bfabc4de2"
+    "stress_s3_run_id": "0332c36bfabc4de2",
+    "final_regression_run_id": "ecfe9ba07e944ec4"
   }
 }

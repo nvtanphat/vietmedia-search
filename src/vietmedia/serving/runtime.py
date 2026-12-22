@@ -21,7 +21,7 @@ from typing import Any, Callable, TypeVar
 
 import numpy as np
 
-from src.vietmedia.config import ReleaseLock, RuntimePolicy
+from src.vietmedia.config import ReleaseLock, RuntimePolicy, load_runtime_policy
 from src.vietmedia.grounding import EvidenceItem
 from src.vietmedia.qa import (
     QAResponse,
@@ -134,27 +134,17 @@ class AIRuntime:
             verify_adapter_files=settings.ai_verify_adapter_files,
             base_dir=settings.release_base_dir,
         )
-        # Versioned effective runtime policy (reconciles patch_multiple=32, OCR, retrieval, selective, scheduler).
-        self.runtime_policy: RuntimePolicy | None = None
+        # Versioned effective runtime policy (fail-closed when configured path is missing or invalid).
+        self.runtime_policy: RuntimePolicy | None = load_runtime_policy(settings, self.lock_spec, lock_path)
         self.selective_policy: SelectiveAnswerPolicy | None = None
-        rp_path = getattr(settings, "runtime_policy_path", None)
-        if rp_path is not None:
-            cand = Path(rp_path)
-            if not cand.is_absolute() and not cand.is_file():
-                alt = Path(settings.release_base_dir) / cand
-                if alt.is_file():
-                    cand = alt
-            if cand.is_file():
-                rp = RuntimePolicy.from_file(cand)
-                rp.validate(release_lock=self.lock_spec, release_lock_path=lock_path)
-                self.runtime_policy = rp
-                sel_cfg = rp.selective or {}
-                if sel_cfg.get("enabled") and sel_cfg.get("weights"):
-                    self.selective_policy = SelectiveAnswerPolicy(
-                        weights={str(k): float(v) for k, v in sel_cfg["weights"].items()},
-                        bias=float(sel_cfg.get("bias", 0.0)),
-                        threshold=float(sel_cfg.get("threshold", 0.5)),
-                    )
+        if self.runtime_policy is not None:
+            sel_cfg = self.runtime_policy.selective or {}
+            if sel_cfg.get("enabled") and sel_cfg.get("weights"):
+                self.selective_policy = SelectiveAnswerPolicy(
+                    weights={str(k): float(v) for k, v in sel_cfg["weights"].items()},
+                    bias=float(sel_cfg.get("bias", 0.0)),
+                    threshold=float(sel_cfg.get("threshold", 0.5)),
+                )
         eff_patch = int((self.runtime_policy.qa_effective if self.runtime_policy else {}).get("patch_multiple", 32))
         self.effective_qa_config = replace(self.lock_spec.qa, patch_multiple=eff_patch)
         self._init_lock = threading.Lock()
@@ -462,12 +452,14 @@ class AIRuntime:
     ) -> dict[str, Any]:
         """Run versioned A2 selective answering gate directly inside production runtime."""
         if self.selective_policy is None:
-            return {"enabled": False, "should_answer": True, "score": 1.0, "threshold": 0.0}
+            return {"enabled": False, "should_answer": True, "score": 1.0, "threshold": 0.0, "verify_latency_ms": 0.0}
         variant = str((self.runtime_policy.selective if self.runtime_policy else {}).get("variant", "a2_full"))
         suff_lbl = "unknown"
         ver_lbl = "unknown"
+        lat_s = 0.0
+        lat_v = 0.0
         if variant != "a2_fast" and images:
-            raw_s, _ls, _ = self.generate_auxiliary_text(
+            raw_s, lat_s, _ = self.generate_auxiliary_text(
                 prompt=build_sufficiency_prompt(question_vi, ocr_snippets),
                 images=images,
                 max_new_tokens=8,
@@ -475,7 +467,7 @@ class AIRuntime:
                 total_pixel_budget=800_000,
             )
             suff_lbl = parse_sufficiency_label(raw_s)
-            raw_v, _lv, _ = self.generate_auxiliary_text(
+            raw_v, lat_v, _ = self.generate_auxiliary_text(
                 prompt=build_answer_verification_prompt(question_vi, candidate_answer),
                 images=images,
                 max_new_tokens=8,
@@ -483,6 +475,7 @@ class AIRuntime:
                 total_pixel_budget=800_000,
             )
             ver_lbl = parse_verification_label(raw_v)
+        verify_latency_ms = round(float(lat_s) + float(lat_v), 2)
         ocr_ov = max((compute_ocr_token_overlap(question_vi, o) for o in ocr_snippets), default=0.0)
         signal = {
             "top1_visual": float(retrieval_signals.get("top1_visual", 0.0)),
@@ -502,6 +495,7 @@ class AIRuntime:
             "should_answer": should_ans,
             "score": prob,
             "threshold": self.selective_policy.threshold,
+            "verify_latency_ms": verify_latency_ms,
             "signal": signal,
         }
 

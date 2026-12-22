@@ -36,6 +36,7 @@ class InternalQARequest(BaseModel):
     images_b64: list[str] = Field(min_length=1, max_length=4)
     evidence: list[dict[str, str]] = Field(min_length=1, max_length=4)
     qa_mode: str = Field(default="QA-S", pattern="^(QA-S|QA-C0|QA-C1)$")
+    return_logprobs: bool = False
 
 
 class InternalSelectiveRequest(BaseModel):
@@ -144,6 +145,7 @@ def create_serving_app(settings: Any = None, *, runtime: Any = None) -> FastAPI:
                 qa_mode=body.qa_mode,
                 # Do NOT treat arbitrary caller-supplied evidence as ground-truth relevant sources.
                 annotated_relevant_sources=None,
+                return_logprobs=body.return_logprobs,
             )
             return {
                 "status": resp.status,
@@ -153,6 +155,7 @@ def create_serving_app(settings: Any = None, *, runtime: Any = None) -> FastAPI:
                 "invalid_evidence_ids": resp.invalid_evidence_ids,
                 "validation_error": resp.validation_error,
                 "latency_ms": resp.latency_ms,
+                "mean_logprob": resp.mean_logprob,
             }
         except InferenceQueueFullError as exc:
             raise HTTPException(status_code=429, detail=str(exc), headers={"Retry-After": "2"}) from exc

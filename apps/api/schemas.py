@@ -173,3 +173,4 @@ class QAResponseOut(BaseModel):
     model_version: str
     adapter_sha256: str | None = None
     latency_ms: float
+    latency_breakdown_ms: dict[str, float] | None = None

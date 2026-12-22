@@ -329,3 +329,32 @@ class GateResult:
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
+
+
+def load_runtime_policy(
+    settings: Any,
+    lock_spec: ReleaseLock,
+    lock_path: Path | None = None,
+) -> RuntimePolicy | None:
+    """Canonical fail-closed loader for versioned RuntimePolicy shared by AIRuntime and RemoteAIRuntime.
+
+    Returns None ONLY when `settings.runtime_policy_path` is explicitly None.
+    When a path is configured, missing files raise FileNotFoundError and invalid schema/checksum/SHA
+    mismatch raises ValueError (zero silent fallback).
+    """
+    rp_path = getattr(settings, "runtime_policy_path", None)
+    if rp_path is None:
+        return None
+    cand = Path(rp_path)
+    if not cand.is_absolute() and not cand.is_file():
+        base_dir = getattr(settings, "release_base_dir", Path("."))
+        alt = Path(base_dir) / cand
+        if alt.is_file():
+            cand = alt
+    if not cand.is_file():
+        raise FileNotFoundError(
+            f"Configured runtime policy file not found: {cand} (set runtime_policy_path=None explicitly to disable)"
+        )
+    rp = RuntimePolicy.from_file(cand)
+    rp.validate(release_lock=lock_spec, release_lock_path=lock_path)
+    return rp

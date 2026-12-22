@@ -963,10 +963,21 @@ def run_rag_ablation_suite(
     paired_vs_r0 = compute_paired_bootstrap_ci([r["anls"] for r in active_preds], [r["anls"] for r in v0_r0_preds], seed=42)
     paired_r2_vs_r0 = compute_paired_bootstrap_ci([r["anls"] for r in v0_r2_k3_preds], [r["anls"] for r in v0_r0_preds], seed=42)
     paired_rel_vs_active = compute_paired_bootstrap_ci([r["anls"] for r in rel_only_preds], [r["anls"] for r in active_preds], seed=42)
-    r2_ret = ret_ablation["R2_rrf_hybrid_k3"]
+    active_ret_key = {
+        "r0_global_visual": "R0_global_visual_k3",
+        "r1_ocr_bm25": "R1_ocr_bm25_k3",
+        "r2_rrf_hybrid": "R2_rrf_hybrid_k3" if winner_sel_pol == "fixed_k3" else f"R2_{winner_sel_pol}",
+    }[winner_strat]
+    active_ret = ret_ablation[active_ret_key]
 
     gates = [
-        gate("evidence_recall_at_5_r2", r2_ret["recall_at_5"] >= THRESHOLDS["evidence_recall5_min"], r2_ret["recall_at_5"], THRESHOLDS["evidence_recall5_min"]),
+        gate(
+            "evidence_recall_at_5_active",
+            active_ret["recall_at_5"] >= THRESHOLDS["evidence_recall5_min"],
+            active_ret["recall_at_5"],
+            THRESHOLDS["evidence_recall5_min"],
+            note=f"strategy={winner_strat}/{winner_sel_pol} key={active_ret_key}",
+        ),
         gate("rag_anls_min", active_sum["overall"]["ANLS"] >= THRESHOLDS["rag_anls_min"], active_sum["overall"]["ANLS"], THRESHOLDS["rag_anls_min"], note=f"winner={winner_strat}/{winner_sel_pol} vs R0_k3={r0_sum['overall']['ANLS']} delta={paired_vs_r0['mean_delta']:+.4f} CI95=[{paired_vs_r0['ci_low']:+.4f},{paired_vs_r0['ci_high']:+.4f}]"),
         gate("oracle_qa_anls_vs_ref", oracle_sum["overall"]["ANLS"] >= 0.7004 - THRESHOLDS["max_oracle_anls_drop_pp"], oracle_sum["overall"]["ANLS"], round(0.7004 - THRESHOLDS["max_oracle_anls_drop_pp"], 4)),
         gate("verified_negative_refusal_accuracy", chosen_sel_rep["eval_combined_refusal"] >= THRESHOLDS["refusal_acc_min"], chosen_sel_rep["eval_combined_refusal"], THRESHOLDS["refusal_acc_min"]),
