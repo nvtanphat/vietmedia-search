@@ -1,6 +1,7 @@
 """Regression tests for RuntimePolicy, exact token-estimation contract, and un-hardcoded RAG parity."""
 from __future__ import annotations
 
+import hashlib
 import json
 import tempfile
 import unittest
@@ -420,12 +421,34 @@ class RuntimePolicyParityTests(unittest.TestCase):
             self.assertNotEqual(pol_ok.compute_active_generation(lock), pol_e0.compute_active_generation(lock))
 
             # AIRuntime with verify_adapter_files=True MUST fail closed on mismatched E2 checksum at startup.
+            # Build a self-contained temp lock pointing to a valid temp base adapter so this test never depends on gitignored runs/.
+            base_ad = Path(td) / "base_adapter_model.safetensors"
+            base_ad.write_bytes(b"base-weights")
+            base_sha = hashlib.sha256(b"base-weights").hexdigest()
+            (Path(td) / "adapter_config.json").write_text(
+                json.dumps({"base_model_name_or_path": lock.retrieval.model_id}), encoding="utf-8"
+            )
+            qa_ad = Path(td) / "qa_adapter_model.safetensors"
+            qa_ad.write_bytes(b"qa-weights")
+            qa_sha = hashlib.sha256(b"qa-weights").hexdigest()
+            tmp_lock_raw = json.loads(lock_path.read_text(encoding="utf-8"))
+            tmp_lock_raw["retrieval"]["adapter"]["path"] = str(base_ad)
+            tmp_lock_raw["retrieval"]["adapter"]["sha256"] = base_sha
+            tmp_lock_raw["qa"]["adapter"]["path"] = str(qa_ad)
+            tmp_lock_raw["qa"]["adapter"]["sha256"] = qa_sha
+            tmp_lock_p = Path(td) / "release_lock.json"
+            tmp_lock_p.write_text(json.dumps(tmp_lock_raw), encoding="utf-8")
+            rp_ok["base_retrieval_adapter_sha256"] = base_sha
+            rp_ok["base_qa_adapter_sha256"] = qa_sha
+            rp_ok["selective"] = {"enabled": False}
+            p_ok_ci = Path(td) / "ok_ci.json"
+            p_ok_ci.write_text(json.dumps(rp_ok), encoding="utf-8")
             with self.assertRaises(ValueError):
                 AIRuntime(
                     ServingSettings(
-                        release_lock_path=lock_path,
-                        runtime_policy_path=p_ok,
-                        release_base_dir=REPO_ROOT,
+                        release_lock_path=tmp_lock_p,
+                        runtime_policy_path=p_ok_ci,
+                        release_base_dir=Path(td),
                         ai_verify_adapter_files=True,
                         ai_enable_local_load=False,
                     )
