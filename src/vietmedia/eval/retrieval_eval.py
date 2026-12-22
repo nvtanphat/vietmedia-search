@@ -4,23 +4,55 @@ Reused identically across baselines, dev evaluation, cross-dataset transfer, and
 """
 from __future__ import annotations
 
+from collections.abc import Mapping
 import hashlib
 import json
+import os
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 
 from src.vietmedia.retrieval.engine import (
+    aggregate_frame_embeddings,
     extract_unique_captions,
     validate_unique_ids,
 )
 
 from .retrieval_metrics import (
-    aggregate_frame_embeddings,
     compute_similarity_matrix,
     evaluate_rankings,
 )
+
+_DEV_FORBIDDEN_ENVS = ("VMS_OPENVIIC_TEST_ROOT", "VMS_MSVD_TEST_ROOT", "VMS_VQA_TEST_ROOT", "VMS_RELEASE_LOCK_PATH")
+_FROZEN_FORBIDDEN_ENVS = ("VMS_OPENVIIC_DEV_ROOT", "VMS_EVAL_ADAPTER", "VMS_EVAL_ADAPTER_SHA256")
+
+
+def assert_eval_isolation(
+    *,
+    mode: str,
+    stage: str,
+    frozen_mode: str = "frozen",
+    expected_frozen_stage: str,
+    env: Mapping[str, str] | None = None,
+) -> None:
+    """Fail closed against mixing dev/transfer inputs, unlocked adapters, and frozen test splits."""
+    environ = os.environ if env is None else env
+    norm_mode = mode.strip().lower()
+    if norm_mode == frozen_mode:
+        if stage != expected_frozen_stage:
+            raise ValueError(f"Frozen mode requires stage={expected_frozen_stage!r}, got {stage!r}")
+        if not environ.get("VMS_RELEASE_LOCK_PATH", "").strip():
+            raise ValueError("Frozen evaluation strictly requires VMS_RELEASE_LOCK_PATH")
+        for key in _FROZEN_FORBIDDEN_ENVS:
+            if environ.get(key, "").strip():
+                raise ValueError(f"Forbidden env {key!r} in frozen evaluation mode")
+        return
+    if stage == expected_frozen_stage or stage.startswith("frozen-"):
+        raise ValueError(f"Non-frozen mode {norm_mode!r} cannot run under frozen stage {stage!r}")
+    for key in _DEV_FORBIDDEN_ENVS:
+        if environ.get(key, "").strip():
+            raise ValueError(f"Forbidden env {key!r} in non-frozen evaluation mode {norm_mode!r}")
 
 
 def sha256_file(path: Path) -> str:

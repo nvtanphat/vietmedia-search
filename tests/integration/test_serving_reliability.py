@@ -369,14 +369,16 @@ class TestPipelineReliability(unittest.TestCase):
             self.assertEqual(fence1, 1)
 
         points: dict[str, dict] = {}
-        fenced_deletes: list[int] = []
+        deleted_ids: list[str] = []
 
-        class _FenceAwareQdrant:
+        class _OwnerTokenQdrant:
             VECTOR_NAME = "visual_vi"
 
             def upsert_segment_vector(self, **kw) -> str:
-                points[kw["segment_id"]] = kw
-                # Simulate Worker B stealing expired lease and upserting with fence_attempt=2!
+                owner = kw["owner_token"]
+                pid = f"pt-{owner}"
+                points[pid] = {**kw, "payload": {**kw["payload"], "owner_token": owner}}
+                # Simulate Worker B stealing expired lease and upserting under attempt=2!
                 with self.outer_session() as db_b:
                     db_b.execute(
                         Job.__table__.update()
@@ -384,22 +386,20 @@ class TestPipelineReliability(unittest.TestCase):
                         .values(attempt=2, state="PREPROCESSING")
                     )
                     db_b.commit()
-                points[kw["segment_id"]] = {
+                points[f"pt-{jid}:2"] = {
                     **kw,
-                    "payload": {**kw["payload"], "fence_attempt": 2},
+                    "payload": {**kw["payload"], "owner_token": f"{jid}:2"},
                 }
-                return "pt-b"
+                return pid
 
-            def delete_point_if_fence(self, **kw) -> None:
-                fenced_deletes.append(kw["fence_attempt"])
-                pt = points.get(kw["segment_id"])
-                if pt and pt["payload"].get("fence_attempt") == kw["fence_attempt"]:
-                    points.pop(kw["segment_id"], None)
+            def delete_point_by_id(self, **kw) -> None:
+                deleted_ids.append(kw["point_id"])
+                points.pop(kw["point_id"], None)
 
             def delete_asset_points(self, **kw) -> None:
-                raise AssertionError("Stale worker must use delete_point_if_fence, never unconditional delete!")
+                raise AssertionError("Stale worker must delete only its isolated point_id, never unconditional delete!")
 
-        fq = _FenceAwareQdrant()
+        fq = _OwnerTokenQdrant()
         fq.outer_session = self.Session
         store = SimpleNamespace(download_to_file=lambda key, dest: (dest.write_bytes(png_bytes), png_sha)[1])
         fake_rt = SimpleNamespace(
@@ -418,10 +418,10 @@ class TestPipelineReliability(unittest.TestCase):
                     generation="g_test", job_id=jid, fence_attempt=fence1,
                 )
 
-        # Worker A issued ONLY a fence=1 delete; Worker B's fence=2 point AND DB state survived!
-        self.assertEqual(fenced_deletes, [1])
-        self.assertEqual(len(points), 1)
-        self.assertEqual(next(iter(points.values()))["payload"]["fence_attempt"], 2)
+        # Worker A deleted ONLY its own owner_token point; Worker B's point AND DB state survived!
+        self.assertEqual(deleted_ids, [f"pt-{jid}:1"])
+        self.assertEqual(list(points.keys()), [f"pt-{jid}:2"])
+        self.assertEqual(points[f"pt-{jid}:2"]["payload"]["owner_token"], f"{jid}:2")
         with self.Session() as db:
             self.assertEqual(db.get(Asset, aid).status, "PREPROCESSING")
             self.assertEqual(db.get(Job, jid).attempt, 2)
@@ -483,7 +483,7 @@ class TestPipelineReliability(unittest.TestCase):
 
             def upsert_segment_vector(self, **kw) -> str:
                 pid = deterministic_point_id(
-                    kw["segment_id"], kw["generation"], self.VECTOR_NAME, fence_attempt=kw.get("fence_attempt")
+                    kw["segment_id"], kw["generation"], self.VECTOR_NAME, owner_token=kw.get("owner_token")
                 )
                 self.points[pid] = {
                     "point_id": pid,
@@ -576,8 +576,8 @@ class TestPipelineReliability(unittest.TestCase):
         with self.Session() as db:
             seg1 = db.scalar(select(Segment).where(Segment.asset_version_id == vid1))
             ref1 = db.scalar(select(EmbeddingRef).where(EmbeddingRef.segment_id == seg1.id))
-            pt_a1 = deterministic_point_id(seg1.id, "g_test", "visual_vi", fence_attempt=1)
-            pt_b1 = deterministic_point_id(seg1.id, "g_test", "visual_vi", fence_attempt=2)
+            pt_a1 = deterministic_point_id(seg1.id, "g_test", "visual_vi", owner_token=f"{jid1}:1")
+            pt_b1 = deterministic_point_id(seg1.id, "g_test", "visual_vi", owner_token=f"{jid1}:2")
             self.assertNotIn(pt_a1, dq1.points)
             self.assertIn(pt_b1, dq1.points)
             self.assertEqual(dq1.points[pt_b1]["vector"], [0.0, 1.0, 0.0, 0.0])
@@ -606,11 +606,44 @@ class TestPipelineReliability(unittest.TestCase):
         with self.Session() as db:
             seg2 = db.scalar(select(Segment).where(Segment.asset_version_id == vid2))
             ref2 = db.scalar(select(EmbeddingRef).where(EmbeddingRef.segment_id == seg2.id))
-            pt_a2 = deterministic_point_id(seg2.id, "g_test", "visual_vi", fence_attempt=1)
-            pt_b2 = deterministic_point_id(seg2.id, "g_test", "visual_vi", fence_attempt=2)
+            pt_a2 = deterministic_point_id(seg2.id, "g_test", "visual_vi", owner_token=f"{jid2}:1")
+            pt_b2 = deterministic_point_id(seg2.id, "g_test", "visual_vi", owner_token=f"{jid2}:2")
             self.assertNotIn(pt_a2, dq2.points)
             self.assertIn(pt_b2, dq2.points)
             self.assertEqual(dq2.points[pt_b2]["vector"], [0.0, 1.0, 0.0, 0.0])
+            self.assertEqual(ref2.point_id, pt_b2)
+            self.assertEqual(db.get(Asset, aid2).status, "READY")
+
+            # Distinct reindex job with attempt=1 must NOT collide with ingest job attempt=1!
+            j_reidx = Job(
+                workspace_id="w1", asset_id=aid2, asset_version_id=vid2,
+                generation="g_test", job_type="reindex", state="QUEUED", stage="QUEUED",
+            )
+            db.add(j_reidx)
+            db.commit()
+            jid_reidx = j_reidx.id
+            f_reidx = claim_job_atomic(db, jid_reidx, lease_seconds=60)
+            self.assertEqual(f_reidx, 1)
+
+        def _supersede_reidx() -> None:
+            with self.Session() as db_c:
+                db_c.execute(Job.__table__.update().where(Job.id == jid_reidx).values(state="CANCELLED"))
+                db_c.commit()
+
+        dq2.hook = _supersede_reidx
+        with self.Session() as db_r:
+            with self.assertRaises(JobSupersededError):
+                preprocess_and_index_asset(
+                    db_r, store, dq2, rt_a,
+                    asset=db_r.get(Asset, aid2), version=db_r.get(AssetVersion, vid2),
+                    generation="g_test", job_id=jid_reidx, fence_attempt=f_reidx,
+                )
+        with self.Session() as db:
+            seg2 = db.scalar(select(Segment).where(Segment.asset_version_id == vid2))
+            ref2 = db.scalar(select(EmbeddingRef).where(EmbeddingRef.segment_id == seg2.id))
+            pt_reidx = deterministic_point_id(seg2.id, "g_test", "visual_vi", owner_token=f"{jid_reidx}:1")
+            self.assertNotIn(pt_reidx, dq2.points)
+            self.assertIn(pt_b2, dq2.points)
             self.assertEqual(ref2.point_id, pt_b2)
             self.assertEqual(db.get(Asset, aid2).status, "READY")
 

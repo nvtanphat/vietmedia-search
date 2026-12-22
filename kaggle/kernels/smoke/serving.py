@@ -8,7 +8,6 @@ and executes:
 """
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import subprocess
@@ -18,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from src.vietmedia.configuration import LoRAAdapterSpec, QAConfig, RetrievalConfig
+from src.vietmedia.eval import sha256_file
 from src.vietmedia.eval.qa_metrics import compute_anls, compute_paper_anls
 from src.vietmedia.qa import Qwen3VLAdapter, run_qa_c0, run_qa_s
 from src.vietmedia.retrieval import SiglipRetrievalEncoder, validate_and_normalize_embeddings
@@ -26,11 +26,6 @@ from src.vietmedia.training import collect_per_device_vram
 RET_MODEL_ID = "google/siglip2-so400m-patch14-384"
 RET_REV = "e8e487298228002f3d8a82e0cd5c8ea9c567f57f"
 QA_MODEL_ID = "Qwen/Qwen3-VL-8B-Instruct"
-
-
-def _sha256_file(path: Path) -> str:
-    with path.open("rb") as f:
-        return hashlib.file_digest(f, "sha256").hexdigest()
 
 
 def _find_file_containing(name: str, substring: str) -> Path:
@@ -151,7 +146,7 @@ def main() -> None:
                 "stage": stage,
                 "run_id": run_id,
                 "source_sha256": source_sha,
-                "files": {"g5_serving_smoke_report.json": _sha256_file(rp)},
+                "files": {"g5_serving_smoke_report.json": sha256_file(rp)},
             },
             indent=2,
         )

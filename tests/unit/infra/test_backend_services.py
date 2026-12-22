@@ -9,6 +9,7 @@ import unittest
 from fastapi import HTTPException
 
 from backend.services.auth import hash_password, issue_jwt, verify_jwt, verify_password
+from backend.services.jobs import make_owner_token
 from backend.storage import build_object_key, deterministic_point_id
 
 
@@ -29,13 +30,16 @@ class TestBackendServices(unittest.TestCase):
         p1 = deterministic_point_id("seg-1", "g_1234", "visual_vi")
         p2 = deterministic_point_id("seg-1", "g_1234", "visual_vi")
         p3 = deterministic_point_id("seg-1", "g_9999", "visual_vi")
-        pf1 = deterministic_point_id("seg-1", "g_1234", "visual_vi", fence_attempt=1)
-        pf2 = deterministic_point_id("seg-1", "g_1234", "visual_vi", fence_attempt=2)
+        t_ingest = make_owner_token("job-ingest", 1)
+        t_reindex = make_owner_token("job-reindex", 1)
+        t_retry = make_owner_token("job-ingest", 2)
+        p_ingest = deterministic_point_id("seg-1", "g_1234", "visual_vi", owner_token=t_ingest)
+        p_reindex = deterministic_point_id("seg-1", "g_1234", "visual_vi", owner_token=t_reindex)
+        p_retry = deterministic_point_id("seg-1", "g_1234", "visual_vi", owner_token=t_retry)
         self.assertEqual(p1, p2)
         self.assertNotEqual(p1, p3)
-        self.assertEqual(pf1, deterministic_point_id("seg-1", "g_1234", "visual_vi", fence_attempt=1))
-        self.assertNotEqual(pf1, pf2)
-        self.assertNotEqual(pf1, p1)
+        self.assertEqual(p_ingest, deterministic_point_id("seg-1", "g_1234", "visual_vi", owner_token="job-ingest:1"))
+        self.assertEqual(len({p1, p_ingest, p_reindex, p_retry}), 4)
 
     def test_jwt_issue_and_verify_roundtrip(self) -> None:
         secret = "unit-test-secret-key-0123456789"

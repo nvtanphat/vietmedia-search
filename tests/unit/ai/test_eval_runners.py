@@ -7,6 +7,7 @@ import unittest
 from pathlib import Path
 
 from src.vietmedia.eval import (
+    assert_eval_isolation,
     load_msvd_queries,
     load_openviic_split,
     normalize_qa_items,
@@ -90,6 +91,55 @@ class SharedEvaluatorsTests(unittest.TestCase):
         self.assertEqual(m["release_id"], "vms-test")
         self.assertIn("report.json", m["files"])
         self.assertEqual((self.root / "SUCCESS").read_text(encoding="utf-8").strip(), "run123")
+
+    def test_eval_isolation_blocks_cross_mode_leakage(self) -> None:
+        # Valid frozen and dev configs pass cleanly.
+        assert_eval_isolation(
+            mode="frozen",
+            stage="frozen-qa-eval",
+            expected_frozen_stage="frozen-qa-eval",
+            env={"VMS_RELEASE_LOCK_PATH": "configs/releases/release_lock.json"},
+        )
+        assert_eval_isolation(
+            mode="dev_val300_dev60",
+            stage="qa-eval",
+            expected_frozen_stage="frozen-qa-eval",
+            env={"VMS_EVAL_ADAPTER": "/tmp/a.safetensors"},
+        )
+        # Frozen without lock, with unlocked adapter, or with dev root must fail closed.
+        for bad_env in (
+            {},
+            {"VMS_RELEASE_LOCK_PATH": "lock.json", "VMS_EVAL_ADAPTER": "/tmp/unlocked.safetensors"},
+            {"VMS_RELEASE_LOCK_PATH": "lock.json", "VMS_OPENVIIC_DEV_ROOT": "/data/dev"},
+        ):
+            with self.assertRaises(ValueError):
+                assert_eval_isolation(
+                    mode="frozen",
+                    stage="frozen-retrieval-eval",
+                    expected_frozen_stage="frozen-retrieval-eval",
+                    env=bad_env,
+                )
+        # Dev mode with frozen stage or test root env must fail closed.
+        with self.assertRaises(ValueError):
+            assert_eval_isolation(
+                mode="openviic_transfer",
+                stage="frozen-retrieval-eval",
+                expected_frozen_stage="frozen-retrieval-eval",
+                env={},
+            )
+        for bad_env in (
+            {"VMS_OPENVIIC_TEST_ROOT": "/data/test"},
+            {"VMS_MSVD_TEST_ROOT": "/data/test"},
+            {"VMS_VQA_TEST_ROOT": "/data/test"},
+            {"VMS_RELEASE_LOCK_PATH": "lock.json"},
+        ):
+            with self.assertRaises(ValueError):
+                assert_eval_isolation(
+                    mode="dev_val300_dev60",
+                    stage="qa-eval",
+                    expected_frozen_stage="frozen-qa-eval",
+                    env=bad_env,
+                )
 
 
 if __name__ == "__main__":

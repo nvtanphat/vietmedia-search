@@ -27,13 +27,13 @@ from typing import Any
 import numpy as np
 
 from src.vietmedia.eval import (
-    aggregate_frame_embeddings,
     compute_similarity_matrix,
     evaluate_rankings,
     sha256_file,
     write_json,
 )
 from src.vietmedia.retrieval import (
+    aggregate_frame_embeddings,
     build_temporal_attention_pool,
     extract_unique_captions,
     multi_positive_sigmoid_loss,

@@ -5,8 +5,6 @@ Zero ground-truth leakage: OCR is extracted strictly from raw dev_60 images.
 """
 from __future__ import annotations
 
-import hashlib
-import json
 import os
 import platform
 import subprocess
@@ -16,7 +14,13 @@ from pathlib import Path
 from typing import Any
 
 from src.vietmedia.configuration import LoRAAdapterSpec, QAConfig
-from src.vietmedia.eval.qa_metrics import compute_anls, compute_exact_match, compute_token_f1
+from src.vietmedia.eval import aggregate_qa_rows, sha256_file, write_json
+from src.vietmedia.eval.qa_metrics import (
+    compute_anls,
+    compute_exact_match,
+    compute_paper_anls,
+    compute_token_f1,
+)
 from src.vietmedia.grounding.validation import EvidenceItem
 from src.vietmedia.perception.derived import format_ocr_context
 from src.vietmedia.qa.contracts import wrap_direct_answer_as_grounded_response
@@ -31,16 +35,6 @@ from src.vietmedia.training.qlora_trainer import (
 E1_SHA256 = "3543de5197f5c82b79d4e75a582340185dfe3c33061e2884894f8dbaa404064a"
 E2_SHA256 = "3211f2ffe8c4bc081662f7fd241ad93ae6811ded724c887c05518d482bb23d0e"
 BASE_REV = "0c351dd01ed87e9c1b53cbc748cba10e6187ff3b"
-
-
-def _sha256_file(path: Path) -> str:
-    with path.open("rb") as f:
-        return hashlib.file_digest(f, "sha256").hexdigest()
-
-
-def _write_json(path: Path, data: Any) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
 
 def _install_deps() -> None:
@@ -60,7 +54,7 @@ def _find_by_marker(marker: str, expected_sha: str | None = None) -> Path:
     base = Path("/kaggle/input")
     for cand in sorted(base.rglob(marker)):
         if expected_sha is not None:
-            if _sha256_file(cand) == expected_sha:
+            if sha256_file(cand) == expected_sha:
                 return cand
         else:
             return cand
@@ -70,18 +64,17 @@ def _find_by_marker(marker: str, expected_sha: str | None = None) -> Path:
 def _summarize(rows: list[dict[str, Any]]) -> dict[str, Any]:
     if not rows:
         return {"count": 0}
-    n = len(rows)
-    lats = sorted(r["latency_ms"] for r in rows)
+    agg = aggregate_qa_rows(rows)
     return {
-        "count": n,
-        "ANLS": round(sum(r["anls"] for r in rows) / n, 4),
-        "Token_F1": round(sum(r["token_f1"] for r in rows) / n, 4),
-        "Exact_Match": round(sum(r["exact_match"] for r in rows) / n, 4),
-        "schema_valid_rate": round(sum(1 for r in rows if r["schema_valid"]) / n, 4),
-        "citation_ref_valid_rate": round(sum(1 for r in rows if r["citation_ref_valid"]) / n, 4),
-        "avg_latency_ms": round(sum(lats) / n, 1),
-        "p50_latency_ms": round(lats[n // 2], 1),
-        "p95_latency_ms": round(lats[min(n - 1, int(n * 0.95))], 1),
+        "count": agg["count"],
+        "ANLS": agg["ANLS"],
+        "Token_F1": agg["Token_F1"],
+        "Exact_Match": agg["Exact_Match"],
+        "schema_valid_rate": agg["schema_valid_rate"],
+        "citation_ref_valid_rate": agg["citation_reference_validity"],
+        "avg_latency_ms": agg["avg_latency_ms"],
+        "p50_latency_ms": agg["p50_latency_ms"],
+        "p95_latency_ms": agg["p95_latency_ms"],
     }
 
 
@@ -141,9 +134,11 @@ def _eval_with_adapter(
                 "ground_truth": gt,
                 "pred_answer": resp.answer_vi,
                 "anls": round(compute_anls(resp.answer_vi, gt), 4),
+                "paper_anls": round(compute_paper_anls(resp.answer_vi, gt), 4),
                 "token_f1": round(compute_token_f1(resp.answer_vi, gt), 4),
                 "exact_match": round(compute_exact_match(resp.answer_vi, gt), 4),
                 "schema_valid": resp.status in ("answered", "insufficient_evidence") and resp.validation_error is None,
+                "citation_reference_valid": bool(resp.grounding_audit.citation_reference_valid),
                 "citation_ref_valid": bool(resp.grounding_audit.citation_reference_valid),
                 "latency_ms": round(resp.latency_ms, 1),
             }
@@ -190,8 +185,8 @@ def main() -> None:
     torch.cuda.empty_cache()
 
     ocr_cache_path = out / "ocr_dev60_cache.json"
-    _write_json(ocr_cache_path, {"engine": "easyocr_vi_en", "unique_images": len(unique_refs), "ocr_time_s": ocr_time_s, "contexts": ocr_by_ref, "spans": ocr_raw})
-    ocr_sha = _sha256_file(ocr_cache_path)
+    write_json(ocr_cache_path, {"engine": "easyocr_vi_en", "unique_images": len(unique_refs), "ocr_time_s": ocr_time_s, "contexts": ocr_by_ref, "spans": ocr_raw})
+    ocr_sha = sha256_file(ocr_cache_path)
     print(f"OCR extracted for {len(unique_refs)} unique images in {ocr_time_s}s sha={ocr_sha[:16]}", flush=True)
 
     # 2. Load E2 once via canonical QAConfig + Qwen3VLAdapter and verify production parity.
@@ -268,8 +263,8 @@ def main() -> None:
     rp = out / "diagnostic_report.json"
     pp = out / "diagnostic_predictions.json"
     cp = out / "diagnostic_summary.csv"
-    _write_json(rp, summary)
-    _write_json(pp, results)
+    write_json(rp, summary)
+    write_json(pp, results)
     lines = ["mode,subset,count,ANLS,Token_F1,Exact_Match,schema_valid_rate,citation_ref_valid_rate,avg_latency_ms,p50_latency_ms,p95_latency_ms"]
     for k, v in results.items():
         for sub in ("overall", "single", "multi"):
@@ -277,7 +272,7 @@ def main() -> None:
             lines.append(f"{k},{sub},{m['count']},{m['ANLS']},{m['Token_F1']},{m['Exact_Match']},{m['schema_valid_rate']},{m['citation_ref_valid_rate']},{m['avg_latency_ms']},{m['p50_latency_ms']},{m['p95_latency_ms']}")
     cp.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
-    _write_json(
+    write_json(
         out / "manifest.json",
         {
             "schema_version": 1,
@@ -286,9 +281,9 @@ def main() -> None:
             "run_id": run_id,
             "source_sha256": source_sha,
             "files": {
-                "diagnostic_report.json": _sha256_file(rp),
-                "diagnostic_predictions.json": _sha256_file(pp),
-                "diagnostic_summary.csv": _sha256_file(cp),
+                "diagnostic_report.json": sha256_file(rp),
+                "diagnostic_predictions.json": sha256_file(pp),
+                "diagnostic_summary.csv": sha256_file(cp),
                 "ocr_dev60_cache.json": ocr_sha,
             },
         },

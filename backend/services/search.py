@@ -163,7 +163,7 @@ def execute_search(
         fused_segs = rrf_fuse_rankings(rankings, k=60, top_n=min(100, top_k * 5))
         fused = deduplicate_by_parent_asset(fused_segs, seg_to_asset, top_k=top_k)
 
-    # 4. Authoritative PostgreSQL ACL/status recheck before returning results
+    # 4. Authoritative PostgreSQL ACL/status recheck before returning results (batched, no N+1)
     results: list[dict[str, Any]] = []
     dense_best_seg: dict[str, str] = {}
     for h in dense_hits:
@@ -172,26 +172,44 @@ def execute_search(
         if aid and sid and aid not in dense_best_seg:
             dense_best_seg[aid] = sid
 
-    for asset_id, score in fused:
-        asset = db.scalar(
-            select(Asset).where(
-                Asset.id == asset_id,
-                Asset.workspace_id == workspace_id,
-                Asset.deleted_at.is_(None),
-                Asset.status == "READY",
+    candidate_asset_ids = [aid for aid, _ in fused]
+    assets_by_id: dict[str, Asset] = {}
+    segs_by_id: dict[str, Segment] = {}
+    fallback_seg_by_asset: dict[str, Segment] = {}
+    if candidate_asset_ids:
+        assets_by_id = {
+            a.id: a
+            for a in db.scalars(
+                select(Asset).where(
+                    Asset.id.in_(candidate_asset_ids),
+                    Asset.workspace_id == workspace_id,
+                    Asset.deleted_at.is_(None),
+                    Asset.status == "READY",
+                )
             )
-        )
+        }
+        best_seg_ids = [dense_best_seg[aid] for aid in assets_by_id if aid in dense_best_seg]
+        if best_seg_ids:
+            segs_by_id = {s.id: s for s in db.scalars(select(Segment).where(Segment.id.in_(best_seg_ids)))}
+        missing_seg_assets = [aid for aid in assets_by_id if dense_best_seg.get(aid) not in segs_by_id]
+        if missing_seg_assets:
+            ver_rows = db.execute(
+                select(AssetVersion.asset_id, Segment)
+                .join(Segment, Segment.asset_version_id == AssetVersion.id)
+                .where(AssetVersion.asset_id.in_(missing_seg_assets), Segment.generation == generation)
+                .order_by(AssetVersion.created_at.desc())
+            ).all()
+            for aid, seg_row in ver_rows:
+                fallback_seg_by_asset.setdefault(aid, seg_row)
+
+    for asset_id, score in fused:
+        asset = assets_by_id.get(asset_id)
         if asset is None:
             continue
         best_seg_id = dense_best_seg.get(asset_id)
-        seg = db.get(Segment, best_seg_id) if best_seg_id else None
+        seg = segs_by_id.get(best_seg_id) if best_seg_id else None
         if seg is None:
-            ver = db.scalar(select(AssetVersion).where(AssetVersion.asset_id == asset.id).order_by(AssetVersion.created_at.desc()))
-            seg = (
-                db.scalar(select(Segment).where(Segment.asset_version_id == ver.id, Segment.generation == generation))
-                if ver
-                else None
-            )
+            seg = fallback_seg_by_asset.get(asset_id)
         thumb_url = None
         if seg and seg.thumbnail_key:
             try:

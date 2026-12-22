@@ -54,6 +54,41 @@ def split_msvd_by_url_group(
     return train_rows, dev_rows, test_rows
 
 
+def l2_normalize(vectors: np.ndarray) -> np.ndarray:
+    """L2-normalize rows of a float array safely without dividing by zero."""
+    arr = np.asarray(vectors, dtype=np.float32)
+    norms = np.linalg.norm(arr, axis=-1, keepdims=True)
+    norms = np.where(norms == 0.0, 1.0, norms)
+    return arr / norms
+
+
+def aggregate_frame_embeddings(
+    frame_embeddings: np.ndarray,
+    method: str = "mean",
+    top_m: int = 2,
+    query_embedding: np.ndarray | None = None,
+) -> np.ndarray:
+    """Aggregate frame-level L2-normalized embeddings (F x D) into a single clip vector (D,)."""
+    frames = l2_normalize(frame_embeddings)
+    if frames.ndim != 2 or frames.shape[0] == 0:
+        raise ValueError("frame_embeddings must be a non-empty 2D array")
+    if method == "mean":
+        return l2_normalize(frames.mean(axis=0, keepdims=True))[0]
+    if method == "max":
+        return l2_normalize(frames.max(axis=0, keepdims=True))[0]
+    if method == "top_m":
+        if query_embedding is None:
+            centroid = l2_normalize(frames.mean(axis=0, keepdims=True))[0]
+            scores = frames @ centroid
+        else:
+            q = l2_normalize(query_embedding.reshape(1, -1))[0]
+            scores = frames @ q
+        m = max(1, min(top_m, frames.shape[0]))
+        idx = np.argsort(-scores)[:m]
+        return l2_normalize(frames[idx].mean(axis=0, keepdims=True))[0]
+    raise ValueError(f"Unsupported aggregation method: {method!r}")
+
+
 def validate_and_normalize_embeddings(vectors: np.ndarray, expected_dim: int | None = None) -> np.ndarray:
     """Validate finiteness, shape, and non-zero norms, then L2-normalize to float32."""
     arr = np.asarray(vectors, dtype=np.float32)

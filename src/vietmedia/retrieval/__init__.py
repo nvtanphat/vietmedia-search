@@ -1,7 +1,9 @@
 """Shared retrieval engine, SigLIP encoder, BM25, RRF fusion, and query routing exports."""
 from .engine import (
+    aggregate_frame_embeddings,
     chunked_exact_topk,
     extract_unique_captions,
+    l2_normalize,
     normalize_query_vi,
     sample_uniform_frames,
     sample_uniform_frames_with_timestamps,
@@ -29,11 +31,13 @@ __all__ = [
     "RetrievalAdapterError",
     "SiglipRetrievalEncoder",
     "VietnameseBM25Index",
+    "aggregate_frame_embeddings",
     "build_positive_mask",
     "build_temporal_attention_pool",
     "chunked_exact_topk",
     "deduplicate_by_parent_asset",
     "extract_unique_captions",
+    "l2_normalize",
     "multi_positive_sigmoid_loss",
     "normalize_query_vi",
     "route_query",

@@ -16,6 +16,7 @@ from pathlib import Path
 
 from src.vietmedia.configuration import LoRAAdapterSpec, ReleaseLock, RetrievalConfig
 from src.vietmedia.eval import (
+    assert_eval_isolation,
     evaluate_image_retrieval,
     evaluate_video_retrieval,
     load_msvd_queries,
@@ -144,12 +145,13 @@ def main() -> None:
     out = Path(os.environ["VMS_OUTPUT_DIR"])
     out.mkdir(parents=True, exist_ok=True)
     mode = os.environ.get("VMS_EVAL_MODE", "frozen").strip().lower()
+    if mode not in ("frozen", "openviic_transfer"):
+        raise ValueError(f"Unsupported VMS_EVAL_MODE={mode!r}; expected 'frozen' or 'openviic_transfer'")
+    assert_eval_isolation(mode=mode, stage=stage, expected_frozen_stage="frozen-retrieval-eval")
     if mode == "frozen":
         _run_frozen(out, run_id, stage, source_sha)
-    elif mode == "openviic_transfer":
-        _run_openviic_transfer(out, run_id, stage, source_sha)
     else:
-        raise ValueError(f"Unsupported VMS_EVAL_MODE={mode!r}; expected 'frozen' or 'openviic_transfer'")
+        _run_openviic_transfer(out, run_id, stage, source_sha)
 
 
 if __name__ == "__main__":

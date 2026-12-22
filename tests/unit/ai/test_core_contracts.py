@@ -260,6 +260,22 @@ class CoreRefactorTests(unittest.TestCase):
             for pat in forbidden:
                 self.assertNotIn(pat, text, f"{rel} still contains duplicate helper {pat}")
 
+    def test_production_backend_never_imports_eval_or_training(self) -> None:
+        forbidden_imports = (
+            "src.vietmedia.eval",
+            "src.vietmedia.training",
+            "import kaggle",
+            "from kaggle",
+            "import scripts",
+            "from scripts",
+        )
+        for py in sorted(Path("backend").rglob("*.py")):
+            text = py.read_text(encoding="utf-8")
+            for bad in forbidden_imports:
+                self.assertNotIn(bad, text, f"Production module {py} must not import {bad}")
+        for py in sorted(Path("kaggle/kernels").rglob("*.py")):
+            self.assertNotIn("def _sha256_file(", py.read_text(encoding="utf-8"), f"Duplicate _sha256_file in {py}")
+
 
 if __name__ == "__main__":
     unittest.main()

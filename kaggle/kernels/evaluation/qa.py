@@ -21,6 +21,7 @@ from typing import Any
 
 from src.vietmedia.configuration import LoRAAdapterSpec, QAConfig, ReleaseLock
 from src.vietmedia.eval import (
+    assert_eval_isolation,
     evaluate_qa_with_adapter,
     normalize_qa_items,
     sha256_file,
@@ -58,10 +59,9 @@ def _find_file(name: str, require_images_dir: bool = False) -> Path:
     raise FileNotFoundError(f"Could not locate {name} under /kaggle/input")
 
 
-def _resolve_qa_config() -> tuple[QAConfig, str, str, Path | None]:
-    lock_env = os.environ.get("VMS_RELEASE_LOCK_PATH", "").strip()
-    if lock_env:
-        lock_path = Path(lock_env)
+def _resolve_qa_config(mode: str) -> tuple[QAConfig, str, str, Path | None]:
+    if mode == "frozen":
+        lock_path = Path(os.environ["VMS_RELEASE_LOCK_PATH"].strip())
         lock = ReleaseLock.from_file(lock_path)
         lock.validate(require_locked=True, verify_adapter_files=True, base_dir=lock_path.parent)
         return lock.qa, lock.release_id, lock.config_hash(), lock_path.parent
@@ -85,8 +85,9 @@ def main() -> None:
     mode = os.environ.get("VMS_EVAL_MODE", "frozen").strip().lower()
     if mode not in ("frozen", "dev_val300_dev60"):
         raise ValueError(f"Unsupported VMS_EVAL_MODE={mode!r}; expected 'frozen' or 'dev_val300_dev60'")
+    assert_eval_isolation(mode=mode, stage=stage, expected_frozen_stage="frozen-qa-eval")
 
-    qa_cfg, release_id, config_hash, base_dir = _resolve_qa_config()
+    qa_cfg, release_id, config_hash, base_dir = _resolve_qa_config(mode)
     _install_deps()
     import torch
 

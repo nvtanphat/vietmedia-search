@@ -4,9 +4,11 @@ import unittest
 import numpy as np
 
 from src.vietmedia.eval import (
-    aggregate_frame_embeddings,
     compute_similarity_matrix,
     evaluate_rankings,
+)
+from src.vietmedia.retrieval import (
+    aggregate_frame_embeddings,
     l2_normalize,
 )
 

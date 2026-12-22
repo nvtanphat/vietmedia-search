@@ -26,6 +26,19 @@ class JobSupersededError(RuntimeError):
     """Raised when an in-flight worker loses its lease fence or its asset was deleted."""
 
 
+def make_owner_token(job_id: str | None, fence_attempt: int | None) -> str | None:
+    """Build a globally unique vector ownership token across BOTH retries and distinct reindex jobs.
+
+    `Job.attempt` resets to 1 on every new Job row, so scoping Qdrant point IDs by attempt alone
+    allows a new `reindex` job (attempt=1) to collide with a prior `ingest` job (attempt=1).
+    """
+    if job_id is not None and fence_attempt is not None:
+        return f"{job_id}:{fence_attempt}"
+    if fence_attempt is not None:
+        return f"f{fence_attempt}"
+    return None
+
+
 def claim_job_atomic(db: Session, job_id: str, *, lease_seconds: int, now: datetime | None = None) -> int | None:
     """Atomically claim a job via UPDATE ... RETURNING and return its exact fencing token.
 

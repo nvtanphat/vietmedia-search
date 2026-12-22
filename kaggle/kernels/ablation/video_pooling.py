@@ -19,7 +19,6 @@ from typing import Any
 import numpy as np
 
 from src.vietmedia.eval import (
-    aggregate_frame_embeddings,
     compute_similarity_matrix,
     evaluate_rankings,
     load_msvd_queries,
@@ -27,6 +26,7 @@ from src.vietmedia.eval import (
     write_json,
 )
 from src.vietmedia.retrieval import (
+    aggregate_frame_embeddings,
     build_temporal_attention_pool,
     multi_positive_sigmoid_loss,
     normalize_query_vi,

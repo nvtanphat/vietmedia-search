@@ -6,13 +6,7 @@ from typing import Any
 
 import numpy as np
 
-
-def l2_normalize(vectors: np.ndarray) -> np.ndarray:
-    """L2-normalize rows of a 2D float array safely."""
-    arr = np.asarray(vectors, dtype=np.float32)
-    norms = np.linalg.norm(arr, axis=-1, keepdims=True)
-    norms = np.where(norms == 0.0, 1.0, norms)
-    return arr / norms
+from src.vietmedia.retrieval.engine import l2_normalize
 
 
 def compute_similarity_matrix(queries: np.ndarray, docs: np.ndarray) -> np.ndarray:
@@ -20,34 +14,6 @@ def compute_similarity_matrix(queries: np.ndarray, docs: np.ndarray) -> np.ndarr
     q = l2_normalize(queries)
     d = l2_normalize(docs)
     return q @ d.T
-
-
-def aggregate_frame_embeddings(
-    frame_embeddings: np.ndarray,
-    method: str = "mean",
-    top_m: int = 2,
-    query_embedding: np.ndarray | None = None,
-) -> np.ndarray:
-    """Aggregate frame-level L2-normalized embeddings (F x D) into a single clip vector (D,)."""
-    frames = l2_normalize(frame_embeddings)
-    if frames.ndim != 2 or frames.shape[0] == 0:
-        raise ValueError("frame_embeddings must be a non-empty 2D array")
-    if method == "mean":
-        return l2_normalize(frames.mean(axis=0, keepdims=True))[0]
-    if method == "max":
-        return l2_normalize(frames.max(axis=0, keepdims=True))[0]
-    if method == "top_m":
-        if query_embedding is None:
-            # Query-agnostic fallback: select top_m frames by energy/distance from centroid
-            centroid = l2_normalize(frames.mean(axis=0, keepdims=True))[0]
-            scores = frames @ centroid
-        else:
-            q = l2_normalize(query_embedding.reshape(1, -1))[0]
-            scores = frames @ q
-        m = max(1, min(top_m, frames.shape[0]))
-        idx = np.argsort(-scores)[:m]
-        return l2_normalize(frames[idx].mean(axis=0, keepdims=True))[0]
-    raise ValueError(f"Unsupported aggregation method: {method!r}")
 
 
 def evaluate_rankings(

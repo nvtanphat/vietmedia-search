@@ -10,7 +10,6 @@ SIGROT stability, and controlled R1 (text LoRA) pilot. Never touches frozen test
 """
 from __future__ import annotations
 
-import hashlib
 import json
 import math
 import os
@@ -24,30 +23,27 @@ from typing import Any
 
 import numpy as np
 
-from src.vietmedia.eval import aggregate_frame_embeddings, compute_similarity_matrix, evaluate_rankings
+from src.vietmedia.eval import (
+    compute_similarity_matrix,
+    evaluate_rankings,
+    load_msvd_queries,
+    load_openviic_split,
+    sha256_file,
+    write_json,
+)
 from src.vietmedia.retrieval import (
+    aggregate_frame_embeddings,
     build_temporal_attention_pool,
     multi_positive_sigmoid_loss,
     normalize_query_vi,
     sample_uniform_frames,
     sigrot_unbalanced_ot_loss,
     unwrap_feature_tensor,
-    validate_unique_ids,
 )
 
 MODEL_ID = "google/siglip2-so400m-patch14-384"
 MODEL_REV = "e8e487298228002f3d8a82e0cd5c8ea9c567f57f"
 SEED = 42
-
-
-def _sha256_file(path: Path) -> str:
-    with path.open("rb") as f:
-        return hashlib.file_digest(f, "sha256").hexdigest()
-
-
-def _write_json(path: Path, data: Any) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
 
 def _install_deps() -> None:
@@ -150,43 +146,9 @@ def main() -> None:
     ov_root = _find_dir("VMS_OPENVIIC_ROOT", "dev.json", "images")
     ms_root = _find_dir("VMS_MSVD_ROOT", "rows.json", "videos")
 
-    ov_dev = json.loads((ov_root / "dev.json").read_text(encoding="utf-8"))
-    ov_ids = sorted(ov_dev.keys())
-    validate_unique_ids(ov_ids, "ov_dev_ids")
-    ov_caps = []
-    for iid in ov_ids:
-        entry = ov_dev[iid]
-        raw_list = entry["captions"] if isinstance(entry, dict) else entry
-        seen: set[str] = set()
-        for idx, raw in enumerate(raw_list):
-            for line in raw.splitlines():
-                txt = " ".join(line.strip().split())
-                if txt and txt.lower() not in seen:
-                    seen.add(txt.lower())
-                    ov_caps.append((f"{iid}::c{idx}::{len(seen)}", iid, txt))
-    ov_qids = [c[0] for c in ov_caps]
-    ov_texts = [c[2] for c in ov_caps]
-    ov_qrels = {c[0]: {c[1]} for c in ov_caps}
-
+    ov_ids, _, ov_qids, ov_texts, ov_qrels, _ = load_openviic_split(ov_root / "dev.json", ov_root / "images")
     ms_rows = json.loads((ms_root / "rows.json").read_text(encoding="utf-8"))
-    ms_ids = [r["video"] for r in ms_rows]
-    validate_unique_ids(ms_ids, "ms_dev_ids")
-    ms_queries = []
-    for r in ms_rows:
-        seen = set()
-        for raw in r.get("captions", []):
-            for line in raw.splitlines():
-                txt = " ".join(line.strip().split())
-                if txt and txt.lower() not in seen:
-                    seen.add(txt.lower())
-                    ms_queries.append((f"{r['video']}::q{len(seen)}", r["video"], txt))
-                    if len(seen) >= 5:
-                        break
-            if len(seen) >= 5:
-                break
-    ms_qids = [q[0] for q in ms_queries]
-    ms_texts = [q[2] for q in ms_queries]
-    ms_qrels = {q[0]: {q[1]} for q in ms_queries}
+    ms_ids, ms_qids, ms_texts, ms_qrels = load_msvd_queries(ms_rows, max_captions_per_clip=5)
 
     t0 = time.perf_counter()
     processor = AutoProcessor.from_pretrained(MODEL_ID, revision=MODEL_REV)
@@ -214,7 +176,7 @@ def main() -> None:
     img_sample_ids = ov_ids[:2]
     img_batch = [Image.open(ov_root / "images" / iid).convert("RGB") for iid in img_sample_ids]
     img_txts = [ov_texts[i] for i in range(4)]
-    img_txt_mids = [ov_caps[i][1] for i in range(4)]
+    img_txt_mids = [next(iter(ov_qrels[ov_qids[i]])) for i in range(4)]
     inp_v = processor(images=img_batch, return_tensors="pt").to(device)
     inp_t = processor(text=[normalize_query_vi(x, lowercase=True) for x in img_txts], padding="max_length", max_length=64, truncation=True, return_tensors="pt").to(device)
 
@@ -269,8 +231,8 @@ def main() -> None:
         "torch": torch.__version__,
     }
     rp = out / "retrieval_ft_smoke_report.json"
-    _write_json(rp, report)
-    _write_json(
+    write_json(rp, report)
+    write_json(
         out / "manifest.json",
         {
             "schema_version": 2,
@@ -278,7 +240,7 @@ def main() -> None:
             "stage": stage,
             "run_id": run_id,
             "source_sha256": source_sha,
-            "files": {"retrieval_ft_smoke_report.json": _sha256_file(rp)},
+            "files": {"retrieval_ft_smoke_report.json": sha256_file(rp)},
         },
     )
     (out / "SUCCESS").write_text(f"{run_id}\n", encoding="utf-8")

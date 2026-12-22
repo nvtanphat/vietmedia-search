@@ -18,15 +18,15 @@ from backend.services.jobs import (
     ACTIVE_JOB_STATES,
     JobSupersededError,
     assert_job_fence_and_asset_live,
+    make_owner_token,
 )
 from backend.storage import ObjectStore, QdrantStore, build_object_key
-from src.vietmedia.eval import aggregate_frame_embeddings
 from src.vietmedia.perception.derived import (
     VietnameseOCRAdapter,
     format_ocr_context,
     probe_media_metadata,
 )
-from src.vietmedia.retrieval import sample_uniform_frames_with_timestamps
+from src.vietmedia.retrieval import aggregate_frame_embeddings, sample_uniform_frames_with_timestamps
 
 logger = logging.getLogger(__name__)
 _OCR_ADAPTER: VietnameseOCRAdapter | None = None
@@ -151,6 +151,7 @@ def preprocess_and_index_asset(
         # Persist segment ID BEFORE Qdrant upsert so retries reuse the exact UUIDv5 point ID.
         db.commit()
 
+        owner_token = make_owner_token(job_id, fence_attempt)
         payload: dict[str, Any] = {
             "workspace_id": workspace_id,
             "asset_id": asset_id,
@@ -160,8 +161,8 @@ def preprocess_and_index_asset(
             "start_ms": seg_start,
             "end_ms": seg_end,
         }
-        if fence_attempt is not None:
-            payload["fence_attempt"] = fence_attempt
+        if owner_token is not None:
+            payload["owner_token"] = owner_token
 
         point_id = qdrant.upsert_segment_vector(
             generation=generation,
@@ -169,28 +170,20 @@ def preprocess_and_index_asset(
             segment_id=seg_id,
             vector=vec,
             payload=payload,
-            fence_attempt=fence_attempt,
+            owner_token=owner_token,
         )
 
         def _compensate_vector() -> None:
             logger.warning(
-                "compensating_qdrant_delete asset=%s seg=%s pt=%s gen=%s fence=%s",
+                "compensating_qdrant_delete asset=%s seg=%s pt=%s gen=%s owner=%s",
                 asset_id,
                 seg_id,
                 point_id,
                 generation,
-                fence_attempt,
+                owner_token,
             )
-            if fence_attempt is not None and hasattr(qdrant, "delete_point_by_id"):
+            if owner_token is not None and hasattr(qdrant, "delete_point_by_id"):
                 qdrant.delete_point_by_id(generation=generation, point_id=point_id)
-            elif fence_attempt is not None and hasattr(qdrant, "delete_point_if_fence"):
-                qdrant.delete_point_if_fence(
-                    generation=generation,
-                    workspace_id=workspace_id,
-                    asset_id=asset_id,
-                    segment_id=seg_id,
-                    fence_attempt=fence_attempt,
-                )
             else:
                 qdrant.delete_asset_points(generation=generation, workspace_id=workspace_id, asset_id=asset_id)
 

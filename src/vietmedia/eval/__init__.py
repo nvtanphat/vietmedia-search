@@ -8,6 +8,7 @@ from .qa_eval import (
     write_jsonl,
 )
 from .retrieval_eval import (
+    assert_eval_isolation,
     evaluate_image_retrieval,
     evaluate_video_retrieval,
     load_msvd_queries,
@@ -17,21 +18,18 @@ from .retrieval_eval import (
     write_json,
 )
 from .retrieval_metrics import (
-    aggregate_frame_embeddings,
     compute_similarity_matrix,
     evaluate_rankings,
-    l2_normalize,
 )
 
 __all__ = [
-    "aggregate_frame_embeddings",
     "aggregate_qa_rows",
+    "assert_eval_isolation",
     "compute_similarity_matrix",
     "evaluate_image_retrieval",
     "evaluate_qa_with_adapter",
     "evaluate_rankings",
     "evaluate_video_retrieval",
-    "l2_normalize",
     "load_msvd_queries",
     "load_openviic_split",
     "normalize_qa_items",

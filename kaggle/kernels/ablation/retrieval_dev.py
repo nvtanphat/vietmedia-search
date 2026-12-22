@@ -12,14 +12,13 @@ import numpy as np
 
 from src.vietmedia.configuration import RetrievalConfig
 from src.vietmedia.eval import (
-    aggregate_frame_embeddings,
     compute_similarity_matrix,
     evaluate_rankings,
     load_msvd_queries,
     load_openviic_split,
     write_eval_manifest,
 )
-from src.vietmedia.retrieval import SiglipRetrievalEncoder
+from src.vietmedia.retrieval import SiglipRetrievalEncoder, aggregate_frame_embeddings
 
 MODEL_REVISIONS = {
     "google/siglip2-so400m-patch14-384": "e8e487298228002f3d8a82e0cd5c8ea9c567f57f",

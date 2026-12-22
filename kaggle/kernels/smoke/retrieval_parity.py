@@ -7,7 +7,6 @@ Verifies:
 """
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import subprocess
@@ -19,15 +18,11 @@ from pathlib import Path
 import numpy as np
 
 from src.vietmedia.configuration import LoRAAdapterSpec, RetrievalConfig
+from src.vietmedia.eval import sha256_file
 from src.vietmedia.retrieval import SiglipRetrievalEncoder
 
 MODEL_ID = "google/siglip2-so400m-patch14-384"
 MODEL_REV = "e8e487298228002f3d8a82e0cd5c8ea9c567f57f"
-
-
-def _sha256_file(path: Path) -> str:
-    with path.open("rb") as f:
-        return hashlib.file_digest(f, "sha256").hexdigest()
 
 
 def _find_adapter() -> Path:
@@ -118,7 +113,7 @@ def main() -> None:
                 "stage": os.environ.get("VMS_STAGE", "retrieval-smoke"),
                 "run_id": run_id,
                 "source_sha256": source_sha,
-                "files": {"parity_report.json": _sha256_file(rp)},
+                "files": {"parity_report.json": sha256_file(rp)},
             },
             indent=2,
         )

@@ -5,27 +5,17 @@ Uses src.vietmedia.perception and src.vietmedia.retrieval.
 """
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 from pathlib import Path
 
+from src.vietmedia.eval import sha256_file, write_json
 from src.vietmedia.perception import (
     VietnameseASRAdapter,
     probe_media_metadata,
     select_adaptive_keyframes,
 )
 from src.vietmedia.retrieval import sample_uniform_frames_with_timestamps
-
-
-def _sha256_file(path: Path) -> str:
-    with path.open("rb") as f:
-        return hashlib.file_digest(f, "sha256").hexdigest()
-
-
-def _write_json(path: Path, data) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
 
 def main() -> None:
@@ -70,7 +60,7 @@ def main() -> None:
         )
 
     rp = out / "derived_features_report.json"
-    _write_json(
+    write_json(
         rp,
         {
             "schema_version": 2,
@@ -83,7 +73,7 @@ def main() -> None:
             "clips": segments_out,
         },
     )
-    _write_json(
+    write_json(
         out / "manifest.json",
         {
             "schema_version": 1,
@@ -91,7 +81,7 @@ def main() -> None:
             "stage": stage,
             "run_id": run_id,
             "source_sha256": source_sha,
-            "files": {"derived_features_report.json": _sha256_file(rp)},
+            "files": {"derived_features_report.json": sha256_file(rp)},
         },
     )
     (out / "SUCCESS").write_text(run_id + "\n", encoding="utf-8")
