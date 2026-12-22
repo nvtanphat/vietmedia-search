@@ -365,7 +365,7 @@ class RuntimePolicyParityTests(unittest.TestCase):
                 ai_enable_local_load=False,
             )
         )
-        rt_e2 = AIRuntime(
+        rt_pol = AIRuntime(
             ServingSettings(
                 release_lock_path=lock_path,
                 runtime_policy_path=rp_path,
@@ -375,10 +375,104 @@ class RuntimePolicyParityTests(unittest.TestCase):
             )
         )
         try:
-            self.assertNotEqual(rt_base.active_generation, rt_e2.active_generation)
+            self.assertNotEqual(rt_base.active_generation, rt_pol.active_generation)
+            # Default production policy keeps E0 (no unpromoted E2 default).
+            self.assertEqual(rt_pol.effective_retrieval_config.adapter.sha256, rt_base.lock_spec.retrieval.adapter.sha256)
+            self.assertEqual(rt_pol.runtime_policy.retrieval.get("mode"), "bm25")
         finally:
             rt_base.shutdown()
-            rt_e2.shutdown()
+            rt_pol.shutdown()
+
+    def test_effective_adapter_override_requires_path_and_changes_generation(self) -> None:
+        lock_path = REPO_ROOT / "configs/releases/release_lock.json"
+        lock = ReleaseLock.from_file(lock_path)
+        rp_raw = json.loads((REPO_ROOT / "configs/releases/runtime_policy.json").read_text(encoding="utf-8"))
+
+        # Override SHA without explicit path MUST fail closed (blocks E0-loaded-as-E2 bug!).
+        rp_bad = dict(rp_raw)
+        rp_bad["retrieval"] = {**rp_raw["retrieval"], "effective_adapter_sha256": "d" * 64}
+        rp_bad["retrieval"].pop("effective_adapter_path", None)
+        with tempfile.TemporaryDirectory() as td:
+            p_bad = Path(td) / "bad.json"
+            p_bad.write_text(json.dumps(rp_bad), encoding="utf-8")
+            with self.assertRaises(ValueError):
+                RuntimePolicy.from_file(p_bad).validate(release_lock=lock)
+
+            # Valid explicit override changes effective_retrieval_config AND active_generation (even with same tag).
+            fake_ad = Path(td) / "adapter_model.safetensors"
+            fake_ad.write_bytes(b"weights")
+            (Path(td) / "adapter_config.json").write_text(
+                json.dumps({"base_model_name_or_path": lock.retrieval.model_id}), encoding="utf-8"
+            )
+            rp_ok = dict(rp_raw)
+            rp_ok["retrieval"] = {
+                **rp_raw["retrieval"],
+                "effective_adapter_path": str(fake_ad),
+                "effective_adapter_sha256": "e" * 64,
+            }
+            p_ok = Path(td) / "ok.json"
+            p_ok.write_text(json.dumps(rp_ok), encoding="utf-8")
+            pol_e0 = RuntimePolicy.from_file(REPO_ROOT / "configs/releases/runtime_policy.json")
+            pol_ok = RuntimePolicy.from_file(p_ok)
+            pol_ok.validate(release_lock=lock)
+            self.assertEqual(pol_ok.effective_retrieval_config(lock).adapter.sha256, "e" * 64)
+            self.assertEqual(pol_ok.effective_retrieval_config(lock).adapter.path, str(fake_ad))
+            self.assertNotEqual(pol_ok.compute_active_generation(lock), pol_e0.compute_active_generation(lock))
+
+            # AIRuntime with verify_adapter_files=True MUST fail closed on mismatched E2 checksum at startup.
+            with self.assertRaises(ValueError):
+                AIRuntime(
+                    ServingSettings(
+                        release_lock_path=lock_path,
+                        runtime_policy_path=p_ok,
+                        release_base_dir=REPO_ROOT,
+                        ai_verify_adapter_files=True,
+                        ai_enable_local_load=False,
+                    )
+                )
+
+    def test_remote_runtime_ready_rejects_policy_or_generation_mismatch(self) -> None:
+        lock_path = REPO_ROOT / "configs/releases/release_lock.json"
+        rp_path = REPO_ROOT / "configs/releases/runtime_policy.json"
+        lock = ReleaseLock.from_file(lock_path)
+        settings = ServingSettings(
+            release_lock_path=lock_path,
+            runtime_policy_path=rp_path,
+            release_base_dir=REPO_ROOT,
+            ai_service_url="http://testserver",
+            ai_verify_adapter_files=False,
+            ai_enable_local_load=False,
+        )
+
+        class _MismatchRT:
+            def __init__(self, gen: str, pol_ck: str) -> None:
+                self.lock_spec = lock
+                self.active_generation = gen
+                self._pol_ck = pol_ck
+
+            def ready(self):
+                return True, {"status": "ok", "active_generation": self.active_generation, "runtime_policy_checksum": self._pol_ck}
+
+            def shutdown(self):
+                return None
+
+        pol = RuntimePolicy.from_file(rp_path)
+        good_gen = pol.compute_active_generation(lock)
+        good_ck = pol.checksum()
+
+        with TestClient(create_serving_app(settings, runtime=_MismatchRT(good_gen, "bad_ck"))) as c1:
+            ok1, info1 = RemoteAIRuntime(settings, http_client=c1).ready()
+            self.assertFalse(ok1)
+            self.assertEqual(info1["status"], "runtime_policy_checksum_mismatch")
+
+        with TestClient(create_serving_app(settings, runtime=_MismatchRT("g_wrong", good_ck))) as c2:
+            ok2, info2 = RemoteAIRuntime(settings, http_client=c2).ready()
+            self.assertFalse(ok2)
+            self.assertEqual(info2["status"], "active_generation_mismatch")
+
+        with TestClient(create_serving_app(settings, runtime=_MismatchRT(good_gen, good_ck))) as c3:
+            ok3, _info3 = RemoteAIRuntime(settings, http_client=c3).ready()
+            self.assertTrue(ok3)
 
 
 if __name__ == "__main__":

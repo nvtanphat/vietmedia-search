@@ -32,6 +32,7 @@ class SiglipRetrievalEncoder:
         self.processor: Any = None
         self.load_time_s: float = 0.0
         self.loaded_adapter_sha256: str | None = None
+        self.adapter_active: bool = False
 
     def _validate_adapter_if_configured(self, base_dir: Path | None = None) -> Path | None:
         if self.config.adapter is None:
@@ -63,10 +64,14 @@ class SiglipRetrievalEncoder:
             from peft import PeftModel  # type: ignore[import-not-found]
 
             self.model = PeftModel.from_pretrained(base_model, str(adapter_path.parent))
+            if not getattr(self.model, "peft_config", None):
+                raise RetrievalAdapterError(f"PEFT adapter failed to attach from {adapter_path.parent}")
             self.loaded_adapter_sha256 = self.config.adapter.sha256 if self.config.adapter else None
+            self.adapter_active = True
         else:
             self.model = base_model
             self.loaded_adapter_sha256 = None
+            self.adapter_active = False
         self.model.eval()
         self.load_time_s = time.perf_counter() - t0
 
@@ -75,6 +80,7 @@ class SiglipRetrievalEncoder:
         self.model = None
         self.processor = None
         self.loaded_adapter_sha256 = None
+        self.adapter_active = False
 
     def encode_pil_images(self, images: list[Any], batch_size: int | None = None) -> np.ndarray:
         """Encode in-memory PIL images using the locked processor and normalization contract."""

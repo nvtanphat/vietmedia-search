@@ -14,6 +14,7 @@ from .common import (
     write_validation_bundle,
 )
 from .counterfactual import attribute_counterfactual_gaps, run_ocr_backend_benchmark, summarize_ocr_quality
+from .parity import run_e0_vs_e2_parity_suite
 from .profiling import compute_independent_sustainable_rps, run_request_cost_profiling, run_single_gpu_memory_profile
 from .rag import (
     build_or_load_ocr_cache,
@@ -51,6 +52,7 @@ __all__ = [
     "find_input_file",
     "gate",
     "latency_stats",
+    "run_e0_vs_e2_parity_suite",
     "run_full_retrieval",
     "run_ocr_backend_benchmark",
     "run_rag_ablation_suite",

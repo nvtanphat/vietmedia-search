@@ -381,6 +381,9 @@ def write_validation_bundle(
     sel_exp = out / "selective_policy_export.json"
     if sel_exp.is_file():
         bundle_files.append(sel_exp)
+    ret_pq = out / "retrieval_per_query_e0_e2.json"
+    if ret_pq.is_file():
+        bundle_files.append(ret_pq)
     write_eval_manifest(
         out,
         kind="production_validation_suite",

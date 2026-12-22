@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import base64
-import hashlib
 import io
 from pathlib import Path
 from typing import Any
@@ -10,7 +9,7 @@ from typing import Any
 import httpx
 import numpy as np
 
-from src.vietmedia.config import ReleaseLock, RuntimePolicy, load_runtime_policy
+from src.vietmedia.config import ReleaseLock, RuntimePolicy, compute_active_generation, load_runtime_policy
 from src.vietmedia.grounding import EvidenceItem
 from src.vietmedia.qa import QAResponse
 from src.vietmedia.retrieval import normalize_query_vi
@@ -43,6 +42,12 @@ class RemoteAIRuntime:
         self.runtime_policy: RuntimePolicy | None = load_runtime_policy(
             settings, self.lock_spec, Path(settings.release_lock_path)
         )
+        if self.runtime_policy is not None:
+            self.effective_retrieval_config = self.runtime_policy.effective_retrieval_config(self.lock_spec)
+            self.effective_qa_config = self.runtime_policy.effective_qa_config(self.lock_spec)
+        else:
+            self.effective_retrieval_config = self.lock_spec.retrieval
+            self.effective_qa_config = self.lock_spec.qa
         headers: dict[str, str] = {}
         if settings.ai_service_token:
             headers["X-Internal-Token"] = settings.ai_service_token
@@ -56,12 +61,7 @@ class RemoteAIRuntime:
 
     @property
     def active_generation(self) -> str:
-        base_hash = self.lock_spec.config_hash()
-        tag = str((self.runtime_policy.retrieval if self.runtime_policy else {}).get("embedding_generation_tag") or "").strip()
-        if not tag:
-            return f"g_{base_hash[:16]}"
-        gen_digest = hashlib.sha256(f"{base_hash}:{tag}".encode("utf-8")).hexdigest()
-        return f"g_{gen_digest[:16]}"
+        return compute_active_generation(self.lock_spec, self.runtime_policy)
 
     @property
     def embedding_dim(self) -> int:
@@ -94,6 +94,21 @@ class RemoteAIRuntime:
         remote_hash = body.get("config_hash")
         if remote_hash and remote_hash != self.lock_spec.config_hash():
             return False, {"status": "config_hash_mismatch", "expected": self.lock_spec.config_hash(), "got": remote_hash}
+        local_policy_ck = self.runtime_policy.checksum() if self.runtime_policy is not None else None
+        remote_policy_ck = body.get("runtime_policy_checksum")
+        if local_policy_ck is not None and remote_policy_ck is not None and remote_policy_ck != local_policy_ck:
+            return False, {
+                "status": "runtime_policy_checksum_mismatch",
+                "expected": local_policy_ck,
+                "got": remote_policy_ck,
+            }
+        remote_gen = body.get("active_generation")
+        if remote_gen and remote_gen != self.active_generation:
+            return False, {
+                "status": "active_generation_mismatch",
+                "expected": self.active_generation,
+                "got": remote_gen,
+            }
         return resp.status_code == 200 and body.get("status") == "ready", body
 
     def encode_query_text(self, query_vi: str) -> tuple[np.ndarray, bool]:

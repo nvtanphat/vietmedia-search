@@ -8,14 +8,18 @@ from pathlib import Path
 
 import numpy as np
 
-from offline.training.infographic_retrieval import (
-    assemble_infographic_batch_candidates,
+from offline.evaluation.infographic_eval import select_winner_on_dev
+from offline.training.infographic_data import (
     build_image_sha_canonical_map,
     build_infographic_anchors,
-    interpolate_lora_state_dict,
+)
+from offline.training.infographic_mining import (
+    assert_zero_fn_leaks,
+    assemble_batch_candidates as assemble_infographic_batch_candidates,
     mine_lexical_hard_negatives,
     mine_semantic_hard_negatives,
 )
+from offline.training.infographic_trainer import interpolate_lora_state_dict
 from offline.training.retrieval_losses import multi_positive_sigmoid_loss
 from src.vietmedia.qa import build_ocr_bm25_index
 
@@ -114,6 +118,38 @@ class InfographicRetrievalTests(unittest.TestCase):
         self.assertTrue(np.allclose(interpolate_lora_state_dict(base, tuned, 0.5)["a"], [2.0, 4.0]))
         with self.assertRaises(ValueError):
             interpolate_lora_state_dict(base, tuned, 1.5)
+
+    def test_select_winner_on_dev_and_zero_fn_leaks_guard(self) -> None:
+        recs = [{"question": "doanh thu", "image_paths": ["p1"], "kind": "single"}]
+        anchors, _ = build_infographic_anchors(recs)
+        self.assertEqual(assert_zero_fn_leaks(anchors, {anchors[0].anchor_id: ["n1"]}, {}), 0)
+        with self.assertRaises(ValueError):
+            assert_zero_fn_leaks(anchors, {anchors[0].anchor_id: ["p1"]}, {})
+
+        e0 = {
+            "openviic_dev_t2i": {"Recall@1": 0.42},
+            "openviic_dev_i2t": {"Recall@1": 0.12},
+            "msvd_dev_t2v": {"Recall@1": 0.65},
+            "viinfo_val300": {"Recall@5": 0.64},
+        }
+        e2 = {
+            "openviic_dev_t2i": {"Recall@1": 0.43},
+            "openviic_dev_i2t": {"Recall@1": 0.123},
+            "msvd_dev_t2v": {"Recall@1": 0.655},
+            "viinfo_val300": {"Recall@5": 0.655},
+        }
+        regressed = {
+            "openviic_dev_t2i": {"Recall@1": 0.40},
+            "openviic_dev_i2t": {"Recall@1": 0.12},
+            "msvd_dev_t2v": {"Recall@1": 0.65},
+            "viinfo_val300": {"Recall@5": 0.70},
+        }
+        win, _st, _wise = select_winner_on_dev(
+            {"E0_locked": e0, "E2": e2, "REG": regressed},
+            {"E0_locked": {"k": 0}, "E2": {"k": 2}, "REG": {"k": 9}},
+            {"k": 0},
+        )
+        self.assertEqual(win, "E2")
 
 
 if __name__ == "__main__":

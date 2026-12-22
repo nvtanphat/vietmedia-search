@@ -120,8 +120,9 @@ def execute_grounded_qa(
         qa_mode = "QA-C0"
 
     need_selective = need_selective_cfg and qa_mode == "QA-C0"
-    model_version = f"{runtime.lock_spec.qa.model_id}@{runtime.lock_spec.qa.model_revision[:8]}"
-    adapter_sha = runtime.lock_spec.qa.adapter.sha256 if runtime.lock_spec.qa.adapter else None
+    eff_qa = getattr(runtime, "effective_qa_config", runtime.lock_spec.qa)
+    model_version = f"{eff_qa.model_id}@{eff_qa.model_revision[:8]}"
+    adapter_sha = eff_qa.adapter.sha256 if eff_qa.adapter else None
 
     if not resolved_assets:
         wall_ms = (time.perf_counter() - t_req0) * 1000.0

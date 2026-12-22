@@ -21,7 +21,7 @@ import time
 from pathlib import Path
 
 _MODE = os.environ.get("VMS_VALIDATION_MODE", "smoke").strip().lower()
-if _MODE in ("rag_ablation", "rag_regression", "single_t4_opt", "stress", "final_regression") or os.environ.get("VMS_SINGLE_GPU", "").strip() == "1":
+if _MODE in ("rag_ablation", "rag_regression", "single_t4_opt", "stress", "final_regression", "e0_vs_e2_parity") or os.environ.get("VMS_SINGLE_GPU", "").strip() == "1":
     os.environ["CUDA_VISIBLE_DEVICES"] = "0"
 
 from offline.evaluation.validation import (  # noqa: E402
@@ -33,6 +33,7 @@ from offline.evaluation.validation import (  # noqa: E402
     compute_independent_sustainable_rps,
     find_input_file,
     gate,
+    run_e0_vs_e2_parity_suite,
     run_full_retrieval,
     run_rag_ablation_suite,
     run_rag_regression_suite,
@@ -107,11 +108,11 @@ def main() -> None:
     workload_seed = int(os.environ.get("VMS_WORKLOAD_SEED", "42"))
     policy = os.environ.get("VMS_SCHEDULER_POLICY", "cost_aware_deadline")
     mode = _MODE
-    valid_modes = ("smoke", "full_retrieval", "rag_ablation", "rag_regression", "single_t4_opt", "stress", "final_regression")
+    valid_modes = ("smoke", "full_retrieval", "rag_ablation", "rag_regression", "single_t4_opt", "stress", "final_regression", "e0_vs_e2_parity")
     if mode not in valid_modes:
         raise ValueError(f"Unsupported VMS_VALIDATION_MODE={mode!r}; expected {valid_modes}")
 
-    _install_deps(need_ocr=mode in ("rag_ablation", "rag_regression", "final_regression"), need_paddle=mode == "rag_ablation")
+    _install_deps(need_ocr=mode in ("rag_ablation", "rag_regression", "final_regression", "e0_vs_e2_parity"), need_paddle=mode == "rag_ablation")
     _log_phase("deps_installed", t0)
     import torch
 
@@ -126,20 +127,22 @@ def main() -> None:
 
     core_dir_env = os.environ.get("VMS_CORE_DIR", "").strip()
     rp_cand = (Path(core_dir_env) / "configs" / "releases" / "runtime_policy.json") if core_dir_env else Path("configs/releases/runtime_policy.json")
-    rt = AIRuntime(
-        ServingSettings(
-            release_lock_path=lock_path,
-            runtime_policy_path=rp_cand,
-            release_base_dir=base_dir,
-            ai_device="cuda",
-            ai_enable_local_load=True,
-            ai_verify_adapter_files=True,
-            ai_gpu_concurrency=1,
-            ai_queue_max_size=1 if mode == "smoke" else 8,
-            ai_inference_timeout_s=60.0,
-            ai_scheduler_policy=policy,
+    rt: AIRuntime | None = None
+    if mode != "e0_vs_e2_parity":
+        rt = AIRuntime(
+            ServingSettings(
+                release_lock_path=lock_path,
+                runtime_policy_path=rp_cand,
+                release_base_dir=base_dir,
+                ai_device="cuda",
+                ai_enable_local_load=True,
+                ai_verify_adapter_files=True,
+                ai_gpu_concurrency=1,
+                ai_queue_max_size=1 if mode == "smoke" else 8,
+                ai_inference_timeout_s=60.0,
+                ai_scheduler_policy=policy,
+            )
         )
-    )
     ds_hashes: dict[str, str] = {"release_lock_json": sha256_file(lock_path)}
     gates: list[dict] = [gate("runtime_isolation", isolation["ok"], isolation, {"ok": True})]
     section: dict = {}
@@ -222,6 +225,10 @@ def main() -> None:
         gates.append(gate("failure_cancel_and_real_oom_recovery", all_fc, fc, True))
         section = {**body["section"], "failure_controls": fc}
         rt.shutdown()
+    elif mode == "e0_vs_e2_parity":
+        body, perf, preds, h = run_e0_vs_e2_parity_suite(rp_cand, lock_path, torch, out, seed=workload_seed)
+        section, ds_hashes = body["section"], {**ds_hashes, **h}
+        gates.extend(body["gates"])
     else:  # final_regression — focused parity, integrity, feature & scheduler regression on 1x T4
         from PIL import Image
         import math

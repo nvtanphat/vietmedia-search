@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "policy_id": "vms-runtime-v2-info-e2-locked",
+  "policy_id": "vms-runtime-v1-dev60-locked",
   "base_release_id": "vms-v2.1-g4-locked-fullcorpus-16119",
   "base_retrieval_adapter_sha256": "ba3d0ceeb0529ac1c18326e8970f9bf4c8a8df2619a692d3d72b101177c08386",
   "base_qa_adapter_sha256": "7a76c467108ee69ab344c1930a6444323f669aacb981ebdf0ff13d7dc83698e8",
@@ -24,8 +24,8 @@
     "note": "Selected from run 66a5fa70bc804718 on identical 113 Vietnamese GT images (EasyOCR R1 BM25 R@5=0.8722, MRR@10=0.8870, non_empty=100%); PaddleOCR 3.x failed PIR/oneDNN CPU NotImplementedError."
   },
   "retrieval": {
-    "strategy": "r2_rrf_hybrid",
-    "mode": "hybrid",
+    "strategy": "r1_ocr_bm25",
+    "mode": "bm25",
     "top_k": 3,
     "selection_policy": "fixed_k3",
     "rrf_k": 60,
@@ -35,11 +35,9 @@
     "score_ratio_threshold": 0.85,
     "min_images": 1,
     "max_images": 4,
-    "effective_adapter_sha256": "d16fff303c3b59a184df67f9ac7caf0d92b4159d8ad990a9a1dd9a9750abe359",
-    "effective_adapter_run_id": "c1c5f4bf95824476",
-    "rollback_adapter_sha256": "ba3d0ceeb0529ac1c18326e8970f9bf4c8a8df2619a692d3d72b101177c08386",
-    "embedding_generation_tag": "siglip2_r2_info_e2_d16fff30",
-    "note": "Promoted E2 text-tower LoRA (run c1c5f4bf95824476, eval b6dae225f1104c37): strictly improved OpenViIC test T2I (+1.12 pp R@1), I2T (+1.15 pp Hit@1), MSVD-Vi test (+0.57 pp R@1), ViInfo val_300 (+1.28 pp R@1 / +0.75 pp R@5), and frozen_50 visual (+5.00 pp R@1 / +3.00 pp R@5). R2_rrf_hybrid (k=3) beat both R1_ocr_bm25 (0.5704) and visual-only (0.5612) on frozen_50 RAG ANLS (0.5804)."
+    "effective_adapter_sha256": "ba3d0ceeb0529ac1c18326e8970f9bf4c8a8df2619a692d3d72b101177c08386",
+    "embedding_generation_tag": "siglip2_r2_e0_ba3d0cee",
+    "note": "Production default remains E0 (R2_dual_lora, ba3d0cee...) with dev_60-selected R1 OCR-BM25 fixed_k3. Candidate E2 (d16fff30..., run c1c5f4bf95824476) is NOT promoted because ViInfographicVQA gates remain unmet (Evidence R@5 < 0.90, RAG ANLS < 0.68) and retrieval strategy selection must happen strictly on dev."
   },
   "selective": {
     "enabled": true,
@@ -87,7 +85,7 @@
     "inference_timeout_s": 60.0
   },
   "provenance": {
-    "status": "frozen_ai_core_info_e2_promoted",
+    "status": "frozen_ai_core_e0_default_e2_candidate",
     "rag_ablation_run_id": "66a5fa70bc804718",
     "frozen50_regression_run_id": "fd8f07c2d02f43a0",
     "single_t4_opt_run_id": "aa3bc119c80f4dc1",
@@ -99,6 +97,16 @@
     "info_train_e1_run_id": "e2e96aca6c7d4a0d",
     "info_train_e2_run_id": "c1c5f4bf95824476",
     "info_eval_final_run_id": "b6dae225f1104c37",
-    "selective_revalidation_note": "A2_full weights preserved from dev_60 (df15c3d9...); re-fit recommended on dev_60 when switching live Qdrant index to siglip2_r2_info_e2_d16fff30 because visual similarity score distributions shift slightly (+1-5 pp recall)."
+    "e0_vs_e2_parity_run_id": "efbf4f5d957c4687",
+    "candidate_info_e2": {
+      "status": "unpromoted_candidate",
+      "train_run_id": "c1c5f4bf95824476",
+      "eval_run_id": "b6dae225f1104c37",
+      "parity_run_id": "efbf4f5d957c4687",
+      "adapter_sha256": "88334f528d63a55069abb0e3ac2e256c4b712cb7c307ea6729dd18a582b11ee7",
+      "eval_resaved_sha256": "d16fff303c3b59a184df67f9ac7caf0d92b4159d8ad990a9a1dd9a9750abe359",
+      "raw_tensor_data_sha256": "ae7e9a9dc896c2d64933fe03a82ba8bf4aa5735e49c57c4578628d3a38ffb1c7",
+      "reason_not_promoted": "ViInfographicVQA quality gates unmet (frozen_50 E2 visual R@5=0.8567 < 0.90, R2_rrf_E2 RAG ANLS=0.5804 < 0.68). On dev_60, R1_ocr_bm25_k3 (0.6319) also outperformed both R2_rrf_E0 (0.6106) and R2_rrf_E2 (0.6023). E0 + R1_ocr_bm25 remains production default."
+    }
   }
 }

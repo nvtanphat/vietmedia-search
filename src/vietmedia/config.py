@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -237,6 +237,52 @@ class RuntimePolicy:
         sel.pop("policy_sha256", None)
         return canonical_json_sha256(sel)
 
+    def effective_retrieval_adapter(self, release_lock: ReleaseLock) -> LoRAAdapterSpec | None:
+        """Resolve the single canonical retrieval adapter spec enforced at runtime.
+
+        Fails closed if `effective_adapter_sha256` differs from `release_lock.retrieval.adapter`
+        without an explicit `effective_adapter_path` (prevents silent fallback to E0 while tagging E2).
+        """
+        base_ad = release_lock.retrieval.adapter
+        eff_sha = str(self.retrieval.get("effective_adapter_sha256") or "").strip()
+        eff_path = str(self.retrieval.get("effective_adapter_path") or "").strip()
+        eff_base = str(self.retrieval.get("effective_adapter_base_model_id") or release_lock.retrieval.model_id).strip()
+        if not eff_sha and not eff_path:
+            return base_ad
+        if eff_sha and base_ad is not None and eff_sha == base_ad.sha256:
+            if not eff_path or eff_path == base_ad.path:
+                return base_ad
+            return LoRAAdapterSpec(path=eff_path, sha256=eff_sha, base_model_id=eff_base)
+        if eff_sha and not eff_path:
+            raise ValueError(
+                "RuntimePolicy overrides effective_adapter_sha256 "
+                f"({eff_sha[:12]}...) != release_lock ({base_ad.sha256[:12] if base_ad else 'none'}...) "
+                "without explicit effective_adapter_path — refusing silent fallback to base adapter"
+            )
+        if eff_path and not eff_sha:
+            raise ValueError("RuntimePolicy sets effective_adapter_path without required effective_adapter_sha256")
+        return LoRAAdapterSpec(path=eff_path, sha256=eff_sha, base_model_id=eff_base)
+
+    def effective_retrieval_config(self, release_lock: ReleaseLock) -> RetrievalConfig:
+        """Build the effective RetrievalConfig combining immutable lock defaults with RuntimePolicy."""
+        return replace(release_lock.retrieval, adapter=self.effective_retrieval_adapter(release_lock))
+
+    def effective_qa_config(self, release_lock: ReleaseLock) -> QAConfig:
+        """Build the effective QAConfig reconciling Qwen3-VL's true 32px grid without mutating release_lock."""
+        pm = int(self.qa_effective.get("patch_multiple", 32))
+        return replace(release_lock.qa, patch_multiple=pm)
+
+    def compute_active_generation(self, release_lock: ReleaseLock) -> str:
+        """Compute canonical index/cache generation hash bound to lock + effective retrieval adapter + tag."""
+        base_hash = release_lock.config_hash()
+        eff_ad = self.effective_retrieval_adapter(release_lock)
+        eff_sha = eff_ad.sha256 if eff_ad is not None else "base"
+        tag = str(self.retrieval.get("embedding_generation_tag") or "").strip()
+        if not tag and (release_lock.retrieval.adapter is not None and eff_sha == release_lock.retrieval.adapter.sha256):
+            return f"g_{base_hash[:16]}"
+        gen_digest = hashlib.sha256(f"{base_hash}:{eff_sha}:{tag}".encode("utf-8")).hexdigest()
+        return f"g_{gen_digest[:16]}"
+
     def validate(
         self,
         *,
@@ -263,6 +309,9 @@ class RuntimePolicy:
                 raise ValueError(
                     f"RuntimePolicy base_qa_adapter_sha256={self.base_qa_adapter_sha256!r} != {qa_sha!r}"
                 )
+            # Fail closed if effective retrieval adapter override is incomplete or mismatched.
+            eff_ret = self.effective_retrieval_config(release_lock)
+            eff_ret.validate(verify_adapter_files=False)
         del release_lock_path  # Retained in signature for caller compatibility; identity is bound by adapter SHA-256.
         pm = int(self.qa_effective.get("patch_multiple", 32))
         if pm <= 0 or pm % 16 != 0:
@@ -329,6 +378,13 @@ class GateResult:
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
+
+
+def compute_active_generation(release_lock: ReleaseLock, runtime_policy: RuntimePolicy | None) -> str:
+    """Single canonical active index/cache generation identifier shared by local and remote runtimes."""
+    if runtime_policy is not None:
+        return runtime_policy.compute_active_generation(release_lock)
+    return f"g_{release_lock.config_hash()[:16]}"
 
 
 def load_runtime_policy(

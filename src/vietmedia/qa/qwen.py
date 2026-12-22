@@ -44,6 +44,7 @@ class Qwen3VLAdapter:
         self.processor: Any = None
         self.load_time_s: float = 0.0
         self.loaded_adapter_sha256: str | None = None
+        self.adapter_active: bool = False
         self.grid_spec: VisionGridSpec = VisionGridSpec()
 
     def _validate_adapter_if_required(self, base_dir: Path | None = None) -> Path | None:
@@ -98,9 +99,13 @@ class Qwen3VLAdapter:
             from peft import PeftModel  # type: ignore[import-not-found]
 
             self.model = PeftModel.from_pretrained(base_model, str(adapter_path.parent))
+            if not getattr(self.model, "peft_config", None):
+                raise AdapterVerificationError(f"PEFT adapter failed to attach from {adapter_path.parent}")
             self.loaded_adapter_sha256 = self.config.adapter.sha256 if self.config.adapter else None
+            self.adapter_active = True
         else:
             self.model = base_model
+            self.adapter_active = False
         self.model.eval()
         self.grid_spec = resolve_vision_grid_spec(self.processor, getattr(self.model, "config", None))
         self.load_time_s = time.perf_counter() - t0
@@ -110,6 +115,7 @@ class Qwen3VLAdapter:
         self.model = None
         self.processor = None
         self.loaded_adapter_sha256 = None
+        self.adapter_active = False
 
     def _prepare_chat_inputs(
         self,

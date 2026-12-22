@@ -91,11 +91,18 @@ def create_serving_app(settings: Any = None, *, runtime: Any = None) -> FastAPI:
         ok, info = app.state.runtime.ready()
         if not ok:
             response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
+        rt = app.state.runtime
         return {
             **info,
             "runtime_status": info.get("status", "ok" if ok else "not_ready"),
             "status": "ready" if ok else "not_ready",
-            "config_hash": app.state.runtime.lock_spec.config_hash(),
+            "config_hash": rt.lock_spec.config_hash(),
+            "active_generation": getattr(rt, "active_generation", info.get("active_generation")),
+            "runtime_policy_checksum": (
+                rt.runtime_policy.checksum()
+                if getattr(rt, "runtime_policy", None) is not None
+                else info.get("runtime_policy_checksum")
+            ),
         }
 
     @app.get("/internal/meta", dependencies=[Depends(_require_internal_token)])

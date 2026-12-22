@@ -7,7 +7,7 @@
 
 Vietnamese multimodal media retrieval (text-to-image, image-to-text, clip-level text-to-video) and grounded infographic Visual QA powered by open-weight local models running on a single NVIDIA Tesla T4 (16 GB VRAM).
 
-> **Release status:** AI Core frozen with promoted **`E2` infographic retrieval adapter** (`d16fff30...`, G4 release lock `vms-v2.1-g4-locked-fullcorpus-16119` retained as immutable rollback, effective runtime policy `vms-runtime-v2-info-e2-locked`, Kaggle T4 regression `ecfe9ba07e944ec4` **11/11 PASS**, `eval_final` `b6dae225f1104c37` **all non-regression gates PASS**). **G5** backend, frontend, Docker, and CI artifacts are ready; **G6** (live local Docker end-to-end validation) has not yet been executed.
+> **Release status:** AI Core frozen on **`E0` (`R2_dual_lora`, `ba3d0cee...`)** + **`FullCorpus_final` (`7a76c467...`)** with versioned runtime policy **`vms-runtime-v1-dev60-locked`** (`r1_ocr_bm25` `fixed_k3`, Kaggle T4 regression `ecfe9ba07e944ec4` **11/11 PASS**, `E0 vs E2` parity audit `efbf4f5d957c4687` **all parity/activation/API/non-regression gates PASS**). Infographic candidate **`E2`** (`88334f52...`, `raw_data_sha256=ae7e9a9d...`) remains **unpromoted** because `ViInfographicVQA` gates remain unmet (`R@5=0.8567 < 0.90`, `RAG ANLS=0.5804 < 0.68`) and `R1_ocr_bm25` still wins on `dev_60` (`0.6319` vs `0.6023`). **G5** backend, frontend, Docker, and CI artifacts are ready; **G6** (live local Docker end-to-end validation) has not yet been executed.
 
 ---
 
@@ -66,10 +66,11 @@ All revisions and checksums are pinned in [configs/models.json](configs/models.j
 
 | Component | Model / Policy | Revision / ID | SHA-256 (adapter / policy) | Effective Contract |
 |---|---|---|---|---|
-| **Retrieval (Promoted E2)** | `google/siglip2-so400m-patch14-384` + `R2+InfoE2` text-LoRA | `e8e487298228002f3d8a82e0cd5c8ea9c567f57f` | `d16fff303c3b59a184df67f9ac7caf0d92b4159d8ad990a9a1dd9a9750abe359` | Frozen vision tower + text-tower LoRA (`r=16`), `max_length=64`, `lowercase=True`, NFC, `float16`, `4f mean` video pooling, `cosine_exact` (`E0` `ba3d0cee...` retained as rollback) |
+| **Retrieval (Production Default E0)** | `google/siglip2-so400m-patch14-384` + `R2_dual_lora` | `e8e487298228002f3d8a82e0cd5c8ea9c567f57f` | `ba3d0ceeb0529ac1c18326e8970f9bf4c8a8df2619a692d3d72b101177c08386` | `max_length=64`, `lowercase=True`, NFC, `float16`, `4f mean` video pooling, `cosine_exact` |
+| **Retrieval Candidate (`E2`, unpromoted)** | `SigLIP-2` + `R2+InfoE2` text-LoRA | `e8e487298228002f3d8a82e0cd5c8ea9c567f57f` | `88334f528d63a55069abb0e3ac2e256c4b712cb7c307ea6729dd18a582b11ee7` | Frozen vision + text-tower LoRA (`r=16`); `raw_tensor_data_sha256=ae7e9a9d...`; unpromoted (`R@5`/`RAG ANLS` gates unmet) |
 | **Visual QA** | `Qwen/Qwen3-VL-8B-Instruct` + `FullCorpus_final` | `0c351dd01ed87e9c1b53cbc748cba10e6187ff3b` | `7a76c467108ee69ab344c1930a6444323f669aacb981ebdf0ff13d7dc83698e8` | 4-bit NF4, double quant, `float16` compute, `sdpa`, language-only LoRA (`r=16, alpha=32`), `1.2M` dynamic res, `32px` grid, `temperature=0.0`, `option_c_direct_wrapper` |
 | **Rollback QA** | `ExpA_final` (50/50 balanced) | `0c351dd01ed87e9c1b53cbc748cba10e6187ff3b` | `a47564ae1f3814f2b18e3a7b9e919fc194a7b81d6f6fc0de8df6a3e915b43834` | Retained in release bundle for multi-image-heavy workloads |
-| **Runtime Policy** | `vms-runtime-v2-info-e2-locked` | `base_release_id=vms-v2.1-g4-locked-fullcorpus-16119` | versioned in `runtime_policy.json` | Fail-closed loader; `easyocr` (clean, no UUID prefix); QA RAG `r2_rrf_hybrid` `fixed_k3`; `A2_full` (`thr=0.7755`); `cost_aware_deadline` (`S3`); generation tag `siglip2_r2_info_e2_d16fff30` |
+| **Runtime Policy** | `vms-runtime-v1-dev60-locked` | `base_release_id=vms-v2.1-g4-locked-fullcorpus-16119` | versioned in `runtime_policy.json` | Fail-closed loader; enforces `effective_adapter_path` on overrides; `easyocr` (clean); QA RAG `r1_ocr_bm25` `fixed_k3`; `A2_full` (`thr=0.7755`); `cost_aware_deadline` (`S3`); generation tag `siglip2_r2_e0_ba3d0cee` |
 
 > Historical `release_lock.json` recorded `patch_multiple=28` for G4 provenance. `runtime_policy.json` reconciles production inference to Qwen3-VL's true `32px` grid (`patch_size=16 × spatial_merge_size=2`) without mutating the immutable G4 lock.
 
@@ -87,11 +88,11 @@ All revisions and checksums are pinned in [configs/models.json](configs/models.j
 | Dataset | Variant | T2I/V **R@1** | R@5 | R@10 | MRR | nDCG@10 | I2T **Hit@1** |
 |---|---|---:|---:|---:|---:|---:|---:|
 | `MSVD-Vi` (`175` clips / `875` queries) | `R0_pretrained` | `0.5566` | `0.7943` | `0.8697` | `0.6664` | `0.7111` | — |
-| `MSVD-Vi` (`175` clips / `875` queries) | `E0` (`R2_dual_lora`, G4 lock) | `0.6720` | `0.8994` | `0.9349` | `0.7719` | `0.8097` | — |
-| `MSVD-Vi` (`175` clips / `875` queries) | **`E2` (`+Info text-LoRA`, promoted)** | **`0.6777`** | **`0.9017`** | **`0.9371`** | **`0.7745`** | **`0.8122`** | — |
+| `MSVD-Vi` (`175` clips / `875` queries) | `E0` (`R2_dual_lora`, **production default**) | `0.6720` | `0.8983` | `0.9349` | `0.7718` | `0.8097` | — |
+| `MSVD-Vi` (`175` clips / `875` queries) | `E2` (`+Info text-LoRA`, candidate) | `0.6789` | `0.9017` | `0.9371` | `0.7750` | `0.8126` | — |
 | `UIT-OpenViIC` (`2,001` imgs / `10,000` queries) | `R0_pretrained` | `0.3488` | `0.5774` | `0.6624` | `0.4560` | `0.4977` | `0.5637` |
-| `UIT-OpenViIC` (`2,001` imgs / `10,000` queries) | `E0` (`R2_dual_lora`, zero-shot) | `0.3950` | `0.6271` | `0.7141` | `0.5032` | `0.5467` | `0.5842` |
-| `UIT-OpenViIC` (`2,001` imgs / `10,000` queries) | **`E2` (`+Info text-LoRA`, zero-shot)** | **`0.4062`** | **`0.6426`** | **`0.7249`** | **`0.5162`** | **`0.5593`** | **`0.5957`** |
+| `UIT-OpenViIC` (`2,001` imgs / `10,000` queries) | `E0` (`R2_dual_lora`, **production default**, zero-shot) | `0.3948` | `0.6274` | `0.7142` | `0.5030` | `0.5466` | `0.5847` |
+| `UIT-OpenViIC` (`2,001` imgs / `10,000` queries) | `E2` (`+Info text-LoRA`, candidate, zero-shot) | `0.4064` | `0.6428` | `0.7248` | `0.5163` | `0.5594` | `0.5952` |
 
 *`E2` (`b6dae225f1104c37`) also raised `ViInfographicVQA frozen_50` visual retrieval from `R@1=0.4117 / R@5=0.8267 / MRR=0.7657` to **`R@1=0.4617 (+5.00 pp) / R@5=0.8567 (+3.00 pp) / MRR=0.7871 (+2.14 pp)`**, and `R2_rrf_winner_k3` reached **`ANLS=0.5804`** (`paper=0.5828`) vs `R1_ocr_bm25_k3=0.5704` and `R_visual_winner_k3=0.5612`.*
 

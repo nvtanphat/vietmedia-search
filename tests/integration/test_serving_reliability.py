@@ -53,9 +53,12 @@ def _make_locked_settings(**overrides) -> Settings:
 
 
 class _StubRuntime:
-    def __init__(self, lock_spec, *, mode: str = "ok") -> None:
+    def __init__(self, lock_spec, *, mode: str = "ok", runtime_policy=None) -> None:
+        from src.vietmedia.config import compute_active_generation
+
         self.lock_spec = lock_spec
-        self.active_generation = f"g_{lock_spec.config_hash()[:16]}"
+        self.runtime_policy = runtime_policy
+        self.active_generation = compute_active_generation(lock_spec, runtime_policy)
         self.embedding_dim = 4
         self.release_id = lock_spec.release_id
         self.mode = mode
@@ -157,10 +160,11 @@ class TestServingBackpressure(unittest.TestCase):
 
     def test_serving_app_auth_backpressure_and_remote_client_roundtrip(self) -> None:
         settings = _make_locked_settings(ai_service_url="http://ai-service:8100")
-        from src.vietmedia.config import ReleaseLock
+        from src.vietmedia.config import ReleaseLock, load_runtime_policy
 
         lock = ReleaseLock.from_file(settings.release_lock_path)
-        stub = _StubRuntime(lock)
+        pol = load_runtime_policy(settings, lock, settings.release_lock_path)
+        stub = _StubRuntime(lock, runtime_policy=pol)
         srv_app = create_serving_app(settings, runtime=stub)
         client = TestClient(srv_app)
 
