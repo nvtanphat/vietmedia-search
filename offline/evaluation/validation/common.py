@@ -1,0 +1,328 @@
+"""Shared validation constants, integrity checks, paired bootstrap CI, and reporting helpers."""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import platform
+import random
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+from offline.evaluation import write_eval_manifest, write_json, write_jsonl
+from src.vietmedia.config import LoRAAdapterSpec, QAConfig, ReleaseLock, RetrievalConfig
+from src.vietmedia.qa import AdapterVerificationError, Qwen3VLAdapter
+from src.vietmedia.retrieval import (
+    RetrievalAdapterError,
+    SiglipRetrievalEncoder,
+    normalize_query_vi,
+    validate_and_normalize_embeddings,
+)
+from src.vietmedia.serving.runtime import AIRuntime, ServingSettings
+
+# Frozen pre-execution G4 reference baselines (immutable historical lock).
+G4_REF: dict[str, float] = {
+    "openviic_t2i_r1": 0.3949,
+    # G4 g4_retrieval_test_report.json logged I2T Hit@1 (any-of-5 relevant captions) under 'Recall@1'.
+    "openviic_i2t_hit1": 0.584208,
+    "msvd_t2v_r1": 0.6720,
+    "oracle_qa_anls": 0.7447,
+}
+
+# Pre-declared production acceptance thresholds (NEVER lowered to pass a failing run).
+THRESHOLDS: dict[str, float] = {
+    "max_r1_drop_pp": 0.01,
+    "max_oracle_anls_drop_pp": 0.01,
+    "ann_recall10_vs_exact_min": 0.98,
+    "warm_query_p95_ms_max": 500.0,
+    "evidence_recall5_min": 0.90,
+    "rag_anls_min": 0.68,
+    "schema_valid_min": 0.99,
+    "ref_valid_min": 0.99,
+    "refusal_acc_min": 0.90,
+    "answerable_coverage_min": 0.85,
+    "peak_vram_reserved_ratio_max": 0.90,
+    "qa_c1_p95_ms_max": 15000.0,
+    "total_deadline_s_max": 60.0,
+    "shutdown_freed_ratio_min": 0.95,
+    "stress_min_duration_s": 900.0,
+    "operating_load_success_rate_min": 0.99,
+    "overload_rejection_rate_min": 1.0,
+    "memory_growth_ratio_max": 0.05,
+}
+
+
+def sha256_file(path: Path) -> str:
+    with path.open("rb") as f:
+        return hashlib.file_digest(f, "sha256").hexdigest()
+
+
+def find_input_file(filename: str, required_substr: str = "") -> Path:
+    for p in sorted(Path("/kaggle/input").rglob(filename)):
+        if required_substr and required_substr not in str(p):
+            continue
+        return p
+    raise FileNotFoundError(f"Could not find {filename!r} (substr={required_substr!r}) under /kaggle/input")
+
+
+def latency_stats(values_ms: list[float]) -> dict[str, float]:
+    if not values_ms:
+        return {"count": 0, "avg_ms": 0.0, "p50_ms": 0.0, "p95_ms": 0.0, "p99_ms": 0.0}
+    s = sorted(float(v) for v in values_ms)
+    n = len(s)
+    return {
+        "count": n,
+        "avg_ms": round(sum(s) / n, 2),
+        "p50_ms": round(s[n // 2], 2),
+        "p95_ms": round(s[min(n - 1, int(0.95 * n))], 2),
+        "p99_ms": round(s[min(n - 1, int(0.99 * n))], 2),
+    }
+
+
+def gate(name: str, passed: bool | None, actual: Any, threshold: Any, note: str = "") -> dict[str, Any]:
+    status = "NOT_EVALUATED" if passed is None else ("PASS" if passed else "FAIL")
+    out: dict[str, Any] = {"gate": name, "status": status, "actual": actual, "threshold": threshold}
+    if note:
+        out["note"] = note
+    return out
+
+
+def compute_paired_bootstrap_ci(
+    cand: list[float],
+    base: list[float],
+    *,
+    n_boot: int = 2000,
+    seed: int = 42,
+    alpha: float = 0.05,
+) -> dict[str, Any]:
+    """Paired bootstrap mean delta (cand - base) with 95% confidence interval and W/L/T."""
+    if len(cand) != len(base) or not cand:
+        return {"n": 0, "mean_delta": 0.0, "ci_low": 0.0, "ci_high": 0.0, "wins": 0, "losses": 0, "ties": 0}
+    rng = random.Random(seed)
+    n = len(cand)
+    deltas = [float(c) - float(b) for c, b in zip(cand, base)]
+    mean_d = sum(deltas) / n
+    boots: list[float] = []
+    for _ in range(n_boot):
+        s = 0.0
+        for _ in range(n):
+            s += deltas[rng.randrange(n)]
+        boots.append(s / n)
+    boots.sort()
+    lo_idx = max(0, int((alpha / 2.0) * n_boot))
+    hi_idx = min(n_boot - 1, int((1.0 - alpha / 2.0) * n_boot))
+    return {
+        "n": n,
+        "mean_delta": round(mean_d, 4),
+        "ci_low": round(boots[lo_idx], 4),
+        "ci_high": round(boots[hi_idx], 4),
+        "wins": sum(1 for d in deltas if d > 1e-6),
+        "losses": sum(1 for d in deltas if d < -1e-6),
+        "ties": sum(1 for d in deltas if abs(d) <= 1e-6),
+    }
+
+
+def check_runtime_isolation() -> dict[str, Any]:
+    import src.vietmedia as vm_pkg
+
+    vm_dir = Path(next(iter(vm_pkg.__path__))).resolve()
+    with tempfile.TemporaryDirectory(prefix="vms_iso_") as td:
+        iso_root = Path(td)
+        shutil.copytree(vm_dir, iso_root / "src" / "vietmedia", ignore=shutil.ignore_patterns("__pycache__"))
+        probe = (
+            "import importlib, json, sys\n"
+            "mods = ['src.vietmedia.config','src.vietmedia.grounding','src.vietmedia.perception',"
+            "'src.vietmedia.retrieval','src.vietmedia.qa','src.vietmedia.qa.rag',"
+            "'src.vietmedia.serving.scheduler','src.vietmedia.serving.runtime',"
+            "'src.vietmedia.serving.client','src.vietmedia.serving.app']\n"
+            "for m in mods:\n"
+            "    importlib.import_module(m)\n"
+            "bad = [k for k in sys.modules if k == 'offline' or k.startswith('offline.') or k == 'apps' or k.startswith('apps.')]\n"
+            "assert not bad, f'Leaked modules: {bad}'\n"
+            "try:\n"
+            "    importlib.import_module('offline')\n"
+            "    raise AssertionError('offline unexpectedly importable')\n"
+            "except ModuleNotFoundError:\n"
+            "    pass\n"
+            "print(json.dumps({'ok': True, 'checked_modules': len(mods), 'leaked': bad}))\n"
+        )
+        env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+        env["PYTHONPATH"] = str(iso_root)
+        proc = subprocess.run([sys.executable, "-c", probe], cwd=str(iso_root), env=env, capture_output=True, text=True)
+        if proc.returncode != 0:
+            raise RuntimeError(f"Runtime isolation subprocess failed: {proc.stderr or proc.stdout}")
+        return json.loads([ln for ln in proc.stdout.splitlines() if ln.strip()][-1])
+
+
+def check_invalid_inputs() -> dict[str, bool]:
+    res = {"nfc_lowercase_norm": normalize_query_vi("  Người   Đang Đi  ") == "người đang đi"}
+    for name, arr in (
+        ("zero_norm_rejected", np.array([[0.0, 0.0]], dtype=np.float32)),
+        ("nan_rejected", np.array([[1.0, float("nan")]], dtype=np.float32)),
+        ("wrong_dim_rejected", np.array([[1.0, 0.0]], dtype=np.float32)),
+    ):
+        try:
+            validate_and_normalize_embeddings(arr, expected_dim=1152 if name == "wrong_dim_rejected" else None)
+            res[name] = False
+        except ValueError:
+            res[name] = True
+    return res
+
+
+def check_adapter_corruption_guards(lock: ReleaseLock, base_dir: Path) -> dict[str, bool]:
+    results: dict[str, bool] = {}
+    with tempfile.TemporaryDirectory(prefix="vms_corrupt_") as td:
+        tmp = Path(td)
+        for tag, spec, cfg_cls, loader_cls, err_cls in (
+            ("retrieval", lock.retrieval, RetrievalConfig, SiglipRetrievalEncoder, RetrievalAdapterError),
+            ("qa", lock.qa, QAConfig, Qwen3VLAdapter, AdapterVerificationError),
+        ):
+            src_w = (base_dir / spec.adapter.path).resolve()
+            bad_d = tmp / f"bad_{tag}"
+            bad_d.mkdir()
+            shutil.copy2(src_w.parent / "adapter_config.json", bad_d / "adapter_config.json")
+            raw = bytearray(src_w.read_bytes())
+            raw[0] ^= 0xFF
+            (bad_d / "adapter_model.safetensors").write_bytes(bytes(raw))
+            ad_bad = LoRAAdapterSpec(path=str(bad_d / "adapter_model.safetensors"), sha256=spec.adapter.sha256, base_model_id=spec.model_id)
+            cfg_b = (
+                cfg_cls(model_id=spec.model_id, model_revision=spec.model_revision, processor_revision=spec.processor_revision, adapter=ad_bad)
+                if tag == "retrieval"
+                else cfg_cls(model_id=spec.model_id, model_revision=spec.model_revision, processor_revision=spec.processor_revision, mode="qlora", adapter=ad_bad)
+            )
+            try:
+                (loader_cls(cfg_b, device="cpu") if tag == "retrieval" else loader_cls(cfg_b)).load()
+                results[f"{tag}_corrupt_weights_rejected"] = False
+            except err_cls:
+                results[f"{tag}_corrupt_weights_rejected"] = True
+
+            no_d = tmp / f"nocfg_{tag}"
+            no_d.mkdir()
+            shutil.copy2(src_w, no_d / "adapter_model.safetensors")
+            ad_n = LoRAAdapterSpec(path=str(no_d / "adapter_model.safetensors"), sha256=spec.adapter.sha256, base_model_id=spec.model_id)
+            cfg_n = (
+                cfg_cls(model_id=spec.model_id, model_revision=spec.model_revision, processor_revision=spec.processor_revision, adapter=ad_n)
+                if tag == "retrieval"
+                else cfg_cls(model_id=spec.model_id, model_revision=spec.model_revision, processor_revision=spec.processor_revision, mode="qlora", adapter=ad_n)
+            )
+            try:
+                (loader_cls(cfg_n, device="cpu") if tag == "retrieval" else loader_cls(cfg_n)).load()
+                results[f"{tag}_missing_config_rejected"] = False
+            except err_cls:
+                results[f"{tag}_missing_config_rejected"] = True
+
+        tampered = json.loads((base_dir / "release_lock.json").read_text(encoding="utf-8"))
+        tampered["retrieval"]["adapter"]["sha256"] = "0" * 64
+        bad_lp = tmp / "bad_lock.json"
+        bad_lp.write_text(json.dumps(tampered), encoding="utf-8")
+        try:
+            rt_bad = AIRuntime(ServingSettings(release_lock_path=bad_lp, release_base_dir=base_dir, ai_verify_adapter_files=True))
+            rt_bad.shutdown()
+            results["airuntime_tampered_lock_rejected"] = False
+        except ValueError:
+            results["airuntime_tampered_lock_rejected"] = True
+    return results
+
+
+def write_validation_bundle(
+    out: Path,
+    *,
+    mode: str,
+    stage: str,
+    run_id: str,
+    source_sha: str,
+    lock: ReleaseLock,
+    isolation: dict[str, Any],
+    gates: list[dict[str, Any]],
+    results: dict[str, Any],
+    perf: dict[str, Any],
+    preds: list[dict[str, Any]],
+    dataset_hashes: dict[str, str],
+    workload_seed: int,
+    elapsed_s: float,
+    torch_mod: Any,
+    extra_failure_details: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Write benchmark, predictions, performance, failure reports + SHA-256 manifest.
+
+    Overall status is strictly FAIL whenever ANY required gate has status=='FAIL'.
+    Artifact integrity (manifest PASS) never overrides a failing quality/SLO gate.
+    """
+    out.mkdir(parents=True, exist_ok=True)
+    failed_gates = [g for g in gates if g["status"] == "FAIL"]
+    not_eval_gates = [g for g in gates if g["status"] == "NOT_EVALUATED"]
+    overall_status = "FAIL" if failed_gates else "PASS"
+
+    bench_report = {
+        "schema_version": 3,
+        "kind": "production_validation_suite",
+        "mode": mode,
+        "overall_status": overall_status,
+        "scope_note": "AI runtime validation on Tesla T4; live Docker/PG/Qdrant/MinIO/Redis E2E belongs to G6.",
+        "stage": stage,
+        "run_id": run_id,
+        "release_id": lock.release_id,
+        "config_hash": lock.config_hash(),
+        "core_sha256": os.environ.get("VMS_CORE_SHA256"),
+        "dataset_hashes": dataset_hashes,
+        "workload_seed": workload_seed,
+        "cuda_visible_devices": os.environ.get("CUDA_VISIBLE_DEVICES", "all"),
+        "gpu_count": torch_mod.cuda.device_count() if torch_mod is not None else 0,
+        "gpu_name": torch_mod.cuda.get_device_name(0) if torch_mod is not None and torch_mod.cuda.is_available() else "cpu",
+        "python": platform.python_version(),
+        "torch": torch_mod.__version__ if torch_mod is not None else "unknown",
+        "thresholds": THRESHOLDS,
+        "g4_reference": G4_REF,
+        "runtime_isolation": isolation,
+        "gates": gates,
+        "results": results,
+        "elapsed_s": round(elapsed_s, 2),
+    }
+    failure_report = {
+        "schema_version": 3,
+        "kind": "production_validation_failures",
+        "mode": mode,
+        "run_id": run_id,
+        "overall_status": overall_status,
+        "workload_seed": workload_seed,
+        "dataset_hashes": dataset_hashes,
+        "failed_gate_names": [g["gate"] for g in failed_gates],
+        "not_evaluated_gate_names": [g["gate"] for g in not_eval_gates],
+        "failed_gates": failed_gates,
+        "not_evaluated_gates": not_eval_gates,
+        "failure_reasons": {g["gate"]: g.get("note") or f"actual={g['actual']} vs threshold={g['threshold']}" for g in failed_gates},
+        **(extra_failure_details or {}),
+    }
+    rp = out / "benchmark_report.json"
+    pp = out / "per_sample_predictions.jsonl"
+    mp = out / "performance_metrics.json"
+    fp = out / "failure_report.json"
+    write_json(rp, bench_report)
+    write_jsonl(pp, preds)
+    write_json(mp, {"schema_version": 3, "mode": mode, "run_id": run_id, "workload_seed": workload_seed, **perf})
+    write_json(fp, failure_report)
+    write_eval_manifest(
+        out,
+        kind="production_validation_suite",
+        stage=stage,
+        run_id=run_id,
+        source_sha256=source_sha,
+        file_paths=[rp, pp, mp, fp],
+        extra_meta={
+            "mode": mode,
+            "overall_status": overall_status,
+            "artifact_integrity_vs_quality_note": "Manifest SUCCESS confirms SHA-256 integrity only; inspect overall_status for gate result.",
+            "release_id": lock.release_id,
+            "config_hash": lock.config_hash(),
+            "core_sha256": os.environ.get("VMS_CORE_SHA256"),
+            "workload_seed": workload_seed,
+            "dataset_hashes": dataset_hashes,
+        },
+    )
+    return bench_report

@@ -133,7 +133,8 @@ def create_serving_app(settings: Any = None, *, runtime: Any = None) -> FastAPI:
                 images=imgs,
                 evidence=ev,
                 qa_mode=body.qa_mode,
-                annotated_relevant_sources={e.source_image_id for e in ev},
+                # Do NOT treat arbitrary caller-supplied evidence as ground-truth relevant sources.
+                annotated_relevant_sources=None,
             )
             return {
                 "status": resp.status,

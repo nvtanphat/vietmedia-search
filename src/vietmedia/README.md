@@ -14,5 +14,5 @@ Ranh giới phụ thuộc một chiều (khóa bằng test tự động và CI):
 | `grounding.py` | `EvidenceItem`, `QAClaim`, `GroundingAudit`, `validate_claims()`. |
 | `perception.py` | Probe metadata (`ffprobe`/OpenCV), shot boundaries, adaptive keyframes, OCR/ASR adapters (`no_audio_stream`). |
 | `retrieval/` | `engine.py` (`normalize_query_vi`, `l2_normalize`, `aggregate_frame_embeddings`, exact top-k, frame sampling), `hybrid.py` (BM25, parent dedup, RRF, routing), `siglip.py` (`SiglipRetrievalEncoder`). |
-| `qa/` | `contracts.py`, `preprocessing.py`, `pipeline.py` (`QA-S`/`QA-C0`/`QA-C1`), `qwen.py` (`Qwen3VLAdapter`). |
-| `serving/` | `runtime.py` (`ServingSettings`, `AIRuntime`, bounded queue), `client.py` (`RemoteAIRuntime`), `app.py` (single-GPU-owner FastAPI service), `requirements-gpu.txt`. |
+| `qa/` | `contracts.py`, `preprocessing.py`, `pipeline.py` (`QA-S`/`QA-C0`/`QA-C1`), `qwen.py` (`Qwen3VLAdapter`, cooperative cancel & base-instruct toggle), `rag.py` (GT-free adaptive selection, OCR-BM25 + RRF, sufficiency/verification parsers, calibrated `SelectiveAnswerPolicy`). |
+| `serving/` | `scheduler.py` (`RequestCostModel`, `DeadlineScheduler` S0/S2/S3/S4), `runtime.py` (`ServingSettings`, `AIRuntime`), `client.py` (`RemoteAIRuntime`), `app.py` (single-GPU-owner FastAPI service), `requirements-gpu.txt`. |

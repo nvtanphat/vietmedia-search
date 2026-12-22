@@ -1,0 +1,55 @@
+"""Shared modular production AI validation suite (reuses production runtime & canonical evaluators)."""
+from .common import (
+    G4_REF,
+    THRESHOLDS,
+    check_adapter_corruption_guards,
+    check_invalid_inputs,
+    check_runtime_isolation,
+    compute_paired_bootstrap_ci,
+    find_input_file,
+    gate,
+    latency_stats,
+    sha256_file,
+    write_validation_bundle,
+)
+from .profiling import run_request_cost_profiling, run_single_gpu_memory_profile
+from .rag import (
+    build_or_load_ocr_cache,
+    classify_rag_error,
+    enrich_answer_sources_from_raw,
+    run_rag_ablation_suite,
+    run_rag_regression_suite,
+)
+from .retrieval import run_full_retrieval
+from .stress import (
+    check_failure_and_cancel_controls,
+    compute_overload_metrics,
+    run_scheduler_comparison,
+    run_sustained_stress,
+)
+
+__all__ = [
+    "G4_REF",
+    "THRESHOLDS",
+    "build_or_load_ocr_cache",
+    "check_adapter_corruption_guards",
+    "check_failure_and_cancel_controls",
+    "check_invalid_inputs",
+    "check_runtime_isolation",
+    "classify_rag_error",
+    "compute_overload_metrics",
+    "compute_paired_bootstrap_ci",
+    "enrich_answer_sources_from_raw",
+    "find_input_file",
+    "gate",
+    "latency_stats",
+    "run_full_retrieval",
+    "run_rag_ablation_suite",
+    "run_rag_regression_suite",
+    "run_request_cost_profiling",
+    "run_scheduler_comparison",
+    "run_single_gpu_memory_profile",
+    "run_sustained_stress",
+    "sha256_file",
+    "write_validation_bundle",
+]

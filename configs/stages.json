@@ -31,7 +31,7 @@
       "device": "t4",
       "internet": true,
       "entrypoint": "offline/kaggle/kernels/smoke/serving.py",
-      "description": "Unified Production AI Validation Suite on T4 (VMS_VALIDATION_MODE=smoke|full_retrieval|rag_and_profile|stress)"
+      "description": "Unified Production AI Validation Suite on T4 (VMS_VALIDATION_MODE=smoke|full_retrieval|rag_ablation|rag_regression|single_t4_opt|stress)"
     },
     "qa-smoke": {
       "state": "implemented",

@@ -147,12 +147,12 @@ src/vietmedia/          # Pure production AI runtime (zero offline/training/eval
   grounding.py          # EvidenceItem, QAClaim, GroundingAudit, citation validation
   perception.py         # ffprobe/OpenCV probe, shot boundaries, adaptive keyframes, OCR/ASR adapters
   retrieval/            # engine.py, hybrid.py (BM25 + RRF + routing), siglip.py (SiglipRetrievalEncoder)
-  qa/                   # contracts.py, preprocessing.py, pipeline.py, qwen.py (Qwen3VLAdapter)
-  serving/              # runtime.py (AIRuntime + bounded queue), client.py (RemoteAIRuntime), app.py (GPU service)
+  qa/                   # contracts.py, preprocessing.py, pipeline.py, qwen.py (Qwen3VLAdapter), rag.py
+  serving/              # scheduler.py (DeadlineScheduler), runtime.py (AIRuntime), client.py, app.py
 offline/                # Strictly excluded from production Docker images via .dockerignore & COPY rules
   datasets/             # audit.py, corpus_manifest.py, qlora_corpus.py
   training/             # engine.py, qlora.py, qlora_config.py, checkpoint.py, unseen_corpus.py, retrieval_losses.py, temporal.py
-  evaluation/           # retrieval_metrics.py, retrieval_eval.py (+ assert_eval_isolation), qa_metrics.py, qa_eval.py
+  evaluation/           # retrieval_*, qa_*, validation/{common,retrieval,rag,profiling,stress}.py
   release/              # build_bundle.py (portable G4 release bundle builder/verifier)
   kaggle/               # cli.py, package_core.py, metadata.json, kernels/{ablation,baselines,evaluation,perception,smoke,training}/
 deployment/             # docker-compose.yml, override example, Dockerfile.{api,worker,web}
@@ -181,9 +181,9 @@ To start the full stack locally after preparing `.env` (copied from `.env.exampl
 ```powershell
 Copy-Item .env.example .env
 # Edit .env with strong POSTGRES_PASSWORD, VMS_S3_ACCESS_KEY, VMS_S3_SECRET_KEY, and VMS_AUTH_JWT_SECRET
-docker compose -f infra/docker-compose.yml --profile gpu up --build -d
+docker compose -f deployment/docker-compose.yml --profile gpu up --build -d
 # CPU-only API/infra smoke (ai-service disabled; /health/ready reports 503 until ai-service runs):
-docker compose -f infra/docker-compose.yml up --build -d
+docker compose -f deployment/docker-compose.yml up --build -d
 ```
 
 Secrets, `.env`, `runs/`, `data/`, `releases/`, and model weights are excluded from Git.

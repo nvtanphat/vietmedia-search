@@ -6,6 +6,8 @@ and zero silent fallback from a required LoRA adapter to the base model.
 """
 from __future__ import annotations
 
+import contextlib
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -102,32 +104,32 @@ class Qwen3VLAdapter:
         self.processor = None
         self.loaded_adapter_sha256 = None
 
-    def answer(
+    def generate_text(
         self,
-        question_vi: str,
+        *,
+        prompt: str,
         images: list[Any],
-        evidence: list[EvidenceItem],
-        qa_mode: str = "QA-S",
-        annotated_relevant_sources: set[str] | None = None,
-    ) -> QAResponse:
+        max_new_tokens: int | None = None,
+        use_adapter: bool = True,
+        cancel_event: threading.Event | None = None,
+        total_pixel_budget: int | None = None,
+    ) -> tuple[str, float, dict[str, int]]:
+        """Run single-loaded Qwen3-VL generation with optional base-instruct toggle and cooperative cancel."""
         if self.model is None or self.processor is None:
-            raise RuntimeError("Call load() before answer()")
+            raise RuntimeError("Call load() before generate_text()")
         import torch
+        from transformers import StoppingCriteria, StoppingCriteriaList
 
+        budget = total_pixel_budget if total_pixel_budget is not None else self.config.total_pixel_budget
         processed_images = preprocess_qa_images(
             images,
             dynamic_resolution=self.config.dynamic_resolution,
             max_image_side=self.config.max_image_side,
-            total_pixel_budget=self.config.total_pixel_budget,
+            total_pixel_budget=budget,
             per_image_min_pixels=self.config.per_image_min_pixels,
             per_image_max_pixels=self.config.per_image_max_pixels,
             patch_multiple=self.config.patch_multiple,
         )
-        use_option_c = self.config.response_strategy == "option_c_direct_wrapper"
-        if use_option_c:
-            prompt = f"Trả lời ngắn gọn bằng tiếng Việt dựa trên hình ảnh.\nCâu hỏi: {question_vi}"
-        else:
-            prompt = build_grounded_qa_prompt(question_vi, evidence, prompt_version=self.config.prompt_version)
         content: list[dict[str, Any]] = [{"type": "image", "image": img} for img in processed_images]
         content.append({"type": "text", "text": prompt})
         messages = [{"role": "user", "content": content}]
@@ -141,15 +143,77 @@ class Qwen3VLAdapter:
             return_tensors="pt",
         )
         inputs = {k: v.to(self.model.device) if hasattr(v, "to") else v for k, v in inputs.items()}
-        with torch.inference_mode():
-            generated = self.model.generate(
-                **inputs,
-                max_new_tokens=self.config.max_new_tokens,
-                do_sample=self.config.temperature > 0.0,
-            )
+        input_tokens = int(inputs["input_ids"].shape[-1]) if "input_ids" in inputs else 0
+        # Estimate visual token count from image_grid_thw (Qwen3-VL merges 2x2 patches).
+        visual_tokens = 0
+        if "image_grid_thw" in inputs and inputs["image_grid_thw"] is not None:
+            grid = inputs["image_grid_thw"]
+            visual_tokens = int((grid[:, 0] * grid[:, 1] * grid[:, 2]).sum().item()) // 4
+
+        stop_list = None
+        if cancel_event is not None:
+            class _EventStop(StoppingCriteria):
+                def __call__(self, input_ids: Any, scores: Any, **kwargs: Any) -> bool:
+                    return cancel_event.is_set()
+
+            stop_list = StoppingCriteriaList([_EventStop()])
+
+        ctx = (
+            self.model.disable_adapter()
+            if (not use_adapter and hasattr(self.model, "disable_adapter"))
+            else contextlib.nullcontext()
+        )
+        gen_kwargs: dict[str, Any] = {
+            **inputs,
+            "max_new_tokens": int(max_new_tokens if max_new_tokens is not None else self.config.max_new_tokens),
+            "do_sample": self.config.temperature > 0.0,
+        }
+        if stop_list is not None:
+            gen_kwargs["stopping_criteria"] = stop_list
+        with torch.inference_mode(), ctx:
+            generated = self.model.generate(**gen_kwargs)
         trimmed = [out[len(inp):] for inp, out in zip(inputs["input_ids"], generated)]
+        output_tokens = int(len(trimmed[0])) if trimmed else 0
         raw_text = self.processor.batch_decode(trimmed, skip_special_tokens=True)[0]
         latency_ms = (time.perf_counter() - t0) * 1000.0
+        token_stats = {
+            "input_tokens": input_tokens,
+            "visual_tokens": visual_tokens,
+            "output_tokens": output_tokens,
+            "total_pixels": sum(im.size[0] * im.size[1] for im in processed_images),
+        }
+        return raw_text, latency_ms, token_stats
+
+    def answer(
+        self,
+        question_vi: str,
+        images: list[Any],
+        evidence: list[EvidenceItem],
+        qa_mode: str = "QA-S",
+        annotated_relevant_sources: set[str] | None = None,
+        cancel_event: threading.Event | None = None,
+    ) -> QAResponse:
+        if self.model is None or self.processor is None:
+            raise RuntimeError("Call load() before answer()")
+        if not images or not evidence:
+            return wrap_direct_answer_as_grounded_response(
+                "",
+                evidence,
+                qa_mode=qa_mode,
+                latency_ms=0.0,
+                annotated_relevant_sources=annotated_relevant_sources,
+            )
+        use_option_c = self.config.response_strategy == "option_c_direct_wrapper"
+        if use_option_c:
+            prompt = f"Trả lời ngắn gọn bằng tiếng Việt dựa trên hình ảnh.\nCâu hỏi: {question_vi}"
+        else:
+            prompt = build_grounded_qa_prompt(question_vi, evidence, prompt_version=self.config.prompt_version)
+        raw_text, latency_ms, _ = self.generate_text(
+            prompt=prompt,
+            images=images,
+            use_adapter=True,
+            cancel_event=cancel_event,
+        )
         if use_option_c:
             return wrap_direct_answer_as_grounded_response(
                 raw_text,
