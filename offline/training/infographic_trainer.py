@@ -1,4 +1,4 @@
-"""Text-tower LoRA trainer, atomic checkpoint resume, and WiSE-FT interpolation for SigLIP-2 infographics."""
+"""Text-tower LoRA training loop for SigLIP-2 infographic retrieval fine-tuning."""
 from __future__ import annotations
 
 import json
@@ -11,20 +11,17 @@ from typing import Any, Callable
 
 import numpy as np
 
-from src.vietmedia.config import ReleaseLock, canonical_json_sha256, file_sha256
+from src.vietmedia.config import canonical_json_sha256
 from src.vietmedia.retrieval import unwrap_feature_tensor
 
-from .checkpoint import (
-    CheckpointMetadata,
-    commit_checkpoint_directory,
-    validate_resumable_checkpoint,
+from .infographic_checkpoint import (
+    restore_lora_ckpt,
+    save_lora_ckpt,
+    snapshot_vision_fingerprint,
 )
 from .infographic_data import InfographicAnchor
 from .infographic_mining import assemble_batch_candidates
 from .retrieval_losses import multi_positive_sigmoid_loss
-
-SIGLIP2_MODEL_ID = "google/siglip2-so400m-patch14-384"
-SIGLIP2_MODEL_REV = "e8e487298228002f3d8a82e0cd5c8ea9c567f57f"
 
 
 @dataclass(frozen=True)
@@ -54,164 +51,6 @@ def cosine_lr(step: int, total_steps: int, base_lr: float, warmup_ratio: float =
         return base_lr * (step / warmup)
     prog = (step - warmup) / max(1, total_steps - warmup)
     return base_lr * 0.5 * (1.0 + math.cos(math.pi * min(1.0, prog)))
-
-
-def interpolate_lora_state_dict(
-    base_state: dict[str, Any],
-    tuned_state: dict[str, Any],
-    alpha: float,
-) -> dict[str, Any]:
-    """WiSE-FT-inspired linear interpolation strictly over matching trainable LoRA tensors."""
-    if not (0.0 <= alpha <= 1.0):
-        raise ValueError(f"alpha must be in [0, 1], got {alpha}")
-    if set(base_state.keys()) != set(tuned_state.keys()):
-        missing = set(base_state.keys()) ^ set(tuned_state.keys())
-        raise ValueError(f"LoRA state_dict keys mismatch: {sorted(missing)[:5]}")
-    out: dict[str, Any] = {}
-    for k in base_state:
-        b_t, t_t = base_state[k], tuned_state[k]
-        if hasattr(b_t, "float"):
-            out[k] = ((1.0 - alpha) * b_t.float() + alpha * t_t.float()).to(b_t.dtype)
-        else:
-            out[k] = (1.0 - alpha) * b_t + alpha * t_t
-    return out
-
-
-def load_text_lora_siglip(
-    lock_path: Path,
-    *,
-    device: str,
-    adapter_dir: Path | None = None,
-    precision: str = "float32",
-) -> tuple[Any, Any, ReleaseLock, Path]:
-    """Load SigLIP-2 + locked R2_dual_lora (verified SHA-256) with vision tower 100% frozen."""
-    import torch
-    from peft import PeftModel
-    from transformers import AutoModel, AutoProcessor
-
-    lock = ReleaseLock.from_file(lock_path)
-    lock.validate(require_locked=True, verify_adapter_files=True, base_dir=lock_path.parent)
-    r2_path = lock.retrieval.adapter.verify_on_disk(lock_path.parent)
-    target_dir = adapter_dir if adapter_dir is not None else r2_path.parent
-    if adapter_dir is not None and not (adapter_dir / "adapter_model.safetensors").is_file():
-        raise FileNotFoundError(f"Adapter weights missing: {adapter_dir / 'adapter_model.safetensors'}")
-
-    dtype = torch.float16 if precision == "float16" else torch.float32
-    processor = AutoProcessor.from_pretrained(SIGLIP2_MODEL_ID, revision=SIGLIP2_MODEL_REV)
-    base = AutoModel.from_pretrained(SIGLIP2_MODEL_ID, revision=SIGLIP2_MODEL_REV, dtype=dtype).to(device)
-    model = PeftModel.from_pretrained(base, str(target_dir), is_trainable=True)
-    for name, p in model.named_parameters():
-        p.requires_grad = ("text_model" in name) and ("lora_" in name)
-    return model, processor, lock, r2_path
-
-
-def snapshot_vision_fingerprint(model: Any) -> dict[str, float]:
-    """Compute lightweight deterministic L2 norm summary of ALL vision-tower parameters."""
-    import torch
-
-    total_norm = 0.0
-    count = 0
-    with torch.inference_mode():
-        for name, p in model.named_parameters():
-            if "vision_model" in name:
-                total_norm += float(p.detach().float().pow(2).sum().item())
-                count += 1
-    return {"vision_param_tensors": count, "vision_l2_sq_sum": total_norm}
-
-
-def save_lora_ckpt(
-    ckpt_dir: Path,
-    *,
-    model: Any,
-    optimizer: Any,
-    scheduler_state: dict[str, Any],
-    rng: random.Random,
-    global_step: int,
-    epoch: int,
-    data_cursor: int,
-    exposure_count: int,
-    dataset_hash: str,
-    config_hash: str,
-    best_val_metric: float | None,
-) -> CheckpointMetadata:
-    import torch
-
-    def _writer(staging: Path) -> CheckpointMetadata:
-        adapter_dir = staging / "adapter"
-        adapter_dir.mkdir(parents=True, exist_ok=True)
-        model.save_pretrained(str(adapter_dir))
-        opt_p = staging / "optimizer.pt"
-        sch_p = staging / "scheduler.json"
-        rng_p = staging / "rng_state.pt"
-        torch.save(optimizer.state_dict(), opt_p)
-        sch_p.write_text(json.dumps(scheduler_state, indent=2) + "\n", encoding="utf-8")
-        torch.save(
-            {
-                "python_random": rng.getstate(),
-                "numpy_random": np.random.get_state(),
-                "torch_cpu": torch.get_rng_state(),
-                "torch_cuda": torch.cuda.get_rng_state_all() if torch.cuda.is_available() else [],
-            },
-            rng_p,
-        )
-        weights_rel = "adapter/adapter_model.safetensors"
-        return CheckpointMetadata(
-            checkpoint_kind="resumable_training",
-            base_model_id=SIGLIP2_MODEL_ID,
-            base_model_revision=SIGLIP2_MODEL_REV,
-            global_step=global_step,
-            epoch=epoch,
-            dataset_hash=dataset_hash,
-            config_hash=config_hash,
-            adapter_weights_file=weights_rel,
-            adapter_weights_sha256=file_sha256(staging / weights_rel),
-            optimizer_state_file="optimizer.pt",
-            optimizer_state_sha256=file_sha256(opt_p),
-            scheduler_state_file="scheduler.json",
-            scheduler_state_sha256=file_sha256(sch_p),
-            rng_state_file="rng_state.pt",
-            rng_state_sha256=file_sha256(rng_p),
-            data_cursor=data_cursor,
-            exposure_count=exposure_count,
-            best_val_metric=best_val_metric,
-        )
-
-    return commit_checkpoint_directory(ckpt_dir, _writer)
-
-
-def restore_lora_ckpt(
-    ckpt_dir: Path,
-    model: Any,
-    optimizer: Any,
-    rng: random.Random,
-    *,
-    expected_dataset_hash: str,
-    expected_config_hash: str,
-) -> CheckpointMetadata:
-    import torch
-    from safetensors.torch import load_file
-
-    meta = validate_resumable_checkpoint(ckpt_dir)
-    if meta.dataset_hash != expected_dataset_hash:
-        raise ValueError(f"Resume dataset_hash mismatch: {meta.dataset_hash} != {expected_dataset_hash}")
-    if meta.config_hash != expected_config_hash:
-        raise ValueError(f"Resume config_hash mismatch: {meta.config_hash} != {expected_config_hash}")
-
-    state = load_file(str(ckpt_dir / meta.adapter_weights_file))
-    _missing, unexpected = model.load_state_dict(state, strict=False)
-    if unexpected:
-        from peft import set_peft_model_state_dict
-
-        set_peft_model_state_dict(model, state)
-
-    optimizer.load_state_dict(torch.load(ckpt_dir / str(meta.optimizer_state_file), map_location="cpu", weights_only=False))
-    rng_payload = torch.load(ckpt_dir / str(meta.rng_state_file), map_location="cpu", weights_only=False)
-    rng.setstate(rng_payload["python_random"])
-    np.random.set_state(rng_payload["numpy_random"])
-    torch.set_rng_state(rng_payload["torch_cpu"])
-    if torch.cuda.is_available() and rng_payload.get("torch_cuda"):
-        torch.cuda.set_rng_state_all(rng_payload["torch_cuda"])
-    return meta
 
 
 def run_infographic_training(
@@ -269,17 +108,12 @@ def run_infographic_training(
     logit_scale = model.base_model.model.logit_scale
     logit_bias = model.base_model.model.logit_bias
 
-    start_micro = 1
-    opt_step = 0
-    cursor = 0
-    ms_cursor = 0
-    best_score = -1.0
+    start_micro, opt_step, cursor, ms_cursor, best_score = 1, 0, 0, 0, -1.0
     if resume_ckpt_dir is not None:
         meta = restore_lora_ckpt(
             resume_ckpt_dir, model, opt, rng, expected_dataset_hash=dataset_hash, expected_config_hash=cfg_hash
         )
-        opt_step = meta.global_step
-        cursor = meta.data_cursor
+        opt_step, cursor = meta.global_step, meta.data_cursor
         start_micro = max(1, meta.exposure_count // max(cfg.b_info, 1) + 1)
         if meta.best_val_metric is not None:
             best_score = meta.best_val_metric
@@ -317,12 +151,7 @@ def run_infographic_training(
         with torch.amp.autocast(device_type="cuda", dtype=torch.float16, enabled=(device == "cuda")):
             t_info = unwrap_feature_tensor(model.get_text_features(**inp_t))
         info_res = multi_positive_sigmoid_loss(
-            elig_tensor[v_idx],
-            t_info,
-            cand_ids,
-            [a.anchor_id for a in batch_anc],
-            logit_scale,
-            logit_bias,
+            elig_tensor[v_idx], t_info, cand_ids, [a.anchor_id for a in batch_anc], logit_scale, logit_bias,
             pos_mask_override=torch.from_numpy(pos_np).to(device),
             ignore_mask=torch.from_numpy(ign_np).to(device),
             balance_pos_neg=cfg.balance_pn,
@@ -337,8 +166,7 @@ def run_infographic_training(
         ms_res = multi_positive_sigmoid_loss(
             ms_tr_tensor[mv_idx], t_ms, ms_vids, [v for v, _ in ms_batch], logit_scale, logit_bias
         )
-        tot = info_res["loss"] + cfg.replay_w * ms_res["loss"]
-        return tot, {
+        return info_res["loss"] + cfg.replay_w * ms_res["loss"], {
             "info": float(info_res["loss"].item()),
             "msvd": float(ms_res["loss"].item()),
             "pos": info_res["pos_count"],
@@ -360,20 +188,11 @@ def run_infographic_training(
         ms_cursor += cfg.b_msvd
 
         if cfg.mode == "smoke" and micro == 4:
-            # Snapshot RNG state strictly BEFORE candidate sampling so recheck reproduces exact batch.
             save_lora_ckpt(
-                smoke_ckpt_dir,
-                model=model,
-                optimizer=opt,
-                scheduler_state={"opt_step": opt_step, "ms_cursor": ms_cursor},
-                rng=rng,
-                global_step=opt_step,
-                epoch=1,
-                data_cursor=cursor,
-                exposure_count=micro * cfg.b_info,
-                dataset_hash=dataset_hash,
-                config_hash=cfg_hash,
-                best_val_metric=None,
+                smoke_ckpt_dir, model=model, optimizer=opt,
+                scheduler_state={"opt_step": opt_step, "ms_cursor": ms_cursor}, rng=rng,
+                global_step=opt_step, epoch=1, data_cursor=cursor, exposure_count=micro * cfg.b_info,
+                dataset_hash=dataset_hash, config_hash=cfg_hash, best_val_metric=None,
             )
             saved_rng_state = rng.getstate()
             loss_raw, info = _run_micro(b_anc, b_ms)
@@ -435,18 +254,10 @@ def run_infographic_training(
 
     if cfg.mode != "smoke":
         save_lora_ckpt(
-            out_dir / "final_resumable_ckpt",
-            model=model,
-            optimizer=opt,
-            scheduler_state={"opt_step": opt_step, "ms_cursor": ms_cursor},
-            rng=rng,
-            global_step=opt_step,
-            epoch=cfg.epochs,
-            data_cursor=cursor,
-            exposure_count=total_micro_steps * cfg.b_info,
-            dataset_hash=dataset_hash,
-            config_hash=cfg_hash,
-            best_val_metric=round(best_score, 6),
+            out_dir / "final_resumable_ckpt", model=model, optimizer=opt,
+            scheduler_state={"opt_step": opt_step, "ms_cursor": ms_cursor}, rng=rng,
+            global_step=opt_step, epoch=cfg.epochs, data_cursor=cursor, exposure_count=total_micro_steps * cfg.b_info,
+            dataset_hash=dataset_hash, config_hash=cfg_hash, best_val_metric=round(best_score, 6),
         )
 
     return {

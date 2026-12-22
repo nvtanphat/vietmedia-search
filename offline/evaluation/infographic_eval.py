@@ -8,7 +8,7 @@ from typing import Any
 import numpy as np
 
 from offline.evaluation import compute_similarity_matrix, evaluate_rankings, score_qa_prediction, summarize_qa_predictions
-from offline.training.infographic_trainer import interpolate_lora_state_dict
+from offline.training.infographic_checkpoint import interpolate_lora_state_dict
 from src.vietmedia.grounding import EvidenceItem
 from src.vietmedia.qa import wrap_direct_answer_as_grounded_response
 from src.vietmedia.retrieval import (

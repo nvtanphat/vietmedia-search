@@ -19,7 +19,7 @@ from offline.training.infographic_mining import (
     mine_lexical_hard_negatives,
     mine_semantic_hard_negatives,
 )
-from offline.training.infographic_trainer import interpolate_lora_state_dict
+from offline.training.infographic_checkpoint import interpolate_lora_state_dict
 from offline.training.retrieval_losses import multi_positive_sigmoid_loss
 from src.vietmedia.qa import build_ocr_bm25_index
 

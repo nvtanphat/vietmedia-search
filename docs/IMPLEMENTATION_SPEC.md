@@ -1,7 +1,7 @@
 # VietMedia Search — Technical & Production Implementation Specification (v2.2)
 
 > **Release lock (immutable G4 baseline):** `configs/releases/release_lock.json` (`vms-v2.1-g4-locked-fullcorpus-16119`, **G4 PASS**).
-> **Current stage:** G5 complete / AI validation & serving hardening in progress; **G6 (live Docker / PostgreSQL / Qdrant / MinIO / Redis E2E) NOT started**.
+> **Current stage:** Native Production E2E (no Docker) verified on Kaggle Tesla T4 (`ee9693cde8c444de`: Functional **PASS**, Security **PASS**, Performance **PASS**, AI Quality **FAIL** on locked ViInfographicVQA thresholds, Overall **FAIL**); **G6 (live Docker Compose deployment) NOT started**.
 > **Scope policy:** Open-weight local models only (`google/siglip2-so400m-patch14-384` + `Qwen/Qwen3-VL-8B-Instruct`); zero paid LLM APIs, zero fourth dataset, zero fine-tuning in validation phase.
 
 ---
@@ -53,7 +53,7 @@ flowchart TD
 
 ### 2.1 Repository Layout
 
-- **`apps/api/`** — FastAPI `/v1/*` routes, scrypt/JWT auth (`users`, `0002_auth_users_and_outbox_leases`), atomic fenced job claiming/lease recovery/outbox dispatch, multi-generation Qdrant/MinIO/DB purge (`owner_token = "{job_id}:{attempt}"`), batched `Asset`/`Segment` reads, `EmbeddingRef.point_id` authoritative search filter.
+- **`apps/api/`** — FastAPI `/v1/*` routes, scrypt/JWT auth (`users`, `0002_auth_outbox_leases`), atomic fenced job claiming/lease recovery/outbox dispatch, multi-generation Qdrant/MinIO/DB purge (`owner_token = "{job_id}:{attempt}"`), batched `Asset`/`Segment` reads, `EmbeddingRef.point_id` authoritative search filter.
 - **`apps/worker/`** — Thin CPU-only Celery worker delegating GPU calls to `ai-service` via `RemoteAIRuntime`.
 - **`apps/web/`** — Next.js `15.5.12` + React `19` + TypeScript studio UI with locked `package-lock.json`.
 - **`src/vietmedia/`** — Pure production AI runtime (zero `offline/` or `apps/` imports):
@@ -71,7 +71,7 @@ flowchart TD
   - `kaggle/` — Thin CLI controller (`cli.py`), deterministic core packager (`package_core.py`), unified validation entrypoint (`kernels/smoke/serving.py`).
 - **`deployment/`** — `Dockerfile.{api,worker,web}` (`worker --target gpu` uses `nvidia/cuda:12.6.3-runtime-ubuntu24.04`, Python 3.12 `/opt/venv`), `docker-compose.yml`.
 - **`configs/`** — `stages.json`, `models.json`, `datasets.plan.json`, `releases/release_lock.json`.
-- **`tests/`** — `unit/{ai,data,infra}/` and `integration/` (`117+` automated tests).
+- **`tests/`** — `unit/{ai,data,infra}/` and `integration/` (`142` automated tests).
 
 ---
 
@@ -327,6 +327,31 @@ Initialized strictly from locked `SigLIP-2 SO400M + R2_dual_lora` (`ba3d0cee...`
   - **Selective answering (`A2_full`, `df15c3d9...`):** Virtually unchanged on `E0` vs `E2` (`dev_60`: `cov=0.9833, ref=0.6875, AURC=0.2875/0.2878, ECE=0.3320/0.3322`; `frozen_50`: `cov=0.9800, ref=0.9000, AURC=0.2634/0.2721, ECE=0.3377/0.3380`). `refit_a2_e2` on `dev_60` improved `AURC=0.1262 / ECE=0.2347` but dropped `cov=0.7500 < 0.85` — rejected.
   - **Honest `FAIL` gates & release decision:** `viinfo_frozen50_e2_evidence_recall5=0.8567` (`< 0.90`), `viinfo_frozen50_e2_rrf_rag_anls=0.5804` (`< 0.68`), and `single_gpu_peak_vram_reserved_ratio=0.9061` (`> 0.90` in this multi-model diagnostic run; dual-loaded allocated memory was `8,495.8 MB = 56.97%`). **Production default remains `E0` (`R2_dual_lora`, `ba3d0cee...`) + `r1_ocr_bm25` `fixed_k3`** (`vms-runtime-v1-dev60-locked`); **`E2` remains unpromoted candidate**. Latency (T4): uncached retrieval `P50=50.16 ms / P95=56.48 ms`, warm `P50=6.02 ms / P95=6.54 ms`.
 
+## 6.9 Final Code Cleanup & Live Native Production E2E (`ee9693cde8c444de`, NO Docker)
+
+### A. Final Code Cleanup & Real Bugs Fixed Before/During E2E
+
+- **Shared selective-answering helpers (zero duplication):** Extracted `build_selective_signal(...)` in `src/vietmedia/qa/rag.py` and `AIRuntime.verify_evidence_labels(...)` in `src/vietmedia/serving/runtime.py`, reused by both `offline/evaluation/validation/rag.py` and `parity_helpers.py`.
+- **Module splits:** Split `offline/evaluation/validation/parity.py` (`711 → 347` lines) + `parity_helpers.py` (`306` lines) and `offline/training/infographic_trainer.py` (`467 → 278` lines) + `infographic_checkpoint.py` (`178` lines). Kept `E0` production default, `E2` unpromoted candidate, and immutable `release_lock.json`.
+- **Real production bugs caught & fixed by native E2E runs (`ca66917d`, `916257fd`, `b444074e`, `05b3dfda`):**
+  1. **PostgreSQL migration length (`916257fd7f6944c1`):** Renamed revision `0002_auth_users_and_outbox_leases` (33 chars > PG `alembic_version.version_num VARCHAR(32)`) to `0002_auth_outbox_leases` (22 chars).
+  2. **MinIO `DeleteObjects` `MissingContentMD5` (`b444074e673f432e`):** Configured `request_checksum_calculation="when_required"` and switched `ObjectStore.delete_prefix` (`apps/api/storage/s3.py`) to per-key `delete_object` for compatibility across `botocore >= 1.36` and MinIO `RELEASE.2024-12-18`.
+  3. **Delete job fence release on error (`b444074e673f432e`):** Added `except Exception` calling `fail_job_fenced(...)` in `apps/worker/tasks.py:delete_asset_purge_task`.
+  4. **Cold-start model preload (`b444074e673f432e`):** Added optional `VMS_AI_PRELOAD_MODELS` (default `false`) in `ServingSettings` + `create_serving_app` lifespan so `ai-service` loads and verifies both locked models/adapters before serving traffic (`native_services.py` enables it).
+  5. **Test harness fixes (`05b3dfdaa98e4678`):** Accepted `403/404` for non-member cross-workspace denial (`require_workspace_role` returns `404` to prevent UUID enumeration), enabled `ImageFile.LOAD_TRUNCATED_IMAGES = True` in the ANN gallery encoder, and stopped `_wait_job` from returning early on `FAILED_RETRYABLE`.
+
+### B. Full Native Production E2E (`ee9693cde8c444de`, `1× Tesla T4`, `1,961.31s`, `error_traces=[]`, SHA-256 verified)
+
+Stack: real native PostgreSQL 16, Redis, Qdrant `v1.12.4` (`qdrant-client==1.12.2`), MinIO `RELEASE.2024-12-18T13-15-44Z`, Celery worker (`-Q cpu`) + beat, FastAPI (`:8000`, CPU), and `ai-service` (`:8100`, sole GPU owner, `VMS_AI_PRELOAD_MODELS=true`). Production root `/tmp/vms_e2e_app` excluded `offline/` completely.
+
+| Domain | Status | Verified Results |
+|---|---|---|
+| **Functional** | **`PASS` (9/9)** | J1 auth/workspaces (`201/200`); J2 upload checksum + dedup (`32`, `dup_replay_ok=true`); J3 async Celery/EasyOCR/Qdrant (`32/32 READY`); `dup_refs=0`, `ocr_rows=22`; J4 Vietnamese image/video search (`5` & `4` hits); J5/J6 `QA-S` (`10/10`), `RAG QA-C0` (`5/5`), empty-workspace refusal; adapter integrity & parity (`ret_active=true` `ba3d0cee...`, `qa_active=true` `7a76c467...`); J7 reindex/retry/API restart (`READY/READY/true`); J8 delete/purge (`READY`, `qdrant_orphans=0`, `pg_orphan_refs=0`). |
+| **Security** | **`PASS` (3/3)** | Internal token required (`401`); bad password rejected (`401`); J9 cross-workspace isolation (`404` on `get_asset`/`search`/`qa`/`delete`, `ws_b_search_empty=true`). |
+| **Performance** | **`PASS` (7/7)** | Warm HTTP search `P95=27.09 ms` (`≤ 500 ms`); `QA-S c=1` HTTP `P95=8,922.21 ms` (`≤ 15,000 ms`); 15-min `c=4` mixed stress **`332/332` (`100.0%`, `0` errors; search `265` `P95=113.68 ms`, RAG `QA-C0`+`a2_full` `67` `P95=17,057.95 ms`)**; peak VRAM `10,705 / 15,360 MB` (`69.69% ≤ 90%`); GPU mem growth `4.12%` (`≤ 5%`); shutdown freed `100.0%` (`0 MB` remaining `≥ 95%`). |
+| **AI Quality** | **`FAIL` (5/7)** | Live Qdrant **`ANN Recall@10=1.0000`** (`≥ 0.98`, full `2,001` OpenViIC images / `200` queries); `schema_validity=1.0`, `citation_reference_validity=1.0`; carried `frozen_a2_on_E0` `frozen_50` coverage `0.9800` (`≥ 0.85`), refusal `0.9000` (`≥ 0.90`; `dev_60` refusal `0.6875`). **Strict FAILs (carried from full `efbf4f5d957c4687`):** `viinfo_evidence_recall5=0.8267` (`E0`; candidate `E2=0.8567`) `< 0.90`, `viinfo_rag_anls=0.5704` (`R1_ocr_bm25`; `R2_E0=0.5718`, candidate `R2_E2=0.5804`) `< 0.68`. |
+| **Overall** | **`FAIL`** | Infrastructure, security, parity, and T4 performance are **PASS**; overall remains honestly **FAIL** solely due to the two locked ViInfographicVQA quality thresholds. |
+
 ---
 
 ## 7. Acceptance Thresholds (Pre-Declared, Immutable)
@@ -354,6 +379,6 @@ Initialized strictly from locked `SigLIP-2 SO400M + R2_dual_lora` (`ba3d0cee...`
 
 ## 8. Remaining Scope Before G6
 
-- Live Docker Compose startup (`deployment/docker-compose.yml --profile gpu`).
-- Live PostgreSQL / Qdrant HNSW (`ann_recall10_vs_exact`) / MinIO / Redis E2E upload, ingest, search, delete/purge, reindex, and auth tests.
+- Live Docker Compose startup (`deployment/docker-compose.yml --profile gpu`) and container smoke validation.
 - Claim-level semantic grounding evaluation requires human claim-span annotations (`NOT_EVALUATED` until annotated).
+- Addressing the two unmet ViInfographicVQA quality gates (`Evidence R@5 < 0.90`, `RAG ANLS < 0.68`) requires future data/training/architecture work beyond the locked G4 scope.

@@ -31,13 +31,19 @@ class ObjectStore:
         import boto3
         from botocore.config import Config
 
+        cfg_kwargs: dict[str, Any] = {"signature_version": "s3v4", "s3": {"addressing_style": "path"}}
+        try:
+            # botocore >= 1.36 defaults to CRC32 and omits Content-Md5 required by MinIO DeleteObjects.
+            cfg = Config(**cfg_kwargs, request_checksum_calculation="when_required", response_checksum_validation="when_required")
+        except TypeError:
+            cfg = Config(**cfg_kwargs)
         return boto3.client(
             "s3",
             endpoint_url=endpoint_url,
             aws_access_key_id=self.settings.s3_access_key,
             aws_secret_access_key=self.settings.s3_secret_key,
             region_name=self.settings.s3_region,
-            config=Config(signature_version="s3v4", s3={"addressing_style": "path"}),
+            config=cfg,
         )
 
     @property
@@ -88,10 +94,10 @@ class ObjectStore:
         deleted = 0
         paginator = self.internal.get_paginator("list_objects_v2")
         for page in paginator.paginate(Bucket=self.settings.s3_bucket, Prefix=prefix):
-            objs = [{"Key": o["Key"]} for o in page.get("Contents", [])]
-            if objs:
-                self.internal.delete_objects(Bucket=self.settings.s3_bucket, Delete={"Objects": objs})
-                deleted += len(objs)
+            for obj in page.get("Contents", []):
+                # Use per-key DeleteObject to avoid botocore>=1.36 CRC32 vs MinIO Content-Md5 mismatch on DeleteObjects.
+                self.internal.delete_object(Bucket=self.settings.s3_bucket, Key=obj["Key"])
+                deleted += 1
         return deleted
 
     def healthcheck(self) -> bool:

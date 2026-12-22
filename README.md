@@ -7,7 +7,7 @@
 
 Vietnamese multimodal media retrieval (text-to-image, image-to-text, clip-level text-to-video) and grounded infographic Visual QA powered by open-weight local models running on a single NVIDIA Tesla T4 (16 GB VRAM).
 
-> **Release status:** AI Core frozen on **`E0` (`R2_dual_lora`, `ba3d0cee...`)** + **`FullCorpus_final` (`7a76c467...`)** with versioned runtime policy **`vms-runtime-v1-dev60-locked`** (`r1_ocr_bm25` `fixed_k3`, Kaggle T4 regression `ecfe9ba07e944ec4` **11/11 PASS**, `E0 vs E2` parity audit `efbf4f5d957c4687` **all parity/activation/API/non-regression gates PASS**). Infographic candidate **`E2`** (`88334f52...`, `raw_data_sha256=ae7e9a9d...`) remains **unpromoted** because `ViInfographicVQA` gates remain unmet (`R@5=0.8567 < 0.90`, `RAG ANLS=0.5804 < 0.68`) and `R1_ocr_bm25` still wins on `dev_60` (`0.6319` vs `0.6023`). **G5** backend, frontend, Docker, and CI artifacts are ready; **G6** (live local Docker end-to-end validation) has not yet been executed.
+> **Release status:** AI Core frozen on **`E0` (`R2_dual_lora`, `ba3d0cee...`)** + **`FullCorpus_final` (`7a76c467...`)** with versioned runtime policy **`vms-runtime-v1-dev60-locked`** (`r1_ocr_bm25` `fixed_k3`). Native Production E2E without Docker on Kaggle Tesla T4 (**`ee9693cde8c444de`**, `1,961.31s`, real PostgreSQL 16 + Redis + Qdrant v1.12.4 + MinIO + Celery + FastAPI + `ai-service`, **0 errors**, SHA-256 manifest verified): **Functional `PASS` (9/9)**, **Security `PASS` (3/3)**, **Performance `PASS` (7/7)**, **AI Quality `FAIL` (5/7 — carried `ViInfographicVQA` `R@5=0.8267 < 0.90`, `RAG ANLS=0.5704 < 0.68`)**, **Overall `FAIL`**. Infographic candidate **`E2`** (`88334f52...`, `raw_data_sha256=ae7e9a9d...`) remains **unpromoted**. **G6** (live local Docker Compose deployment) has not yet been executed.
 
 ---
 
@@ -55,8 +55,8 @@ flowchart TD
 | **G2** | Baselines | **PASS** | OpenViIC dev (`2,006` imgs / `9,976` queries) and MSVD-Vi dev (`188` clips / `940` queries). |
 | **G3** | Ablations & FT | **PASS** | Locked `R2_dual_lora` (`MSVD-Vi` dev `R@1=0.6489`, `+13.40 pp`) and `FullCorpus_final` (`16,119` QA, `val_300` paper ANLS `0.7050`, `-17.4%` latency); `ExpA_final` kept as rollback. |
 | **G4** | Frozen test & lock | **PASS** | `MSVD-Vi` `R@1=0.6720`; `OpenViIC` zero-shot T2I `R@1=0.3949` / I2T `R@1=0.5842`; `ViInfographicVQA` frozen `50`-item QA ANLS `0.7447`. Immutable `release_lock.json` sealed. |
-| **G5** | Production stack | **SOURCE READY** | FastAPI, Celery worker, Next.js UI, Docker Compose, CI (4/4 green), and focused T4 parity regression (`ecfe9ba07e944ec4`, 11/11 PASS) complete. |
-| **G6** | Live Docker E2E | **PENDING** | Live local deployment (`--profile gpu`), Qdrant HNSW `ann_recall10_vs_exact`, upload/ingest/search/QA/purge, and security checks. |
+| **G5** | Production stack | **NATIVE E2E PASS** *(AI Quality FAIL)* | Backend, Celery, Next.js, Docker, CI, parity (`ecfe9ba07e944ec4`), and live no-Docker E2E (`ee9693cde8c444de`: Functional/Security/Perf **PASS**, live Qdrant `ANN R@10=1.0000`, `332/332` 15-min `c=4` stress). |
+| **G6** | Live Docker E2E | **PENDING** | Live local deployment (`--profile gpu`) via Docker Compose has not yet been executed. |
 
 ---
 
@@ -118,6 +118,7 @@ All revisions and checksums are pinned in [configs/models.json](configs/models.j
 
 - **Sustained `S3` vs `S2` stress (`0332c36bfabc4de2` vs `f20947f8bfd747df`, `≥ 1,050s`, `0` timeouts / `0` failures):** `S3` (`cost_aware_deadline`) outperformed `S2` on `c ≤ 4` (`228/228` vs `212/212`, `100%`), `closed_c16` (`0.7167` vs `0.5500 rps`, `+30.3%`), `open_loop` (`0.6444` vs `0.5778 rps`, `+11.5%`), and memory growth (`1.42%` vs `1.88%`).
 - **Final parity regression (`ecfe9ba07e944ec4`, `388.86s`, `manifest_ok=True` `4/4` SHA-256, `11/11` gates `PASS`):** verified fail-closed `RuntimePolicy`, UUID-free OCR-BM25 parity (`0/12`), real `top1_visual`/`visual_margin`/`mean_logprob` propagation (`12/12` features), end-to-end `latency_ms` incl. verify (`avg 9,336.5 ms` incl. `4,164.0 ms` verify), exact processor token estimation (`delta=0`), peak reserved VRAM `70.03%`, real GPU OOM recovery, `0` slot leaks, and `99.78%` shutdown cleanup (`8,508.7 → 18.3 MB`).
+- **Live Native Production E2E (`ee9693cde8c444de`, `1,961.31s`, NO Docker, ZERO mocks, `error_traces=[]`):** real PostgreSQL 16 (`0001` + `0002_auth_outbox_leases`), Redis, Qdrant `v1.12.4`, MinIO, Celery `-Q cpu`, FastAPI (`:8000`), and `ai-service` (`:8100`, `VMS_AI_PRELOAD_MODELS=true`). **Functional `PASS` (9/9)**, **Security `PASS` (3/3, cross-ws `404` non-enumeration)**, **Performance `PASS` (7/7: warm search `P95=27.09 ms`, QA-S `c=1` `P95=8,922.21 ms`, 15-min `c=4` stress `332/332 = 100.0%`, peak VRAM `69.69%`, mem growth `4.12%`, shutdown freed `100.0%`)**, live Qdrant **`ANN Recall@10=1.0000`** (`2,001` OpenViIC images / `200` queries), **AI Quality `FAIL` (5/7 — carried `R@5=0.8267 < 0.90`, `RAG ANLS=0.5704 < 0.68`)**.
 
 ---
 
@@ -156,7 +157,7 @@ offline/        # Excluded from production Docker images via .dockerignore & COP
   kaggle/       # Thin CLI controller, deterministic core packager, Kaggle entrypoints
 configs/        # models.json, datasets.plan.json, stages.json, releases/{release_lock,runtime_policy}.json
 deployment/     # docker-compose.yml, Dockerfile.{api,worker,web}
-tests/          # unit/{ai,data,infra}/ and integration/ (134 automated tests)
+tests/          # unit/{ai,data,infra}/ and integration/ (142 automated tests)
 docs/           # Technical specification and architecture notes
 ```
 
@@ -209,7 +210,7 @@ python offline/kaggle/cli.py push runs/<run_id> --timeout 3600
 - **Frozen QA test scope:** `frozen_qa.json` covers `50` items (`25` single + `25` multi), not the full `2,010`-item official `ViInfographicVQA` test split.
 - **Unannotated semantic grounding:** `ViInfographicVQA` lacks claim-level evidence span annotations, so `semantic_claim_support_status` is reported explicitly as `unannotated_not_evaluated`.
 - **Silent videos in `MSVD-Vi`:** clips contain no audio streams; Vietnamese ASR is structurally implemented but not benchmarked for WER.
-- **Pending G6 live validation:** Live Docker GPU deployment and Qdrant HNSW `ann_recall10_vs_exact` remain to be executed in G6.
+- **Pending G6 Docker deployment:** Native (no-Docker) E2E and live Qdrant `ANN Recall@10=1.0000` passed in `ee9693cde8c444de`; live Docker Compose GPU deployment (`deployment/docker-compose.yml --profile gpu`) remains pending for G6.
 
 ---
 

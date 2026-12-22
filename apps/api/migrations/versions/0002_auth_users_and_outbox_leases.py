@@ -1,6 +1,6 @@
 """Add users table for local credential auth and outbox lease columns for reliable dispatch.
 
-Revision ID: 0002_auth_users_and_outbox_leases
+Revision ID: 0002_auth_outbox_leases
 Revises: 0001_initial_schema
 Create Date: 2026-12-22
 """
@@ -9,7 +9,7 @@ from __future__ import annotations
 import sqlalchemy as sa
 from alembic import op
 
-revision = "0002_auth_users_and_outbox_leases"
+revision = "0002_auth_outbox_leases"
 down_revision = "0001_initial_schema"
 branch_labels = None
 depends_on = None

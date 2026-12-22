@@ -29,17 +29,14 @@ from src.vietmedia.config import ReleaseLock, RuntimePolicy, canonical_json_sha2
 from src.vietmedia.grounding import EvidenceCandidate, EvidenceItem
 from src.vietmedia.qa import (
     SelectiveAnswerPolicy,
-    build_answer_verification_prompt,
     build_ocr_bm25_index,
-    build_sufficiency_prompt,
+    build_selective_signal,
     compute_ece_and_brier,
     compute_ocr_token_overlap,
     compute_risk_coverage,
     fit_conformal_risk_threshold,
     hybrid_retrieve_rrf,
     is_multi_image_query_cue,
-    parse_sufficiency_label,
-    parse_verification_label,
     select_evidence_adaptive,
     wrap_direct_answer_as_grounded_response,
 )
@@ -482,46 +479,26 @@ def _collect_verification_signals(
                 Image.open(path_by_rel[c.source_id] if c.source_id in path_by_rel else qa_root / c.source_id).convert("RGB")
                 for c in cands
             ]
-            raw_s, lat_s, _ = rt.generate_auxiliary_text(
-                prompt=build_sufficiency_prompt(it["question"], ocrs),
+            suff_lbl, ver_lbl, lat_s, lat_v = rt.verify_evidence_labels(
+                question_vi=it["question"],
+                candidate_answer=pred_row["pred_answer"],
                 images=imgs,
-                max_new_tokens=8,
-                use_adapter=False,
-                total_pixel_budget=800_000,
+                ocr_snippets=ocrs,
             )
-            suff_lbl = parse_sufficiency_label(raw_s)
             a1_lats.append(lat_s)
-
-            raw_v, lat_v, _ = rt.generate_auxiliary_text(
-                prompt=build_answer_verification_prompt(it["question"], pred_row["pred_answer"]),
-                images=imgs,
-                max_new_tokens=8,
-                use_adapter=False,
-                total_pixel_budget=800_000,
-            )
-            ver_lbl = parse_verification_label(raw_v)
             a2_lats.append(lat_v)
 
         top1_v, margin_v = vis_top1_by_q[idx]
-        ocr_ov = max((compute_ocr_token_overlap(it["question"], o) for o in ocrs), default=0.0)
-        agree = round(0.5 * float(suff_lbl == "sufficient") + 0.5 * float(ver_lbl == "supported"), 4)
-        src_cov = round(min(1.0, len({c.source_id for c in cands}) / 2.0), 4)
-        signals.append(
-            {
-                "question_id": str(it["question_id"]),
-                "top1_visual": round(top1_v, 4),
-                "visual_margin": round(margin_v, 4),
-                "bm25_top1": round(bm25_top1_by_q[idx], 4),
-                "ocr_overlap": ocr_ov,
-                "mean_logprob": pred_row.get("mean_logprob"),
-                "evidence_agreement": agree,
-                "source_coverage": src_cov,
-                "sufficiency_label": suff_lbl,
-                "verification_label": ver_lbl,
-                "a1_latency_ms": round(lat_s, 1),
-                "a2_latency_ms": round(lat_v, 1),
-            }
+        sig = build_selective_signal(
+            question_vi=it["question"],
+            ocr_snippets=ocrs,
+            retrieval_signals={"top1_visual": top1_v, "visual_margin": margin_v, "bm25_top1": bm25_top1_by_q[idx]},
+            source_count=len({c.source_id for c in cands}),
+            mean_logprob=pred_row.get("mean_logprob"),
+            sufficiency_label=suff_lbl,
+            verification_label=ver_lbl,
         )
+        signals.append({"question_id": str(it["question_id"]), **sig, "a1_latency_ms": round(lat_s, 1), "a2_latency_ms": round(lat_v, 1)})
     return signals, a1_lats, a2_lats
 
 

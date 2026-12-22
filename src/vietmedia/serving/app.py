@@ -74,6 +74,11 @@ def create_serving_app(settings: Any = None, *, runtime: Any = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
+        if getattr(cfg, "ai_preload_models", False) and getattr(cfg, "ai_enable_local_load", False):
+            rt = app.state.runtime
+            if rt is not None and hasattr(rt, "retrieval_encoder") and hasattr(rt, "qa_adapter"):
+                rt.retrieval_encoder()
+                rt.qa_adapter()
         yield
         if app.state.runtime is not None and hasattr(app.state.runtime, "shutdown"):
             app.state.runtime.shutdown()

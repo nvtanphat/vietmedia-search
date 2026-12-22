@@ -29,8 +29,8 @@ from src.vietmedia.qa import (
     SelectiveAnswerPolicy,
     VisionGridSpec,
     build_answer_verification_prompt,
+    build_selective_signal,
     build_sufficiency_prompt,
-    compute_ocr_token_overlap,
     parse_sufficiency_label,
     parse_verification_label,
     wrap_direct_answer_as_grounded_response,
@@ -74,6 +74,7 @@ class ServingSettings:
     ai_anti_starvation_max_retrieval: int = 4
     ai_verify_adapter_files: bool = True
     ai_enable_local_load: bool = True
+    ai_preload_models: bool = False
 
     @classmethod
     def from_env(cls) -> "ServingSettings":
@@ -92,6 +93,7 @@ class ServingSettings:
             ai_anti_starvation_max_retrieval=int(os.environ.get("VMS_AI_ANTI_STARVATION_MAX_RETRIEVAL", "4")),
             ai_verify_adapter_files=os.environ.get("VMS_AI_VERIFY_ADAPTER_FILES", "true").lower() not in ("0", "false", "no"),
             ai_enable_local_load=os.environ.get("VMS_AI_ENABLE_LOCAL_LOAD", "true").lower() not in ("0", "false", "no"),
+            ai_preload_models=os.environ.get("VMS_AI_PRELOAD_MODELS", "false").lower() in ("1", "true", "yes"),
         )
 
 
@@ -473,6 +475,33 @@ class AIRuntime:
             offered_at=offered_at,
         )
 
+    def verify_evidence_labels(
+        self,
+        *,
+        question_vi: str,
+        candidate_answer: str,
+        images: list[Any],
+        ocr_snippets: list[str],
+    ) -> tuple[str, str, float, float]:
+        """Run canonical base-model sufficiency + verification checks reusing loaded Qwen3-VL."""
+        if not images:
+            return "unknown", "unknown", 0.0, 0.0
+        raw_s, lat_s, _ = self.generate_auxiliary_text(
+            prompt=build_sufficiency_prompt(question_vi, ocr_snippets),
+            images=images,
+            max_new_tokens=8,
+            use_adapter=False,
+            total_pixel_budget=800_000,
+        )
+        raw_v, lat_v, _ = self.generate_auxiliary_text(
+            prompt=build_answer_verification_prompt(question_vi, candidate_answer),
+            images=images,
+            max_new_tokens=8,
+            use_adapter=False,
+            total_pixel_budget=800_000,
+        )
+        return parse_sufficiency_label(raw_s), parse_verification_label(raw_v), float(lat_s), float(lat_v)
+
     def evaluate_selective_gate(
         self,
         *,
@@ -482,45 +511,32 @@ class AIRuntime:
         ocr_snippets: list[str],
         retrieval_signals: dict[str, Any],
         mean_logprob: float | None = None,
+        precomputed_labels: tuple[str, str] | None = None,
     ) -> dict[str, Any]:
         """Run versioned A2 selective answering gate directly inside production runtime."""
         if self.selective_policy is None:
             return {"enabled": False, "should_answer": True, "score": 1.0, "threshold": 0.0, "verify_latency_ms": 0.0}
         variant = str((self.runtime_policy.selective if self.runtime_policy else {}).get("variant", "a2_full"))
-        suff_lbl = "unknown"
-        ver_lbl = "unknown"
-        lat_s = 0.0
-        lat_v = 0.0
-        if variant != "a2_fast" and images:
-            raw_s, lat_s, _ = self.generate_auxiliary_text(
-                prompt=build_sufficiency_prompt(question_vi, ocr_snippets),
+        suff_lbl, ver_lbl, lat_s, lat_v = "unknown", "unknown", 0.0, 0.0
+        if precomputed_labels is not None:
+            suff_lbl, ver_lbl = precomputed_labels
+        elif variant != "a2_fast" and images:
+            suff_lbl, ver_lbl, lat_s, lat_v = self.verify_evidence_labels(
+                question_vi=question_vi,
+                candidate_answer=candidate_answer,
                 images=images,
-                max_new_tokens=8,
-                use_adapter=False,
-                total_pixel_budget=800_000,
+                ocr_snippets=ocr_snippets,
             )
-            suff_lbl = parse_sufficiency_label(raw_s)
-            raw_v, lat_v, _ = self.generate_auxiliary_text(
-                prompt=build_answer_verification_prompt(question_vi, candidate_answer),
-                images=images,
-                max_new_tokens=8,
-                use_adapter=False,
-                total_pixel_budget=800_000,
-            )
-            ver_lbl = parse_verification_label(raw_v)
         verify_latency_ms = round(float(lat_s) + float(lat_v), 2)
-        ocr_ov = max((compute_ocr_token_overlap(question_vi, o) for o in ocr_snippets), default=0.0)
-        signal = {
-            "top1_visual": float(retrieval_signals.get("top1_visual", 0.0)),
-            "visual_margin": float(retrieval_signals.get("visual_margin", 0.0)),
-            "bm25_top1": float(retrieval_signals.get("bm25_top1", 0.0)),
-            "ocr_overlap": ocr_ov,
-            "mean_logprob": mean_logprob,
-            "evidence_agreement": round(0.5 * float(suff_lbl == "sufficient") + 0.5 * float(ver_lbl == "supported"), 4),
-            "source_coverage": round(min(1.0, len(images) / 2.0), 4),
-            "sufficiency_label": suff_lbl,
-            "verification_label": ver_lbl,
-        }
+        signal = build_selective_signal(
+            question_vi=question_vi,
+            ocr_snippets=ocr_snippets,
+            retrieval_signals=retrieval_signals,
+            source_count=len(images),
+            mean_logprob=mean_logprob,
+            sufficiency_label=suff_lbl,
+            verification_label=ver_lbl,
+        )
         should_ans, prob = self.selective_policy.should_answer(signal)
         return {
             "enabled": True,

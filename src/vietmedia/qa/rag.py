@@ -74,6 +74,32 @@ def compute_ocr_token_overlap(query_vi: str, ocr_text: str) -> float:
     return round(sum(1 for t in set(q_toks) if t in doc_toks) / len(set(q_toks)), 4)
 
 
+def build_selective_signal(
+    *,
+    question_vi: str,
+    ocr_snippets: list[str],
+    retrieval_signals: dict[str, Any],
+    source_count: int,
+    mean_logprob: float | None,
+    sufficiency_label: str = "unknown",
+    verification_label: str = "unknown",
+) -> dict[str, Any]:
+    """Single canonical selective-answering signal builder shared by production & evaluation."""
+    ocr_ov = max((compute_ocr_token_overlap(question_vi, o) for o in ocr_snippets), default=0.0)
+    agree = round(0.5 * float(sufficiency_label == "sufficient") + 0.5 * float(verification_label == "supported"), 4)
+    return {
+        "top1_visual": round(float(retrieval_signals.get("top1_visual", 0.0)), 4),
+        "visual_margin": round(float(retrieval_signals.get("visual_margin", 0.0)), 4),
+        "bm25_top1": round(float(retrieval_signals.get("bm25_top1", 0.0)), 4),
+        "ocr_overlap": ocr_ov,
+        "mean_logprob": mean_logprob,
+        "evidence_agreement": agree,
+        "source_coverage": round(min(1.0, max(0, source_count) / 2.0), 4),
+        "sufficiency_label": sufficiency_label,
+        "verification_label": verification_label,
+    }
+
+
 def is_multi_image_query_cue(query_vi: str) -> bool:
     """GT-free lexical heuristic detecting comparative / multi-source Vietnamese questions."""
     q = _norm_vi(query_vi)

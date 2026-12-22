@@ -169,5 +169,11 @@ def delete_asset_purge_task(self, job_id: str) -> dict:
         )
         complete_job_fenced(session, job_id, fence_attempt=fence, stage="DELETED")
         return {"status": "DELETED", **summary}
+    except Exception as exc:
+        session.rollback()
+        if fence is not None:
+            terminal = self.request.retries >= self.max_retries
+            fail_job_fenced(session, job_id, fence_attempt=fence, error=str(exc), terminal=terminal)
+        raise
     finally:
         session.close()

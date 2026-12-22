@@ -51,11 +51,8 @@ from offline.training.infographic_mining import (
     mine_semantic_hard_negatives,
     save_mining_cache,
 )
-from offline.training.infographic_trainer import (
-    InfoTrainConfig,
-    load_text_lora_siglip,
-    run_infographic_training,
-)
+from offline.training.infographic_checkpoint import load_text_lora_siglip
+from offline.training.infographic_trainer import InfoTrainConfig, run_infographic_training
 from src.vietmedia.config import file_sha256
 from src.vietmedia.perception import VietnameseOCRAdapter, format_ocr_context
 from src.vietmedia.qa import build_ocr_bm25_index, hybrid_retrieve_rrf
