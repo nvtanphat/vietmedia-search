@@ -5,98 +5,35 @@ from __future__ import annotations
 
 import argparse
 import base64
-import hashlib
 import json
 import os
 import re
-import shutil
 import subprocess
 import sys
 import tempfile
 import uuid
-from pathlib import Path, PurePosixPath
+from pathlib import Path
+
+from .aliases import LEGACY_ENTRYPOINT_ALIASES as _LEGACY_ENTRYPOINT_ALIASES
+from .aliases import LEGACY_STAGE_ALIASES as _LEGACY_STAGE_ALIASES
+from .cli_ops import collect, command, dump, load, ref, sha, submit, validate_output, validate_run
 
 ROOT = Path(__file__).resolve().parents[2]
 CATALOG = ROOT / "configs/stages.json"
 TEMPLATE = ROOT / "offline/kaggle/metadata.json"
 
-# Read-only aliases allowing `resume` on historical pre-migration run directories
-# without rewriting historical run.json or breaking checkpoint provenance.
-_LEGACY_STAGE_ALIASES: dict[str, str] = {
-    "smoke": "infra-smoke",
-    "nb00": "data-audit",
-    "nb01": "retrieval-smoke",
-    "nb01-qa": "qa-smoke",
-    "nb02": "image-baseline",
-    "nb03": "video-baseline",
-    "nb04": "derived-features",
-    "nb05": "dev-ablation",
-    "nb05-retrieval-ft": "retrieval-ft",
-    "nb05-qa": "qa-dev",
-    "nb05-qa-qlora": "qa-qlora",
-    "nb06": "frozen-retrieval-eval",
-    "nb06-qa": "frozen-qa-eval",
-}
-
-_LEGACY_ENTRYPOINT_ALIASES: dict[str, str] = {
-    "kaggle/kernels/smoke/smoke.py": "offline/kaggle/kernels/smoke/infra.py",
-    "kaggle/kernels/smoke_infra/smoke.py": "offline/kaggle/kernels/smoke/infra.py",
-    "kaggle/kernels/smoke/infra.py": "offline/kaggle/kernels/smoke/infra.py",
-    "kaggle/kernels/smoke/qa.py": "offline/kaggle/kernels/smoke/qa.py",
-    "kaggle/kernels/smoke/retrieval.py": "offline/kaggle/kernels/smoke/retrieval.py",
-    "kaggle/kernels/smoke/retrieval_ft.py": "offline/kaggle/kernels/smoke/retrieval_ft.py",
-    "kaggle/kernels/smoke/retrieval_parity.py": "offline/kaggle/kernels/smoke/retrieval_parity.py",
-    "kaggle/kernels/smoke/serving.py": "offline/kaggle/kernels/smoke/serving.py",
-    "kaggle/kernels/baselines/image_retrieval.py": "offline/kaggle/kernels/baselines/image_retrieval.py",
-    "kaggle/kernels/baselines/video_retrieval.py": "offline/kaggle/kernels/baselines/video_retrieval.py",
-    "kaggle/kernels/perception/features.py": "offline/kaggle/kernels/perception/features.py",
-    "kaggle/kernels/ablation/qa_dev.py": "offline/kaggle/kernels/ablation/qa_dev.py",
-    "kaggle/kernels/ablation/qa_resolution_ocr.py": "offline/kaggle/kernels/ablation/qa_resolution_ocr.py",
-    "kaggle/kernels/ablation/retrieval_dev.py": "offline/kaggle/kernels/ablation/retrieval_dev.py",
-    "kaggle/kernels/ablation/video_pooling.py": "offline/kaggle/kernels/ablation/video_pooling.py",
-    "kaggle/kernels/training/qwen_qlora.py": "offline/kaggle/kernels/training/qwen_qlora.py",
-    "kaggle/kernels/training/msvd_siglip2.py": "offline/kaggle/kernels/training/msvd_siglip2.py",
-    "kaggle/kernels/evaluation/retrieval.py": "offline/kaggle/kernels/evaluation/retrieval.py",
-    "kaggle/kernels/evaluation/qa.py": "offline/kaggle/kernels/evaluation/qa.py",
-    "kaggle/kernels/nb01/retrieval_smoke.py": "offline/kaggle/kernels/smoke/retrieval.py",
-    "kaggle/kernels/nb01/retrieval_lora_parity_smoke.py": "offline/kaggle/kernels/smoke/retrieval_parity.py",
-    "kaggle/kernels/nb01/g5_serving_integration_smoke.py": "offline/kaggle/kernels/smoke/serving.py",
-    "kaggle/kernels/nb01_qa/qwen_qa_smoke.py": "offline/kaggle/kernels/smoke/qa.py",
-    "kaggle/kernels/nb02/image_retrieval_baseline.py": "offline/kaggle/kernels/baselines/image_retrieval.py",
-    "kaggle/kernels/nb03/video_retrieval_baseline.py": "offline/kaggle/kernels/baselines/video_retrieval.py",
-    "kaggle/kernels/nb04/derived_features.py": "offline/kaggle/kernels/perception/features.py",
-    "kaggle/kernels/nb05/dev_ablation.py": "offline/kaggle/kernels/ablation/retrieval_dev.py",
-    "kaggle/kernels/nb05_qa/viinfographic_dev_qa.py": "offline/kaggle/kernels/ablation/qa_dev.py",
-    "kaggle/kernels/nb05_qa_diag/diagnostic_2x2_and_ocr.py": "offline/kaggle/kernels/ablation/qa_resolution_ocr.py",
-    "kaggle/kernels/nb05_qa_qlora/train_qlora.py": "offline/kaggle/kernels/training/qwen_qlora.py",
-    "kaggle/kernels/nb05_qa_qlora/eval_final_qa.py": "offline/kaggle/kernels/evaluation/qa.py",
-    "kaggle/kernels/nb05_retrieval_ft/train_siglip2.py": "offline/kaggle/kernels/smoke/retrieval_ft.py",
-    "kaggle/kernels/nb05_retrieval_ft/msvd_full_train_hf.py": "offline/kaggle/kernels/training/msvd_siglip2.py",
-    "kaggle/kernels/nb05_retrieval_ft/msvd_lora_pilot_hf.py": "offline/kaggle/kernels/training/msvd_siglip2.py",
-    "kaggle/kernels/nb05_retrieval_ft/eval_openviic_transfer.py": "offline/kaggle/kernels/evaluation/retrieval.py",
-    "kaggle/kernels/nb05_retrieval_ft/video_ablation_hf.py": "offline/kaggle/kernels/ablation/video_pooling.py",
-    "kaggle/kernels/nb06/frozen_retrieval_eval.py": "offline/kaggle/kernels/evaluation/retrieval.py",
-    "kaggle/kernels/nb06_qa/frozen_qa_eval.py": "offline/kaggle/kernels/evaluation/qa.py",
-    "kaggle/kernels/training_qa/train_qlora.py": "offline/kaggle/kernels/training/qwen_qlora.py",
-    "kaggle/kernels/training_qa/eval_final_qa.py": "offline/kaggle/kernels/evaluation/qa.py",
-    "kaggle/kernels/training_retrieval/train_siglip2.py": "offline/kaggle/kernels/smoke/retrieval_ft.py",
-    "kaggle/kernels/training_retrieval/msvd_full_train_hf.py": "offline/kaggle/kernels/training/msvd_siglip2.py",
-    "kaggle/kernels/training_retrieval/msvd_lora_pilot_hf.py": "offline/kaggle/kernels/training/msvd_siglip2.py",
-    "kaggle/kernels/training_retrieval/eval_openviic_transfer.py": "offline/kaggle/kernels/evaluation/retrieval.py",
-    "kaggle/kernels/training_retrieval/video_ablation_hf.py": "offline/kaggle/kernels/ablation/video_pooling.py",
-    "kaggle/kernels/training/siglip2.py": "offline/kaggle/kernels/smoke/retrieval_ft.py",
-    "kaggle/kernels/training/msvd_full_train.py": "offline/kaggle/kernels/training/msvd_siglip2.py",
-    "kaggle/kernels/training/msvd_lora_pilot.py": "offline/kaggle/kernels/training/msvd_siglip2.py",
-    "kaggle/kernels/training/openviic_transfer.py": "offline/kaggle/kernels/evaluation/retrieval.py",
-    "kaggle/kernels/training/qwen_eval.py": "offline/kaggle/kernels/evaluation/qa.py",
-    "kaggle/kernels/training/video_pooling.py": "offline/kaggle/kernels/ablation/video_pooling.py",
-    "kaggle/kernels/evaluation/frozen_retrieval_eval.py": "offline/kaggle/kernels/evaluation/retrieval.py",
-    "kaggle/kernels/evaluation/retrieval_frozen.py": "offline/kaggle/kernels/evaluation/retrieval.py",
-    "kaggle/kernels/evaluation/openviic_transfer.py": "offline/kaggle/kernels/evaluation/retrieval.py",
-    "kaggle/kernels/evaluation/frozen_qa_eval.py": "offline/kaggle/kernels/evaluation/qa.py",
-    "kaggle/kernels/evaluation/qa_frozen.py": "offline/kaggle/kernels/evaluation/qa.py",
-    "kaggle/kernels/evaluation/qwen_eval.py": "offline/kaggle/kernels/evaluation/qa.py",
-}
+__all__ = [
+    "_LEGACY_ENTRYPOINT_ALIASES",
+    "_LEGACY_STAGE_ALIASES",
+    "collect",
+    "main",
+    "prepare",
+    "resolve_stage_and_entrypoint",
+    "resume",
+    "submit",
+    "validate_output",
+    "validate_run",
+]
 
 
 def resolve_stage_and_entrypoint(raw_stage: str, raw_entrypoint: str | None) -> tuple[str, str | None]:
@@ -108,41 +45,45 @@ def resolve_stage_and_entrypoint(raw_stage: str, raw_entrypoint: str | None) -> 
     if raw_entrypoint is None:
         return stage, None
     norm = raw_entrypoint.replace("\\", "/")
-    mapped = _LEGACY_ENTRYPOINT_ALIASES.get(norm, norm)
-    return stage, mapped
+    return stage, _LEGACY_ENTRYPOINT_ALIASES.get(norm, norm)
 
 
-def sha(data: bytes) -> str:
-    return hashlib.sha256(data).hexdigest()
-
-
-def file_sha(path: Path) -> str:
-    with path.open("rb") as f:
-        return hashlib.file_digest(f, "sha256").hexdigest()
-
-
-def dump(path: Path, value):
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(json.dumps(value, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    tmp.replace(path)
-
-
-def load(path: Path):
-    return json.loads(path.read_text(encoding="utf-8"))
-
-
-def valid_owner(owner):
+def valid_owner(owner: str | None) -> str:
     if not owner or not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,49}", owner):
         raise ValueError("Pass your lowercase Kaggle username with --owner or KAGGLE_USERNAME")
     return owner
 
 
-def ref_slug(value):
+def ref_slug(value: str) -> str:
     if not re.fullmatch(r"[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+(?:/[a-zA-Z0-9_.-]+)*", value):
         raise ValueError(f"Invalid source reference: {value!r}")
     if any(x in {".", ".."} for x in value.split("/")):
         raise ValueError("Invalid source path")
     return value
+
+
+def _build_core_bootstrap() -> tuple[str, str]:
+    if str(ROOT) not in sys.path:
+        sys.path.insert(0, str(ROOT))
+    from offline.kaggle.package_core import build_core_bundle
+
+    with tempfile.TemporaryDirectory() as td:
+        bundle_dir = Path(td)
+        b_manifest = build_core_bundle(bundle_dir)
+        bundle_bytes = (bundle_dir / b_manifest["bundle_file"]).read_bytes()
+        core_bundle_sha = str(b_manifest["bundle_sha256"])
+        bootstrap = (
+            "import io, sys, tempfile, zipfile\n"
+            f"os.environ['VMS_CORE_SHA256'] = {core_bundle_sha!r}\n"
+            f"_core_bytes = base64.b64decode({base64.b64encode(bundle_bytes).decode()!r})\n"
+            "assert hashlib.sha256(_core_bytes).hexdigest() == os.environ['VMS_CORE_SHA256'], 'Core bundle SHA mismatch'\n"
+            "_core_dir = tempfile.mkdtemp(prefix='vms_core_')\n"
+            "with zipfile.ZipFile(io.BytesIO(_core_bytes)) as _zf:\n"
+            "    _zf.extractall(_core_dir)\n"
+            "os.environ['VMS_CORE_DIR'] = _core_dir\n"
+            "sys.path.insert(0, _core_dir)\n"
+        )
+    return core_bundle_sha, bootstrap
 
 
 def prepare(
@@ -157,6 +98,7 @@ def prepare(
     extra_env=None,
     resume_from=None,
 ):
+    """Prepare a deterministic, SHA-256-locked Kaggle kernel run directory."""
     owner = valid_owner(owner)
     spec = load(CATALOG)["stages"][stage]
     if entrypoint is None:
@@ -180,37 +122,12 @@ def prepare(
     run = Path(workdir).resolve() / run_id
     run.mkdir(parents=True, exist_ok=False)
     source_sha = sha(source)
-    core_bundle_sha = None
-    core_bootstrap = ""
-    if stage != "infra-smoke":
-        # Embed the deterministic src/vietmedia bundle so Kaggle executes the exact local AI core.
-        if str(ROOT) not in sys.path:
-            sys.path.insert(0, str(ROOT))
-        from offline.kaggle.package_core import build_core_bundle
-
-        with tempfile.TemporaryDirectory() as td:
-            bundle_dir = Path(td)
-            b_manifest = build_core_bundle(bundle_dir)
-            bundle_bytes = (bundle_dir / b_manifest["bundle_file"]).read_bytes()
-            core_bundle_sha = b_manifest["bundle_sha256"]
-            core_bootstrap = (
-                "import io, sys, tempfile, zipfile\n"
-                f"os.environ['VMS_CORE_SHA256'] = {core_bundle_sha!r}\n"
-                f"_core_bytes = base64.b64decode({base64.b64encode(bundle_bytes).decode()!r})\n"
-                "assert hashlib.sha256(_core_bytes).hexdigest() == os.environ['VMS_CORE_SHA256'], 'Core bundle SHA mismatch'\n"
-                "_core_dir = tempfile.mkdtemp(prefix='vms_core_')\n"
-                "with zipfile.ZipFile(io.BytesIO(_core_bytes)) as _zf:\n"
-                "    _zf.extractall(_core_dir)\n"
-                "os.environ['VMS_CORE_DIR'] = _core_dir\n"
-                "sys.path.insert(0, _core_dir)\n"
-            )
+    core_bundle_sha, core_bootstrap = (None, "") if stage == "infra-smoke" else _build_core_bootstrap()
     env_lines = ""
-    if extra_env:
-        for k, v in sorted(extra_env.items()):
-            if not re.fullmatch(r"VMS_[A-Z0-9_]+", k):
-                raise ValueError(f"Only VMS_* runtime variables may be propagated, got {k!r}")
-            env_lines += f"os.environ[{k!r}] = {str(v)!r}\n"
-    # No hidden multi-file upload assumptions: only one code_file is sent to Kaggle.
+    for k, v in sorted((extra_env or {}).items()):
+        if not re.fullmatch(r"VMS_[A-Z0-9_]+", k):
+            raise ValueError(f"Only VMS_* runtime variables may be propagated, got {k!r}")
+        env_lines += f"os.environ[{k!r}] = {str(v)!r}\n"
     wrapper = (
         "# Generated by local controller. Do not edit after prepare.\n"
         "import base64, os, hashlib\n"
@@ -219,8 +136,7 @@ def prepare(
         f"os.environ['VMS_DEVICE'] = {device!r}\n"
         f"os.environ['VMS_SOURCE_SHA256'] = {source_sha!r}\n"
         "os.environ['VMS_OUTPUT_DIR'] = '/kaggle/working/vms-output'\n"
-        f"{env_lines}"
-        f"{core_bootstrap}"
+        f"{env_lines}{core_bootstrap}"
         f"source = base64.b64decode({base64.b64encode(source).decode()!r})\n"
         "assert hashlib.sha256(source).hexdigest() == os.environ['VMS_SOURCE_SHA256']\n"
         "exec(compile(source, 'stage_entry.py', 'exec'), {'__name__': '__main__', '__file__': 'stage_entry.py'})\n"
@@ -270,24 +186,16 @@ def resume(
     if not ckpt or ".." in ckpt or not re.fullmatch(r"[A-Za-z0-9._-]+", ckpt):
         raise ValueError(f"Invalid checkpoint directory name: {checkpoint!r}")
     prev_owner, prev_slug = prev_spec["kernel"].split("/", 1)
-    target_owner = owner or prev_owner
     kernel_sources = list(dict.fromkeys([*prev_meta.get("kernel_sources", []), prev_spec["kernel"]]))
-    dataset_sources = list(prev_meta.get("dataset_sources", []))
-
-    prev_stage_raw = prev_spec["stage"]
-    prev_ep_raw = prev_spec.get("entrypoint_path")
-    target_stage, mapped_ep = resolve_stage_and_entrypoint(prev_stage_raw, prev_ep_raw)
-
+    target_stage, mapped_ep = resolve_stage_and_entrypoint(prev_spec["stage"], prev_spec.get("entrypoint_path"))
     resolved_entrypoint = entrypoint
     if resolved_entrypoint is None and mapped_ep:
-        cand = Path(mapped_ep)
-        if not cand.is_absolute():
-            cand = ROOT / cand
+        cand = Path(mapped_ep) if Path(mapped_ep).is_absolute() else ROOT / mapped_ep
         if not cand.is_file():
-            raise FileNotFoundError(f"Inherited entrypoint not found: {cand} (from {prev_ep_raw!r})")
+            raise FileNotFoundError(
+                f"Inherited entrypoint not found: {cand} (from {prev_spec.get('entrypoint_path')!r})"
+            )
         resolved_entrypoint = cand
-
-    # Exact resume must always force VMS_TRAIN_MODE=exact_resume (never accidentally inherit warm_start).
     env_map = dict(prev_spec.get("extra_env") or {})
     env_map.update(extra_env or {})
     env_map["VMS_TRAIN_MODE"] = "exact_resume"
@@ -296,145 +204,41 @@ def resume(
         env_map["VMS_QLORA_MODE"] = mode
     if max_samples is not None:
         env_map["VMS_MAX_TRAIN_SAMPLES"] = str(max_samples)
-    out_workdir = workdir or prev_run.parent
     resume_meta = {
         "resumed_from_run_id": prev_spec["run_id"],
         "resumed_from_kernel": prev_spec["kernel"],
         "resumed_checkpoint": ckpt,
     }
-    if target_stage != prev_stage_raw:
-        resume_meta["resumed_from_legacy_stage"] = prev_stage_raw
-    if prev_ep_raw and mapped_ep and mapped_ep != prev_ep_raw.replace("\\", "/"):
-        resume_meta["resumed_from_legacy_entrypoint"] = prev_ep_raw
+    if target_stage != prev_spec["stage"]:
+        resume_meta["resumed_from_legacy_stage"] = prev_spec["stage"]
+    prev_ep = prev_spec.get("entrypoint_path")
+    if prev_ep and mapped_ep and mapped_ep != prev_ep.replace("\\", "/"):
+        resume_meta["resumed_from_legacy_entrypoint"] = prev_ep
     return prepare(
         stage=target_stage,
-        owner=target_owner,
+        owner=owner or prev_owner,
         device=prev_spec["device"],
-        workdir=out_workdir,
+        workdir=workdir or prev_run.parent,
         entrypoint=resolved_entrypoint,
         internet=True,
-        dataset_sources=dataset_sources,
+        dataset_sources=list(prev_meta.get("dataset_sources", [])),
         kernel_sources=kernel_sources,
         extra_env=env_map,
         resume_from=resume_meta,
     )
 
 
-def validate_run(run):
-    run = Path(run).resolve()
-    spec = load(run / "run.json")
-    meta = load(run / "kernel-metadata.json")
-    if meta.get("is_private") is not True or meta.get("code_file") != "entrypoint.py":
-        raise ValueError("Kernel must be private with expected entrypoint")
-    for file, key in (("entrypoint.py", "entrypoint_sha256"), ("kernel-metadata.json", "metadata_sha256")):
-        if sha((run / file).read_bytes()) != spec[key]:
-            raise ValueError(f"{file} modified after prepare; generate new run")
-    if meta["id"] != spec["kernel"] or not meta["id"].endswith("-" + spec["run_id"]):
-        raise ValueError("Run identity mismatch")
-    return run, spec
+def _parse_env_pairs(pairs: list[str]) -> dict[str, str]:
+    out: dict[str, str] = {}
+    for pair in pairs:
+        if "=" not in pair:
+            raise ValueError(f"Expected KEY=VALUE for --env, got {pair!r}")
+        k, v = pair.split("=", 1)
+        out[k.strip()] = v.strip()
+    return out
 
 
-def command(args, dry=False):
-    exe = shutil.which("kaggle")
-    if dry:
-        print(json.dumps(["kaggle", *args], ensure_ascii=False))
-        return
-    if not exe:
-        raise RuntimeError("Kaggle CLI not installed. Install requirements-kaggle-cli.txt")
-    # Never dump credentials, environment or auth token to log.
-    subprocess.run([exe, *args], check=True)
-
-
-def submit(run, timeout, dry=False):
-    run, spec = validate_run(run)
-    marker = run / "submission.json"
-    argv = ["kernels", "push", "-p", str(run), "--timeout", str(timeout)]
-    if spec["device"] == "t4":
-        argv += ["--accelerator", "NvidiaTeslaT4"]
-    if dry:
-        return command(argv, dry=True)
-    # Unique slug per run, never repush automatically; ambiguous errors require reconciliation.
-    if not shutil.which("kaggle"):
-        raise RuntimeError("Install Kaggle CLI before submitting")
-    try:
-        with marker.open("x", encoding="utf-8") as f:
-            json.dump({"state": "attempted", "kernel": spec["kernel"]}, f)
-    except FileExistsError as exc:
-        raise ValueError("Submission already attempted. Check status; do not push again.") from exc
-    try:
-        command(argv)
-    except BaseException:
-        dump(marker, {"state": "unknown_or_failed", "kernel": spec["kernel"]})
-        raise
-    dump(marker, {"state": "accepted_cli", "kernel": spec["kernel"]})
-
-
-def ref(run, version):
-    _, spec = validate_run(run)
-    if version is not None and version < 1:
-        raise ValueError("Version must be positive")
-    return spec["kernel"] + (f"/{version}" if version is not None else "")
-
-
-def validate_output(folder, spec):
-    folder = Path(folder).resolve()
-    candidates = list(folder.rglob("manifest.json"))
-    if len(candidates) != 1:
-        raise ValueError("Expected exactly one run manifest")
-    mp = candidates[0]
-    if mp.is_symlink():
-        raise ValueError("Symlink manifest rejected")
-    base = mp.parent
-    m = load(mp)
-    if (
-        m.get("schema_version") not in (1, 2)
-        or m.get("run_id") != spec["run_id"]
-        or m.get("source_sha256") != spec["source_sha256"]
-        or m.get("stage") != spec["stage"]
-    ):
-        raise ValueError("Wrong run/source/stage or unsupported manifest schema")
-    success = base / "SUCCESS"
-    if success.is_symlink() or success.read_text(encoding="utf-8").strip() != spec["run_id"]:
-        raise ValueError("Missing or wrong SUCCESS marker")
-    files = m.get("files")
-    if not isinstance(files, dict) or not files:
-        raise ValueError("Manifest must include nonempty files map")
-    for name, digest in files.items():
-        rel = PurePosixPath(name)
-        if rel.is_absolute() or ".." in rel.parts or "\\" in name:
-            raise ValueError("Unsafe artifact path")
-        f = base.joinpath(*rel.parts)
-        if not f.resolve().is_relative_to(base.resolve()) or f.is_symlink():
-            raise ValueError("Unsafe artifact")
-        if not f.is_file() or file_sha(f) != digest:
-            raise ValueError(f"Missing or corrupted artifact: {name}")
-    if spec["stage"] == "infra-smoke" and (
-        "smoke_report.json" not in files or load(base / "smoke_report.json").get("not_benchmark") is not True
-    ):
-        raise ValueError("Not a valid infrastructure smoke report")
-    return m
-
-
-def collect(run, version, dest, dry=False):
-    run, spec = validate_run(run)
-    dest = Path(dest or run / "output").resolve()
-    if dest.exists():
-        raise ValueError("Destination must be new; no overwrite")
-    if dry:
-        return command(["kernels", "output", ref(run, version), "-p", str(dest)], True)
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    temp = Path(tempfile.mkdtemp(prefix=".download-", dir=dest.parent))
-    try:
-        command(["kernels", "output", ref(run, version), "-p", str(temp)])
-        validate_output(temp, spec)
-        temp.rename(dest)
-        print(f"Verified artifact round-trip: {dest} (NOT AI quality gate)")
-    except BaseException:
-        print(f"Unverified partial output retained: {temp}", file=sys.stderr)
-        raise
-
-
-def main(argv=None):
+def _build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description=__doc__)
     ss = p.add_subparsers(dest="cmd", required=True)
     ss.add_parser("plan", help="List planned/implemented stages")
@@ -446,27 +250,19 @@ def main(argv=None):
     q.add_argument("--internet", action="store_true")
     q.add_argument("--dataset-source", action="append", default=[])
     q.add_argument("--kernel-source", action="append", default=[])
-    q.add_argument(
-        "--env",
-        action="append",
-        default=[],
-        metavar="VMS_KEY=VALUE",
-        help="Explicit VMS_* runtime config propagated into Kaggle entrypoint",
-    )
+    q.add_argument("--env", action="append", default=[], metavar="VMS_KEY=VALUE")
     q.add_argument("--entrypoint", type=Path)
     q.add_argument("--workdir", type=Path, default=ROOT / "runs")
     r = ss.add_parser("resume", help="Prepare (and optionally push) a new run resuming from a previous checkpoint")
-    r.add_argument("run", type=Path, help="Previous run directory under runs/")
-    r.add_argument(
-        "--checkpoint", required=True, help="Checkpoint dir name inside previous vms-output/ (e.g. checkpoint_step_400)"
-    )
+    r.add_argument("run", type=Path)
+    r.add_argument("--checkpoint", required=True)
     r.add_argument("--owner", default=None)
     r.add_argument("--mode", choices=["smoke", "pilot", "extended"], default=None)
     r.add_argument("--max-samples", type=int, default=None)
     r.add_argument("--env", action="append", default=[], metavar="VMS_KEY=VALUE")
     r.add_argument("--entrypoint", type=Path)
     r.add_argument("--workdir", type=Path)
-    r.add_argument("--push", action="store_true", help="Immediately submit the resumed run")
+    r.add_argument("--push", action="store_true")
     r.add_argument("--timeout", type=int, default=21600)
     r.add_argument("--dry-run", action="store_true")
     for name in ("push", "status", "logs", "collect", "verify"):
@@ -475,19 +271,18 @@ def main(argv=None):
         if name != "verify":
             a.add_argument("--dry-run", action="store_true")
         if name in ("status", "logs", "collect"):
-            a.add_argument("--version", type=int, required=True, help="Version confirmed by Kaggle push/website")
+            a.add_argument("--version", type=int, required=True)
         if name == "push":
-            a.add_argument(
-                "--timeout",
-                type=int,
-                default=600,
-                help="Remote kernel execution limit in seconds; increase for future stages",
-            )
+            a.add_argument("--timeout", type=int, default=600)
         if name == "collect":
             a.add_argument("--dest", type=Path)
         if name == "verify":
             a.add_argument("--output", required=True, type=Path)
-    a = p.parse_args(argv)
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    a = _build_parser().parse_args(argv)
     try:
         if a.cmd == "plan":
             print(json.dumps(load(CATALOG), indent=2))
@@ -503,12 +298,6 @@ def main(argv=None):
                 command(args)
         elif a.cmd == "prepare":
             device = a.device or load(CATALOG)["stages"][a.stage]["device"]
-            extra_env = {}
-            for pair in a.env:
-                if "=" not in pair:
-                    raise ValueError(f"Expected KEY=VALUE for --env, got {pair!r}")
-                k, v = pair.split("=", 1)
-                extra_env[k.strip()] = v.strip()
             print(
                 prepare(
                     a.stage,
@@ -519,18 +308,19 @@ def main(argv=None):
                     a.internet,
                     a.dataset_source,
                     a.kernel_source,
-                    extra_env=extra_env,
+                    extra_env=_parse_env_pairs(a.env),
                 )
             )
         elif a.cmd == "resume":
-            extra_env = {}
-            for pair in a.env:
-                if "=" not in pair:
-                    raise ValueError(f"Expected KEY=VALUE for --env, got {pair!r}")
-                k, v = pair.split("=", 1)
-                extra_env[k.strip()] = v.strip()
             new_run = resume(
-                a.run, a.checkpoint, a.owner, a.mode, a.max_samples, a.entrypoint, a.workdir, extra_env=extra_env
+                a.run,
+                a.checkpoint,
+                a.owner,
+                a.mode,
+                a.max_samples,
+                a.entrypoint,
+                a.workdir,
+                extra_env=_parse_env_pairs(a.env),
             )
             print(new_run)
             if a.push:

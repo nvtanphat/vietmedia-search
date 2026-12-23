@@ -12,7 +12,7 @@ from typing import Any
 
 import numpy as np
 
-from .multihop_retrieval import DIGIT_RE, canonical_num_set, norm_vi
+from .retrieval import DIGIT_RE, canonical_num_set, norm_vi
 
 _REASON_ARITH_CUES = (
     "tổng ",

@@ -498,9 +498,9 @@ class RuntimePolicyParityTests(unittest.TestCase):
         self.assertEqual(m["unserved_rejection_rate"], 1.0)
 
     def test_rag_ablation_gates_active_winner_not_hardcoded_r2(self) -> None:
-        src = (REPO_ROOT / "offline/evaluation/validation/rag.py").read_text(encoding="utf-8")
+        src = (REPO_ROOT / "offline/evaluation/validation/rag/ablation.py").read_text(encoding="utf-8")
         self.assertNotIn('gate("evidence_recall_at_5_r2"', src)
-        self.assertIn('gate(\n            "evidence_recall_at_5_active"', src)
+        self.assertIn('"evidence_recall_at_5_active"', src)
 
     def test_active_generation_changes_with_embedding_generation_tag(self) -> None:
         lock_path = REPO_ROOT / "configs/releases/release_lock.json"

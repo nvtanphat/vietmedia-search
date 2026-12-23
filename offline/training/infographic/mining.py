@@ -12,7 +12,7 @@ import numpy as np
 
 from src.vietmedia.retrieval.engine import l2_normalize
 
-from .infographic_data import InfographicAnchor
+from .data import InfographicAnchor
 
 
 def mine_semantic_hard_negatives(

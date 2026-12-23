@@ -124,31 +124,9 @@ def download_viinfographic_annotations(
     return data_dir
 
 
-def build_canonical_unseen_manifest(
-    raw_data_dir: Path,
-    dev60_path: Path,
-    pilot1600_path: Path,
-    out_dir: Path,
-    *,
-    val300_path: Path | None = None,
-    seed: int = SEED,
-    revision: str = DATASET_REV,
-) -> tuple[Path, dict[str, Any]]:
-    """Reconstruct exact eligible/exposed/unseen splits and write canonical_manifest.json."""
-    single_raw = json.loads((raw_data_dir / "single_train.json").read_text(encoding="utf-8"))
-    multi_raw = json.loads((raw_data_dir / "multi_train.json").read_text(encoding="utf-8"))
-    single_test = json.loads((raw_data_dir / "single_test.json").read_text(encoding="utf-8"))
-    multi_test = json.loads((raw_data_dir / "multi_test.json").read_text(encoding="utf-8"))
-
-    test_imgs = {str(r["image_path"]).replace("\\", "/") for r in single_test}
-    for r in multi_test:
-        test_imgs.update(str(p).replace("\\", "/") for p in r.get("image_paths", []))
-
-    dev60 = _load_jsonl(dev60_path)
-    pilot1600 = _load_jsonl(pilot1600_path)
-    dev60_imgs = {im for r in dev60 for im in r["image_paths"]}
-    pilot_imgs = {im for r in pilot1600 for im in r["image_paths"]}
-
+def _normalize_raw_splits(
+    single_raw: list[dict[str, Any]], multi_raw: list[dict[str, Any]], revision: str
+) -> list[dict[str, Any]]:
     all_rows: list[dict[str, Any]] = []
     for kind, src_rows in (("single", single_raw), ("multi", multi_raw)):
         for r in src_rows:
@@ -157,8 +135,7 @@ def build_canonical_unseen_manifest(
                 if kind == "single"
                 else [str(p).replace("\\", "/") for p in r.get("image_paths", [])]
             )
-            q = str(r.get("question", "")).strip()
-            a = str(r.get("answer", "")).strip()
+            q, a = str(r.get("question", "")).strip(), str(r.get("answer", "")).strip()
             if not imgs or not q or not a:
                 continue
             el = r.get("element")
@@ -179,15 +156,21 @@ def build_canonical_unseen_manifest(
                     "supervision_type": "answer_level_vi_qa",
                 }
             )
+    return all_rows
 
-    uf = _build_union_find(all_rows)
-    for r in all_rows:
-        r["image_group_id"] = hashlib.sha1(uf[r["image_paths"][0]].encode("utf-8")).hexdigest()[:12]
 
-    dev_groups = {uf[im] for im in dev60_imgs if im in uf}
-    pilot_groups = {uf[im] for im in pilot_imgs if im in uf}
-    test_groups = {uf[im] for im in test_imgs if im in uf}
-
+def _partition_unseen_splits(
+    all_rows: list[dict[str, Any]],
+    uf: dict[str, str],
+    dev_groups: set[str],
+    pilot_groups: set[str],
+    test_groups: set[str],
+    pilot1600: list[dict[str, Any]],
+    val300_path: Path | None,
+    seed: int,
+) -> tuple[
+    list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]
+]:
     rng = random.Random(seed)
     val_excl = dev_groups | pilot_groups | test_groups
     val_s = _stratified_pick(
@@ -203,9 +186,7 @@ def build_canonical_unseen_manifest(
         rng,
     )
     val300 = _load_jsonl(val300_path) if val300_path is not None else (val_s + val_m)
-    val_imgs = {im for r in val300 for im in r["image_paths"]}
-    val_groups = {uf[im] for im in val_imgs if im in uf}
-
+    val_groups = {uf[im] for r in val300 for im in r["image_paths"] if im in uf}
     excl_groups = dev_groups | val_groups | test_groups
     eligible_rows = [r for r in all_rows if uf[r["image_paths"][0]] not in excl_groups]
     e1_qids = {f"{r['kind']}::{str(r['question_id']).split(':')[-1]}" for r in pilot1600}
@@ -227,35 +208,65 @@ def build_canonical_unseen_manifest(
     exp_a_rows = exp_a_s + exp_a_m
     rng.shuffle(exp_a_rows)
     exp_a_qids = {r["question_id"] for r in exp_a_rows}
+    if e1_qids & exp_a_qids:
+        raise RuntimeError("Overlap detected between E1 and Experiment A exposed question IDs")
+    unseen_rows = [r for r in eligible_rows if r["question_id"] not in (e1_qids | exp_a_qids)]
+    random.Random(seed).shuffle(unseen_rows)
+    return val300, eligible_rows, e1_rows, exp_a_rows, unseen_rows
 
-    exposed_qids = e1_qids | exp_a_qids
-    unseen_rows = [r for r in eligible_rows if r["question_id"] not in exposed_qids]
-    order_rng = random.Random(seed)
-    order_rng.shuffle(unseen_rows)
 
+def build_canonical_unseen_manifest(
+    raw_data_dir: Path,
+    dev60_path: Path,
+    pilot1600_path: Path,
+    out_dir: Path,
+    *,
+    val300_path: Path | None = None,
+    seed: int = SEED,
+    revision: str = DATASET_REV,
+) -> tuple[Path, dict[str, Any]]:
+    """Reconstruct exact eligible/exposed/unseen splits and write canonical_manifest.json."""
+    single_raw = json.loads((raw_data_dir / "single_train.json").read_text(encoding="utf-8"))
+    multi_raw = json.loads((raw_data_dir / "multi_train.json").read_text(encoding="utf-8"))
+    single_test = json.loads((raw_data_dir / "single_test.json").read_text(encoding="utf-8"))
+    multi_test = json.loads((raw_data_dir / "multi_test.json").read_text(encoding="utf-8"))
+
+    test_imgs = {str(r["image_path"]).replace("\\", "/") for r in single_test}
+    for r in multi_test:
+        test_imgs.update(str(p).replace("\\", "/") for p in r.get("image_paths", []))
+    dev60, pilot1600 = _load_jsonl(dev60_path), _load_jsonl(pilot1600_path)
+    dev60_imgs = {im for r in dev60 for im in r["image_paths"]}
+    pilot_imgs = {im for r in pilot1600 for im in r["image_paths"]}
+
+    all_rows = _normalize_raw_splits(single_raw, multi_raw, revision)
+    uf = _build_union_find(all_rows)
+    for r in all_rows:
+        r["image_group_id"] = hashlib.sha1(uf[r["image_paths"][0]].encode("utf-8")).hexdigest()[:12]
+
+    dev_groups = {uf[im] for im in dev60_imgs if im in uf}
+    pilot_groups = {uf[im] for im in pilot_imgs if im in uf}
+    test_groups = {uf[im] for im in test_imgs if im in uf}
+    val300, eligible_rows, e1_rows, exp_a_rows, unseen_rows = _partition_unseen_splits(
+        all_rows, uf, dev_groups, pilot_groups, test_groups, pilot1600, val300_path, seed
+    )
+
+    val_imgs = {im for r in val300 for im in r["image_paths"]}
     eligible_imgs = {im for r in eligible_rows for im in r["image_paths"]}
     if (eligible_imgs & dev60_imgs) or (eligible_imgs & val_imgs) or (eligible_imgs & test_imgs):
         raise RuntimeError("Leakage detected between eligible training images and dev/val/test")
-    if e1_qids & exp_a_qids:
-        raise RuntimeError("Overlap detected between E1 and Experiment A exposed question IDs")
     if len(eligible_rows) != len(e1_rows) + len(exp_a_rows) + len(unseen_rows):
         raise RuntimeError("Eligible partition count mismatch")
 
     out_dir.mkdir(parents=True, exist_ok=True)
-    p_eligible = out_dir / "eligible_full.jsonl"
-    p_e1 = out_dir / "exposed_e1_1600.jsonl"
-    p_expa = out_dir / "exposed_exp_a_3200.jsonl"
-    p_unseen = out_dir / "unseen_remaining.jsonl"
-    p_val = out_dir / "val_300.jsonl"
-    p_dev = out_dir / "dev_60.jsonl"
-    for fp, data in (
-        (p_eligible, eligible_rows),
-        (p_e1, e1_rows),
-        (p_expa, exp_a_rows),
-        (p_unseen, unseen_rows),
-        (p_val, val300),
-        (p_dev, dev60),
-    ):
+    paths = (
+        out_dir / "eligible_full.jsonl",
+        out_dir / "exposed_e1_1600.jsonl",
+        out_dir / "exposed_exp_a_3200.jsonl",
+        out_dir / "unseen_remaining.jsonl",
+        out_dir / "val_300.jsonl",
+        out_dir / "dev_60.jsonl",
+    )
+    for fp, data in zip(paths, (eligible_rows, e1_rows, exp_a_rows, unseen_rows, val300, dev60), strict=True):
         _write_jsonl(fp, data)
 
     manifest = {
@@ -286,7 +297,7 @@ def build_canonical_unseen_manifest(
             "exposed_exp_a": _sha256_ordered_ids([r["question_id"] for r in exp_a_rows]),
             "unseen_remaining": _sha256_ordered_ids([r["question_id"] for r in unseen_rows]),
         },
-        "sha256": {p.name: _sha256_file(p) for p in (p_eligible, p_e1, p_expa, p_unseen, p_val, p_dev)},
+        "sha256": {p.name: _sha256_file(p) for p in paths},
     }
     p_manifest = out_dir / "canonical_manifest.json"
     p_manifest.write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")

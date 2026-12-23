@@ -16,14 +16,14 @@ import numpy as np
 from src.vietmedia.config import canonical_json_sha256
 from src.vietmedia.retrieval import unwrap_feature_tensor
 
-from .infographic_checkpoint import (
+from ..retrieval_losses import multi_positive_sigmoid_loss
+from .checkpoint import (
     restore_lora_ckpt,
     save_lora_ckpt,
     snapshot_vision_fingerprint,
 )
-from .infographic_data import InfographicAnchor
-from .infographic_mining import assemble_batch_candidates
-from .retrieval_losses import multi_positive_sigmoid_loss
+from .data import InfographicAnchor
+from .mining import assemble_batch_candidates
 
 
 @dataclass(frozen=True)

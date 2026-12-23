@@ -11,7 +11,7 @@ import numpy as np
 
 from src.vietmedia.config import ReleaseLock, file_sha256
 
-from .checkpoint import (
+from ..checkpoint import (
     CheckpointMetadata,
     commit_checkpoint_directory,
     validate_resumable_checkpoint,

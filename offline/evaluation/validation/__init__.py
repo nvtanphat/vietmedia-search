@@ -28,11 +28,13 @@ from .rag import (
 )
 from .retrieval import run_full_retrieval
 from .stress import (
+    run_scheduler_comparison,
+    run_sustained_stress,
+)
+from .stress_controls import (
     build_seeded_arrival_trace,
     check_failure_and_cancel_controls,
     compute_overload_metrics,
-    run_scheduler_comparison,
-    run_sustained_stress,
 )
 
 __all__ = [

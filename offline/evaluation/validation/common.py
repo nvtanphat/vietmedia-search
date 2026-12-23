@@ -1,110 +1,25 @@
-"""Shared validation constants, integrity checks, paired bootstrap CI, and reporting helpers."""
+"""Shared validation helpers, paired bootstrap CI, gate aggregation, and bundle writer."""
 
 from __future__ import annotations
 
 import hashlib
-import json
 import os
 import platform
 import random
-import shutil
-import subprocess
-import sys
-import tempfile
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-import numpy as np
-
 from offline.evaluation import write_eval_manifest, write_json, write_jsonl
-from src.vietmedia.config import LoRAAdapterSpec, QAConfig, ReleaseLock, RetrievalConfig
-from src.vietmedia.qa import AdapterVerificationError, Qwen3VLAdapter
-from src.vietmedia.retrieval import (
-    RetrievalAdapterError,
-    SiglipRetrievalEncoder,
-    normalize_query_vi,
-    validate_and_normalize_embeddings,
+from src.vietmedia.config import ReleaseLock
+
+from .guards import check_adapter_corruption_guards, check_invalid_inputs, check_runtime_isolation
+from .protocol import (
+    EVAL_PROTOCOL,
+    G4_REF,
+    THRESHOLDS,
+    EvaluationProtocol,
+    load_evaluation_protocol,
 )
-from src.vietmedia.serving.runtime import AIRuntime, ServingSettings
-
-_REQUIRED_REFERENCE_KEYS = ("openviic_t2i_r1", "openviic_i2t_hit1", "msvd_t2v_r1", "oracle_qa_anls")
-_REQUIRED_THRESHOLD_KEYS = (
-    "max_r1_drop_pp",
-    "max_oracle_anls_drop_pp",
-    "ann_recall10_vs_exact_min",
-    "warm_query_p95_ms_max",
-    "evidence_recall5_min",
-    "rag_anls_min",
-    "multi_anls_min",
-    "schema_valid_min",
-    "ref_valid_min",
-    "refusal_acc_min",
-    "answerable_coverage_min",
-    "peak_vram_reserved_ratio_max",
-    "qa_c1_p95_ms_max",
-    "total_deadline_s_max",
-    "shutdown_freed_ratio_min",
-    "stress_min_duration_s",
-    "operating_load_success_rate_min",
-    "overload_rejection_rate_min",
-    "memory_growth_ratio_max",
-)
-
-
-@dataclass(frozen=True)
-class EvaluationProtocol:
-    """Versioned immutable evaluation protocol loaded from configs/evaluation_protocol.json."""
-
-    protocol_id: str
-    reference_release_id: str
-    reference_baselines: dict[str, float]
-    thresholds: dict[str, float]
-
-
-def _default_protocol_path() -> Path:
-    candidates = [
-        Path("configs/evaluation_protocol.json"),
-        Path(__file__).resolve().parents[3] / "configs" / "evaluation_protocol.json",
-    ]
-    for p in candidates:
-        if p.is_file():
-            return p
-    return candidates[0]
-
-
-def load_evaluation_protocol(path: Path | None = None) -> EvaluationProtocol:
-    """Load and validate evaluation protocol JSON (fail-closed on missing or invalid fields)."""
-    target = path if path is not None else _default_protocol_path()
-    if not target.is_file():
-        raise FileNotFoundError(f"Missing required evaluation protocol: {target}")
-    raw = json.loads(target.read_text(encoding="utf-8"))
-    if raw.get("schema_version") != 1:
-        raise ValueError(f"Unsupported evaluation protocol schema_version: {raw.get('schema_version')!r}")
-    refs = raw.get("reference_baselines")
-    thrs = raw.get("thresholds")
-    if not isinstance(refs, dict) or not isinstance(thrs, dict):
-        raise ValueError("evaluation_protocol.json must contain dict 'reference_baselines' and 'thresholds'")
-    missing_refs = [k for k in _REQUIRED_REFERENCE_KEYS if k not in refs]
-    missing_thrs = [k for k in _REQUIRED_THRESHOLD_KEYS if k not in thrs]
-    if missing_refs or missing_thrs:
-        raise ValueError(f"Incomplete evaluation_protocol.json: missing refs={missing_refs}, thresholds={missing_thrs}")
-    parsed_refs = {str(k): float(v) for k, v in refs.items()}
-    parsed_thrs = {str(k): float(v) for k, v in thrs.items()}
-    if not all(np.isfinite(list(parsed_refs.values()))) or not all(np.isfinite(list(parsed_thrs.values()))):
-        raise ValueError("evaluation_protocol.json contains non-finite numeric values")
-    return EvaluationProtocol(
-        protocol_id=str(raw["protocol_id"]),
-        reference_release_id=str(raw["reference_release_id"]),
-        reference_baselines=parsed_refs,
-        thresholds=parsed_thrs,
-    )
-
-
-EVAL_PROTOCOL: EvaluationProtocol = load_evaluation_protocol()
-# Exported immutable aliases from configs/evaluation_protocol.json for backwards compatibility inside offline/.
-G4_REF: dict[str, float] = dict(EVAL_PROTOCOL.reference_baselines)
-THRESHOLDS: dict[str, float] = dict(EVAL_PROTOCOL.thresholds)
 
 
 def sha256_file(path: Path) -> str:
@@ -263,136 +178,6 @@ def compute_paired_bootstrap_ci(
     }
 
 
-def check_runtime_isolation() -> dict[str, Any]:
-    import src.vietmedia as vm_pkg
-
-    vm_dir = Path(next(iter(vm_pkg.__path__))).resolve()
-    with tempfile.TemporaryDirectory(prefix="vms_iso_") as td:
-        iso_root = Path(td)
-        shutil.copytree(vm_dir, iso_root / "src" / "vietmedia", ignore=shutil.ignore_patterns("__pycache__"))
-        probe = (
-            "import importlib, json, sys\n"
-            "mods = ['src.vietmedia.config','src.vietmedia.grounding','src.vietmedia.perception',"
-            "'src.vietmedia.retrieval','src.vietmedia.qa','src.vietmedia.qa.rag',"
-            "'src.vietmedia.serving.scheduler','src.vietmedia.serving.runtime',"
-            "'src.vietmedia.serving.client','src.vietmedia.serving.app']\n"
-            "for m in mods:\n"
-            "    importlib.import_module(m)\n"
-            "bad = [k for k in sys.modules if k == 'offline' or k.startswith('offline.') or k == 'apps' or k.startswith('apps.')]\n"
-            "assert not bad, f'Leaked modules: {bad}'\n"
-            "try:\n"
-            "    importlib.import_module('offline')\n"
-            "    raise AssertionError('offline unexpectedly importable')\n"
-            "except ModuleNotFoundError:\n"
-            "    pass\n"
-            "print(json.dumps({'ok': True, 'checked_modules': len(mods), 'leaked': bad}))\n"
-        )
-        env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
-        env["PYTHONPATH"] = str(iso_root)
-        proc = subprocess.run([sys.executable, "-c", probe], cwd=str(iso_root), env=env, capture_output=True, text=True)
-        if proc.returncode != 0:
-            raise RuntimeError(f"Runtime isolation subprocess failed: {proc.stderr or proc.stdout}")
-        return json.loads([ln for ln in proc.stdout.splitlines() if ln.strip()][-1])
-
-
-def check_invalid_inputs() -> dict[str, bool]:
-    res = {"nfc_lowercase_norm": normalize_query_vi("  Người   Đang Đi  ") == "người đang đi"}
-    for name, arr in (
-        ("zero_norm_rejected", np.array([[0.0, 0.0]], dtype=np.float32)),
-        ("nan_rejected", np.array([[1.0, float("nan")]], dtype=np.float32)),
-        ("wrong_dim_rejected", np.array([[1.0, 0.0]], dtype=np.float32)),
-    ):
-        try:
-            validate_and_normalize_embeddings(arr, expected_dim=1152 if name == "wrong_dim_rejected" else None)
-            res[name] = False
-        except ValueError:
-            res[name] = True
-    return res
-
-
-def check_adapter_corruption_guards(lock: ReleaseLock, base_dir: Path) -> dict[str, bool]:
-    results: dict[str, bool] = {}
-    with tempfile.TemporaryDirectory(prefix="vms_corrupt_") as td:
-        tmp = Path(td)
-        for tag, spec, cfg_cls, loader_cls, err_cls in (
-            ("retrieval", lock.retrieval, RetrievalConfig, SiglipRetrievalEncoder, RetrievalAdapterError),
-            ("qa", lock.qa, QAConfig, Qwen3VLAdapter, AdapterVerificationError),
-        ):
-            src_w = (base_dir / spec.adapter.path).resolve()
-            bad_d = tmp / f"bad_{tag}"
-            bad_d.mkdir()
-            shutil.copy2(src_w.parent / "adapter_config.json", bad_d / "adapter_config.json")
-            raw = bytearray(src_w.read_bytes())
-            raw[0] ^= 0xFF
-            (bad_d / "adapter_model.safetensors").write_bytes(bytes(raw))
-            ad_bad = LoRAAdapterSpec(
-                path=str(bad_d / "adapter_model.safetensors"), sha256=spec.adapter.sha256, base_model_id=spec.model_id
-            )
-            cfg_b = (
-                cfg_cls(
-                    model_id=spec.model_id,
-                    model_revision=spec.model_revision,
-                    processor_revision=spec.processor_revision,
-                    adapter=ad_bad,
-                )
-                if tag == "retrieval"
-                else cfg_cls(
-                    model_id=spec.model_id,
-                    model_revision=spec.model_revision,
-                    processor_revision=spec.processor_revision,
-                    mode="qlora",
-                    adapter=ad_bad,
-                )
-            )
-            try:
-                (loader_cls(cfg_b, device="cpu") if tag == "retrieval" else loader_cls(cfg_b)).load()
-                results[f"{tag}_corrupt_weights_rejected"] = False
-            except err_cls:
-                results[f"{tag}_corrupt_weights_rejected"] = True
-
-            no_d = tmp / f"nocfg_{tag}"
-            no_d.mkdir()
-            shutil.copy2(src_w, no_d / "adapter_model.safetensors")
-            ad_n = LoRAAdapterSpec(
-                path=str(no_d / "adapter_model.safetensors"), sha256=spec.adapter.sha256, base_model_id=spec.model_id
-            )
-            cfg_n = (
-                cfg_cls(
-                    model_id=spec.model_id,
-                    model_revision=spec.model_revision,
-                    processor_revision=spec.processor_revision,
-                    adapter=ad_n,
-                )
-                if tag == "retrieval"
-                else cfg_cls(
-                    model_id=spec.model_id,
-                    model_revision=spec.model_revision,
-                    processor_revision=spec.processor_revision,
-                    mode="qlora",
-                    adapter=ad_n,
-                )
-            )
-            try:
-                (loader_cls(cfg_n, device="cpu") if tag == "retrieval" else loader_cls(cfg_n)).load()
-                results[f"{tag}_missing_config_rejected"] = False
-            except err_cls:
-                results[f"{tag}_missing_config_rejected"] = True
-
-        tampered = json.loads((base_dir / "release_lock.json").read_text(encoding="utf-8"))
-        tampered["retrieval"]["adapter"]["sha256"] = "0" * 64
-        bad_lp = tmp / "bad_lock.json"
-        bad_lp.write_text(json.dumps(tampered), encoding="utf-8")
-        try:
-            rt_bad = AIRuntime(
-                ServingSettings(release_lock_path=bad_lp, release_base_dir=base_dir, ai_verify_adapter_files=True)
-            )
-            rt_bad.shutdown()
-            results["airuntime_tampered_lock_rejected"] = False
-        except ValueError:
-            results["airuntime_tampered_lock_rejected"] = True
-    return results
-
-
 def write_validation_bundle(
     out: Path,
     *,
@@ -500,3 +285,23 @@ def write_validation_bundle(
         },
     )
     return bench_report
+
+
+__all__ = [
+    "EVAL_PROTOCOL",
+    "G4_REF",
+    "THRESHOLDS",
+    "EvaluationProtocol",
+    "aggregate_gate_status",
+    "build_connected_component_splits",
+    "check_adapter_corruption_guards",
+    "check_invalid_inputs",
+    "check_runtime_isolation",
+    "compute_paired_bootstrap_ci",
+    "find_input_file",
+    "gate",
+    "latency_stats",
+    "load_evaluation_protocol",
+    "sha256_file",
+    "write_validation_bundle",
+]

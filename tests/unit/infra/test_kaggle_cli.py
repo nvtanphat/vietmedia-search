@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from offline.kaggle import cli as cli
+from offline.kaggle import cli, cli_ops
 
 
 class ControllerTests(unittest.TestCase):
@@ -83,7 +83,7 @@ class ControllerTests(unittest.TestCase):
 
     def test_duplicate_submission_blocked(self):
         run = self.run_dir()
-        with patch.object(cli.shutil, "which", return_value="kaggle"), patch.object(cli, "command") as command:
+        with patch.object(cli_ops.shutil, "which", return_value="kaggle"), patch.object(cli_ops, "command") as command:
             cli.submit(run, 600)
             with self.assertRaisesRegex(ValueError, "already attempted"):
                 cli.submit(run, 600)
@@ -121,7 +121,7 @@ class ControllerTests(unittest.TestCase):
                 (Path(argv[-1]) / file.name).write_bytes(file.read_bytes())
 
         dest = self.root / "verified"
-        with patch.object(cli, "command", side_effect=fake_command):
+        with patch.object(cli_ops, "command", side_effect=fake_command):
             cli.collect(run, 1, dest)
         cli.validate_output(dest, spec)
         with self.assertRaisesRegex(ValueError, "no overwrite"):

@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from offline.datasets import audit
+from offline.datasets import audit, audit_io, audit_splits
 
 JPEG_MAGIC = b"\xff\xd8\xff\xe0\x00\x10JFIF"
 
@@ -133,7 +133,7 @@ class G0AuditTests(unittest.TestCase):
         raw, plan_path = self._build_fixture(approved=True)
         out = self.root / "out"
         valid_probe = {"decode_status": "ok", "duration_ms": 3000, "has_video": True, "has_audio": False}
-        with patch.object(audit, "probe_media_ffprobe", return_value=valid_probe):
+        with patch.object(audit_splits, "probe_media_ffprobe", return_value=valid_probe):
             report = audit.run_audit(raw, out, plan_path)
         self.assertEqual(report["gate_status"], "PASS", report["blockers"])
         qrels_text = (out / "qrels.tsv").read_text(encoding="utf-8")
@@ -159,7 +159,7 @@ class G0AuditTests(unittest.TestCase):
 
         dest = self.root / "dl" / "sample.bin"
         with (
-            patch.object(audit.urllib.request, "urlopen", return_value=_FakeResp(b"<!DOCTYPE html>login")),
+            patch.object(audit_io.urllib.request, "urlopen", return_value=_FakeResp(b"<!DOCTYPE html>login")),
             self.assertRaisesRegex(ValueError, "HTML response"),
         ):
             audit.download_file("https://example.com/file.zip", dest)
@@ -169,7 +169,7 @@ class G0AuditTests(unittest.TestCase):
         import hashlib
 
         digest = hashlib.sha256(payload).hexdigest()
-        with patch.object(audit.urllib.request, "urlopen", return_value=_FakeResp(payload)):
+        with patch.object(audit_io.urllib.request, "urlopen", return_value=_FakeResp(payload)):
             audit.download_file("https://example.com/file.zip", dest, expected_sha256=digest)
         self.assertEqual(dest.read_bytes(), payload)
 

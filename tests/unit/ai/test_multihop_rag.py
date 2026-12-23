@@ -6,13 +6,13 @@ import unittest
 
 import numpy as np
 
-from offline.evaluation.validation.multihop_reasoning import (
+from offline.evaluation.validation.multihop.reasoning import (
     build_conditioned_qa_question,
     needs_evidence_conditioning,
     parse_evidence_extraction,
     safe_eval_arithmetic,
 )
-from offline.evaluation.validation.multihop_retrieval import (
+from offline.evaluation.validation.multihop.retrieval import (
     needs_decomposition,
     parse_subqueries,
     retrieve_evidence_aware,

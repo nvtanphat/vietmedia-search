@@ -117,57 +117,19 @@ def _load_manifest_hashes(manifest_path: Path | None) -> dict[str, str]:
     return hashes
 
 
-def build_corpus(
+def _filter_valid_train(
+    train_records: list[dict[str, Any]],
     raw_dir: Path,
-    out_dir: Path,
-    existing_dev_report: Path | None = None,
-    g0_manifest: Path | None = None,
-    dev_per_kind: int = 30,
-    pilot_per_kind: int = 800,
-    seed: int = SEED,
-) -> dict[str, Any]:
-    data_dir = raw_dir / "data"
-    single_train_raw = _load_json(data_dir / "single_train.json")
-    multi_train_raw = _load_json(data_dir / "multi_train.json")
-    single_test_raw = _load_json(data_dir / "single_test.json")
-    multi_test_raw = _load_json(data_dir / "multi_test.json")
-
-    train_records = [_normalize_record(r, "single") for r in single_train_raw] + [
-        _normalize_record(r, "multi") for r in multi_train_raw
-    ]
-    test_records = [_normalize_record(r, "single") for r in single_test_raw] + [
-        _normalize_record(r, "multi") for r in multi_test_raw
-    ]
-
-    img_hashes = _load_manifest_hashes(g0_manifest)
-    test_imgs: set[str] = {p for r in test_records for p in r["image_paths"]}
-    test_qids: set[tuple[str, str]] = {(r["kind"], r["question_id"]) for r in test_records}
-    test_shas: set[str] = {img_hashes[p] for p in test_imgs if p in img_hashes}
-
-    # Build image-group connected components across all training records.
-    uf = _UnionFind()
-    for r in train_records:
-        if r["image_paths"]:
-            first = r["image_paths"][0]
-            for p in r["image_paths"][1:]:
-                uf.union(first, p)
-
-    # Identify existing 20-sample dev IDs for backward compatibility.
-    legacy_dev_ids: set[tuple[str, str]] = set()
-    if existing_dev_report and existing_dev_report.is_file():
-        rep = _load_json(existing_dev_report)
-        legacy_dev_ids = {(str(p["kind"]), str(p["question_id"])) for p in rep.get("predictions", [])}
-
-    # Filter out invalid/missing/test-overlapping records.
-    counts = defaultdict(int)
+    img_hashes: dict[str, str],
+    test_imgs: set[str],
+    test_qids: set[tuple[str, str]],
+    test_shas: set[str],
+) -> tuple[list[dict[str, Any]], defaultdict[str, int]]:
+    counts: defaultdict[str, int] = defaultdict(int)
     valid_train: list[dict[str, Any]] = []
     for r in train_records:
         counts["source_total"] += 1
-        if r["kind"] == "single":
-            counts["source_single"] += 1
-        else:
-            counts["source_multi"] += 1
-
+        counts["source_single" if r["kind"] == "single" else "source_multi"] += 1
         if (r["kind"], r["question_id"]) in test_qids:
             counts["excluded_test_qid"] += 1
             continue
@@ -184,29 +146,34 @@ def build_corpus(
             counts["excluded_missing_image"] += 1
             continue
         valid_train.append(r)
+    return valid_train, counts
 
-    # Select 60-sample dev suite (30 single + 30 multi) prioritizing legacy dev20 items,
-    # then hold out entire connected image groups from training!
+
+def _select_dev_and_eligible(
+    valid_train: list[dict[str, Any]],
+    uf: _UnionFind,
+    img_hashes: dict[str, str],
+    legacy_dev_ids: set[tuple[str, str]],
+    dev_per_kind: int,
+    seed: int,
+    counts: defaultdict[str, int],
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     rng = random.Random(seed)
     dev_selected: list[dict[str, Any]] = []
     dev_groups: set[str] = set()
-
     for kind in ("single", "multi"):
         pool = [r for r in valid_train if r["kind"] == kind]
         legacy = [r for r in pool if (r["kind"], r["question_id"]) in legacy_dev_ids]
         others = [r for r in pool if (r["kind"], r["question_id"]) not in legacy_dev_ids]
         rng.shuffle(others)
-
         picked: list[dict[str, Any]] = []
         for r in legacy:
-            grp = uf.find(r["image_paths"][0])
             picked.append(r)
-            dev_groups.add(grp)
+            dev_groups.add(uf.find(r["image_paths"][0]))
         for r in others:
             if len(picked) >= dev_per_kind:
                 break
             grp = uf.find(r["image_paths"][0])
-            # Keep single-image dev samples diverse across distinct groups when possible.
             if grp in dev_groups:
                 continue
             picked.append(r)
@@ -215,26 +182,58 @@ def build_corpus(
 
     dev_qids = {(r["kind"], r["question_id"]) for r in dev_selected}
     dev_shas = {img_hashes[p] for r in dev_selected for p in r["image_paths"] if p in img_hashes}
-
-    # Build final leak-free training pool excluding all dev image groups and SHA-256 matches.
     eligible_train: list[dict[str, Any]] = []
     for r in valid_train:
         if (r["kind"], r["question_id"]) in dev_qids:
             counts["excluded_dev_qid"] += 1
-            continue
-        grp = uf.find(r["image_paths"][0])
-        if grp in dev_groups:
+        elif uf.find(r["image_paths"][0]) in dev_groups:
             counts["excluded_dev_image_group"] += 1
-            continue
-        if dev_shas and any(img_hashes.get(p) in dev_shas for p in r["image_paths"]):
+        elif dev_shas and any(img_hashes.get(p) in dev_shas for p in r["image_paths"]):
             counts["excluded_dev_sha256"] += 1
-            continue
-        eligible_train.append(r)
+        else:
+            eligible_train.append(r)
+    return dev_selected, eligible_train
 
+
+def build_corpus(
+    raw_dir: Path,
+    out_dir: Path,
+    existing_dev_report: Path | None = None,
+    g0_manifest: Path | None = None,
+    dev_per_kind: int = 30,
+    pilot_per_kind: int = 800,
+    seed: int = SEED,
+) -> dict[str, Any]:
+    """Build leak-free train/pilot/dev JSONL splits and SHA-256 manifest."""
+    data_dir = raw_dir / "data"
+    train_records = [_normalize_record(r, "single") for r in _load_json(data_dir / "single_train.json")] + [
+        _normalize_record(r, "multi") for r in _load_json(data_dir / "multi_train.json")
+    ]
+    test_records = [_normalize_record(r, "single") for r in _load_json(data_dir / "single_test.json")] + [
+        _normalize_record(r, "multi") for r in _load_json(data_dir / "multi_test.json")
+    ]
+    img_hashes = _load_manifest_hashes(g0_manifest)
+    test_imgs: set[str] = {p for r in test_records for p in r["image_paths"]}
+    test_qids: set[tuple[str, str]] = {(r["kind"], r["question_id"]) for r in test_records}
+    test_shas: set[str] = {img_hashes[p] for p in test_imgs if p in img_hashes}
+
+    uf = _UnionFind()
+    for r in train_records:
+        for p in r["image_paths"][1:]:
+            uf.union(r["image_paths"][0], p)
+
+    legacy_dev_ids: set[tuple[str, str]] = set()
+    if existing_dev_report and existing_dev_report.is_file():
+        rep = _load_json(existing_dev_report)
+        legacy_dev_ids = {(str(p["kind"]), str(p["question_id"])) for p in rep.get("predictions", [])}
+
+    valid_train, counts = _filter_valid_train(train_records, raw_dir, img_hashes, test_imgs, test_qids, test_shas)
+    dev_selected, eligible_train = _select_dev_and_eligible(
+        valid_train, uf, img_hashes, legacy_dev_ids, dev_per_kind, seed, counts
+    )
     train_sft = [_to_sft_record(r, split="train") for r in eligible_train]
     dev_sft = [_to_sft_record(r, split="dev") for r in dev_selected]
 
-    # Deterministic balanced pilot split
     single_elig = [r for r in train_sft if r["kind"] == "single"]
     multi_elig = [r for r in train_sft if r["kind"] == "multi"]
     rng_pilot = random.Random(seed + 1)
@@ -243,7 +242,6 @@ def build_corpus(
     pilot = single_elig[:pilot_per_kind] + multi_elig[:pilot_per_kind]
     rng_pilot.shuffle(pilot)
 
-    # Verify zero image overlap between eligible train and dev/test.
     elig_imgs = {p for r in eligible_train for p in r["image_paths"]}
     dev_imgs = {p for r in dev_selected for p in r["image_paths"]}
     assert not (elig_imgs & test_imgs), "Train/test image leakage detected"

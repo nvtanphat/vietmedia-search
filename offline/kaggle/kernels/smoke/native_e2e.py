@@ -16,8 +16,13 @@ from typing import Any
 
 from offline.evaluation import sha256_file, write_json, write_jsonl
 from offline.evaluation.validation.common import THRESHOLDS, aggregate_gate_status, find_input_file, gate, latency_stats
-from offline.evaluation.validation.e2e_journeys import run_core_journeys, run_live_ann_recall, run_mixed_stress
-from offline.evaluation.validation.native_services import NativeStack, nvidia_smi_mb
+from offline.evaluation.validation.e2e import (
+    NativeStack,
+    nvidia_smi_mb,
+    run_core_journeys,
+    run_live_ann_recall,
+    run_mixed_stress,
+)
 
 
 def _write_manifest(

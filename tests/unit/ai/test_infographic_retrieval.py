@@ -10,15 +10,15 @@ from pathlib import Path
 import numpy as np
 
 from offline.evaluation.infographic_eval import select_winner_on_dev
-from offline.training.infographic_checkpoint import interpolate_lora_state_dict
-from offline.training.infographic_data import (
+from offline.training.infographic.checkpoint import interpolate_lora_state_dict
+from offline.training.infographic.data import (
     build_image_sha_canonical_map,
     build_infographic_anchors,
 )
-from offline.training.infographic_mining import (
+from offline.training.infographic.mining import (
     assemble_batch_candidates as assemble_infographic_batch_candidates,
 )
-from offline.training.infographic_mining import (
+from offline.training.infographic.mining import (
     assert_zero_fn_leaks,
     mine_lexical_hard_negatives,
     mine_semantic_hard_negatives,
