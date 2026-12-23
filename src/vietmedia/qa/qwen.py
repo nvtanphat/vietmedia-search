@@ -128,15 +128,19 @@ class Qwen3VLAdapter:
         """Preprocess images on true grid factor and run processor tokenization on CPU."""
         budget = total_pixel_budget if total_pixel_budget is not None else self.config.total_pixel_budget
         grid_factor = self.grid_spec.spatial_factor
-        processed_images = preprocess_qa_images(
-            images,
-            dynamic_resolution=self.config.dynamic_resolution,
-            max_image_side=self.config.max_image_side,
-            total_pixel_budget=budget,
-            per_image_min_pixels=self.config.per_image_min_pixels,
-            per_image_max_pixels=self.config.per_image_max_pixels,
-            patch_multiple=grid_factor,
-            weights=allocation_weights,
+        processed_images = (
+            preprocess_qa_images(
+                images,
+                dynamic_resolution=self.config.dynamic_resolution,
+                max_image_side=self.config.max_image_side,
+                total_pixel_budget=budget,
+                per_image_min_pixels=self.config.per_image_min_pixels,
+                per_image_max_pixels=self.config.per_image_max_pixels,
+                patch_multiple=grid_factor,
+                weights=allocation_weights,
+            )
+            if images
+            else []
         )
         content: list[dict[str, Any]] = [{"type": "image", "image": img} for img in processed_images]
         content.append({"type": "text", "text": prompt})

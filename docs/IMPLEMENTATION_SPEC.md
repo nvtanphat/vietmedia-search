@@ -352,6 +352,51 @@ Stack: real native PostgreSQL 16, Redis, Qdrant `v1.12.4` (`qdrant-client==1.12.
 | **AI Quality** | **`FAIL` (5/7)** | Live Qdrant **`ANN Recall@10=1.0000`** (`≥ 0.98`, full `2,001` OpenViIC images / `200` queries); `schema_validity=1.0`, `citation_reference_validity=1.0`; carried `frozen_a2_on_E0` `frozen_50` coverage `0.9800` (`≥ 0.85`), refusal `0.9000` (`≥ 0.90`; `dev_60` refusal `0.6875`). **Strict FAILs (carried from full `efbf4f5d957c4687`):** `viinfo_evidence_recall5=0.8267` (`E0`; candidate `E2=0.8567`) `< 0.90`, `viinfo_rag_anls=0.5704` (`R1_ocr_bm25`; `R2_E0=0.5718`, candidate `R2_E2=0.5804`) `< 0.68`. |
 | **Overall** | **`FAIL`** | Infrastructure, security, parity, and T4 performance are **PASS**; overall remains honestly **FAIL** solely due to the two locked ViInfographicVQA quality thresholds. |
 
+*(Note: Hardcoded carried quality references in `offline/kaggle/kernels/smoke/native_e2e.py` were subsequently replaced with honest `NOT_EVALUATED` markers pointing to the dedicated offline validation suites.)*
+
+---
+
+## 6.10 Final Multimodal RAG Optimization Round (`ae553209df8448dd`, `1× Tesla T4`)
+
+Final bounded RAG optimization round under locked `E0` (`R2_dual_lora`) + `FullCorpus_final` (zero extra fine-tuning, zero new models/datasets). All offline ablation helpers live under `offline/evaluation/validation/multihop_{ops,rag}.py` (none promoted into `src/vietmedia/`).
+
+### A. Root-Cause Diagnosis & Leakage Audit
+
+- **Error attribution (`dev_60` `66a5fa70bc804718` & `efbf4f5d957c4687`):** `distractor_interference` (`n=5`) drove `-0.0728` (**71.2%** of the `-0.1022` Oracle–RAG gap, dropping `0.8736 → 0.0000`); `missing_relevant_sources` (`n=9`) drove `-0.0583` (`8/9` single-image); `incomplete_multi_image_evidence` (`n=15`) drove `-0.0075`. Unlike old deleted `V3_extract_synth` (`6c1eaef5ceba4e7b`, which used `k+1` base-Qwen calls, truncated notes at `220` chars, and dropped `option_c_direct_wrapper`), `R3` here used ONE joint extraction call, explicit distractor drop + restricted AST arithmetic check, and preserved `option_c_direct_wrapper`.
+- **Disjoint split & OCR cache (`seed=42`):** `val_300` (`476` imgs fetched from pinned `duytranus/ViInfographicVQA @ db06072eb8a65c0fd1ab37e8f1c7a30307baa9c2`) verified **0** image overlap vs `eligible_full` (`16,119`), `dev_60`, and `frozen_50`. Connected-component splits: `selection=120` / `calibration=60` / `holdout=120`. EasyOCR cache: `476/476` non-empty (`589.4s`, `sha256=c092754f...`).
+- **Failed fast first attempt (`1287c0504ef34d15`, `244s`):** `vms-qlora-corpus-v2` lacked the `476` `val_300` images; resolved by fetching exact `allow_patterns` from pinned `ViInfographicVQA`.
+- **`R1` query decomposition stats (`299` unique queries):** `triggered=178`, `parse_ok=293`, `used_fallback=6`, `dropped_drift=1`, `dropped_invented_number=15`.
+
+### B. Full Ablation Results (`9,374.71s`, `manifest_ok=True`, `4/4` SHA-256 verified)
+
+| Split | Config | **ANLS** | Paper | Token-F1 | EM | Single | Multi | `avg_k` | R@5 | AllR@5 | P@feed | P50 / P95 (ms) |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `val_300 sel` (`120`) | `B0_bm25_k3` | `0.5672` | `0.5604` | `0.5784` | `0.3917` | `0.5842` | `0.5491` | `3.00` | `0.8167` | `0.7167` | `0.3806` | `3,656 / 6,626` |
+| `val_300 sel` (`120`) | **`B1_bm25_r1_k3` *(sel winner)*** | **`0.5748`** | **`0.5677`** | **`0.5893`** | **`0.4000`** | `0.5842` | **`0.5649`** | `3.00` | **`0.8250`** | **`0.7250`** | **`0.3917`** | `6,626 / 12,185` |
+| `val_300 sel` (`120`) | `B2_no_r1_r2` *(rejected)* | `0.4761` | `0.4758` | `0.4828` | `0.2833` | `0.5422` | `0.4053` | `3.74` | `0.7931` | `0.6750` | `0.3479` | `3,782 / 6,357` |
+| `val_300 sel` (`120`) | `B2_r1_r2` *(rejected)* | `0.4901` | `0.4848` | `0.4951` | `0.3000` | `0.5422` | `0.4343` | `3.73` | `0.7958` | `0.6833` | `0.3465` | `6,978 / 12,143` |
+| `val_300 sel` (`120`) | `B3_r1_r2_r3` *(rejected)* | `0.4440` | `0.4254` | `0.4839` | `0.2833` | `0.5126` | `0.3707` | `3.73` | `0.7958` | `0.6833` | `0.3465` | `12,936 / 23,244` |
+| `val_300 hold` (`120`) | **`Oracle QA-S`** | **`0.6706`** | **`0.6771`** | `0.6765` | `0.4917` | **`0.7827`** | **`0.5758`** | `1.83` | `1.0000` | `1.0000` | `1.0000` | `3,419 / 5,913` |
+| `val_300 hold` (`120`) | `B0_bm25_k3` | `0.4561` | `0.4557` | `0.4698` | `0.3250` | `0.4664` | `0.4474` | `3.00` | `0.7313` | `0.6500` | `0.4083` | `3,473 / 5,397` |
+| `val_300 hold` (`120`) | **`B1_bm25_r1_k3`** | `0.4796` | `0.4790` | `0.4886` | `0.3417` | `0.4664` | `0.4907` | `3.00` | `0.7396` | `0.6583` | **`0.4194`** | `6,709 / 11,551` |
+| `val_300 hold` (`120`) | `B2_no_r1_r2` | `0.4935` | `0.4961` | `0.5365` | `0.3333` | `0.5229` | `0.4686` | `3.71` | `0.7403` | `0.6250` | `0.3417` | `3,461 / 5,723` |
+| `val_300 hold` (`120`) | `B2_r1_r2` | `0.4914` | `0.4943` | `0.5284` | `0.3333` | `0.5116` | `0.4743` | `3.67` | `0.7528` | `0.6583` | `0.3493` | `6,827 / 11,660` |
+| `val_300 hold` (`120`) | `B3_r1_r2_r3` | `0.4106` | `0.4249` | `0.4465` | `0.2917` | `0.4750` | `0.3561` | `3.67` | `0.7528` | `0.6583` | `0.3493` | `13,139 / 20,773` |
+| `frozen_50` (`50`) | **`Oracle QA-S`** | **`0.7537`** | `0.7620` | `0.7636` | `0.5400` | `0.9019` | `0.6055` | `1.82` | `1.0000` | `1.0000` | `1.0000` | `3,602 / 7,016` |
+| `frozen_50` (`50`) | `B0_bm25_k3` | `0.5704` | `0.5726` | `0.6031` | `0.3800` | `0.6949` | `0.4458` | `3.00` | `0.8767` | `0.8200` | `0.5000` | `3,624 / 7,298` |
+| `frozen_50` (`50`) | **`B1_bm25_r1_k3`** | **`0.5840`** | `0.5864` | `0.6074` | `0.3800` | `0.6949` | **`0.4731`** | `3.00` | **`0.8833`** | **`0.8400`** | `0.4933` | `6,847 / 13,028` |
+
+- **Paired bootstrap `95% CI` vs `B0_bm25_k3` on blind holdout (`n=120`):**
+  - **`B1_bm25_r1_k3`:** `delta=+0.0235`, `CI95=[+0.0026, +0.0513]`, **`6W / 0L / 114T`** (statistically > 0, zero regressions; `frozen_50`: `+0.0136`, multi `+0.0273`).
+  - `B2_no_r1_r2`: `delta=+0.0373`, `CI95=[-0.0378, +0.1039]`, `22W / 19L / 79T` (crosses zero; lost badly on selection `-0.0911` and lowered `P@feed`).
+  - `B2_r1_r2`: `delta=+0.0353`, `CI95=[-0.0375, +0.1025]`, `21W / 19L / 80T` (crosses zero; lost on selection `-0.0771`).
+  - `B3_r1_r2_r3`: `delta=-0.0455`, `CI95=[-0.1257, +0.0286]`, `18W / 26L / 76T` (`13` `false_abstention`s, `216` dropped distractors, `25` AST calc hits, `P95=20,773 ms` > `15s` → rejected).
+- **Selective answering (`cal=60 → hold=120`, `n_pos=120, n_neg=20`):**
+  - `refit_a2_cal_to_holdout` (`thr=0.44`): `cov=0.7583` (**FAIL** < `0.85`), `refusal=1.0000` (**PASS**), `AURC=0.2303`, `Brier=0.2048`.
+  - **`frozen_a2_to_holdout` (`df15c3d9...`, `thr=0.7755`):** `cov=0.9000` (**PASS**), `refusal=1.0000` (**PASS**), `AURC=0.2667`, `Brier=0.3306`.
+- **Gate summary (`OVERALL: FAIL`):** **PASS (6/11):** `runtime_isolation`, `val300_leakage_zero`, `holdout_verified_neg_refusal` (`1.0`), `holdout_citation_ref_validity` (`1.0`), `holdout_qa_e2e_p95_ms` (`11,550.62 ms`), `frozen50_oracle_no_regression` (`0.7537`). **FAIL (5/11):** `holdout_evidence_recall5` (`0.7396 < 0.90`), `holdout_overall_rag_anls` (`0.4796 < 0.68`), `holdout_multi_rag_anls` (`0.4907 < 0.60`), `holdout_answerable_coverage` (`0.7583 < 0.85` on refit; note locked `frozen_a2` passed `0.9000`), `peak_vram_ratio` (`0.9371 > 0.90`, `13,974.0 / 14,911.7 MB` during `B3` multi-image run).
+- **Final decision:** **Keep production default unchanged (`E0` + `r1_ocr_bm25` `fixed_k3` + `frozen_a2_on_E0` under `vms-runtime-v1-dev60-locked`)** and **stop AI Core optimization.** Because even `Oracle` holdout ANLS is `0.6706` (`multi=0.5758`), reaching `RAG ANLS ≥ 0.68` / `multi ≥ 0.60` requires future training/model upgrades outside G4/G5. `R1/R2/R3` remain strictly in `offline/evaluation/validation/multihop_{ops,rag}.py` for reproducibility; `B1` (`+0.0235`, `6W/0L`) is preserved as a verified optional enhancement for post-G6 work.
+
 ---
 
 ## 7. Acceptance Thresholds (Pre-Declared, Immutable)

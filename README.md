@@ -7,7 +7,7 @@
 
 Vietnamese multimodal media retrieval (text-to-image, image-to-text, clip-level text-to-video) and grounded infographic Visual QA powered by open-weight local models running on a single NVIDIA Tesla T4 (16 GB VRAM).
 
-> **Release status:** AI Core frozen on **`E0` (`R2_dual_lora`, `ba3d0cee...`)** + **`FullCorpus_final` (`7a76c467...`)** with versioned runtime policy **`vms-runtime-v1-dev60-locked`** (`r1_ocr_bm25` `fixed_k3`). Native Production E2E without Docker on Kaggle Tesla T4 (**`ee9693cde8c444de`**, `1,961.31s`, real PostgreSQL 16 + Redis + Qdrant v1.12.4 + MinIO + Celery + FastAPI + `ai-service`, **0 errors**, SHA-256 manifest verified): **Functional `PASS` (9/9)**, **Security `PASS` (3/3)**, **Performance `PASS` (7/7)**, **AI Quality `FAIL` (5/7 — carried `ViInfographicVQA` `R@5=0.8267 < 0.90`, `RAG ANLS=0.5704 < 0.68`)**, **Overall `FAIL`**. Infographic candidate **`E2`** (`88334f52...`, `raw_data_sha256=ae7e9a9d...`) remains **unpromoted**. **G6** (live local Docker Compose deployment) has not yet been executed.
+> **Release status:** AI Core frozen on **`E0` (`R2_dual_lora`, `ba3d0cee...`)** + **`FullCorpus_final` (`7a76c467...`)** with versioned runtime policy **`vms-runtime-v1-dev60-locked`** (`r1_ocr_bm25` `fixed_k3`). Native Production E2E without Docker on Kaggle Tesla T4 (**`ee9693cde8c444de`**, `1,961.31s`, real PostgreSQL 16 + Redis + Qdrant v1.12.4 + MinIO + Celery + FastAPI + `ai-service`, **0 errors**, SHA-256 manifest verified): **Functional `PASS` (9/9)**, **Security `PASS` (3/3)**, **Performance `PASS` (7/7)**, **AI Quality `FAIL` (5/7 — carried `ViInfographicVQA` `R@5=0.8267 < 0.90`, `RAG ANLS=0.5704 < 0.68`)**, **Overall `FAIL`**. Final Multimodal RAG ablation (**`ae553209df8448dd`**, disjoint `val_300` + `frozen_50`): `B1` (`+R1` query decomposition) improved blind holdout ANLS (`0.4561 → 0.4796`, `+0.0235`, `CI95=[+0.0026, +0.0513]`, `6W/0L`) and `frozen_50` (`0.5704 → 0.5840`), while `R2` and `R3` degraded quality; **even `Oracle` holdout ANLS reached only `0.6706` (`multi=0.5758`)**. None of `R1/R2/R3` or candidate `E2` (`88334f52...`) are promoted because absolute quality gates remain unmet. Optimization is closed; **G6** (live local Docker Compose deployment) is next.
 
 ---
 
@@ -113,6 +113,7 @@ All revisions and checksums are pinned in [configs/models.json](configs/models.j
 
 - **`dev_60` (`66a5fa70bc804718`, same `V0` QA, `1.2M` `32px`):** `EasyOCR` + **`R1_ocr_bm25 (fixed_k3)`** achieved `ANLS=0.5898` (`+0.1176` vs `R0=0.4722`; `R2_rrf=0.5700`). `A2_full` (`thr=0.7755`) achieved `cov=94.44%`, `refusal=100%`, `AURC_bin=0.3408`, `ECE=0.1503`, `Brier=0.0424`.
 - **`frozen_50` zero-tuning regression (`fd8f07c2d02f43a0`, NOT blind test):** `Oracle=0.7537` (**PASS**), `RAG R1_k3=0.5704` (`+0.0449` vs `R0_k3=0.5255`), `cov=98.0%` (**PASS** ≥ `85%`), `combined_refusal=93.33%` (`14/15`, **PASS** ≥ `90%`), `schema_valid=100%` (**PASS**). Honest unresolved quality gates: `evidence_recall_at_5=0.8767` (**FAIL** < `0.90`), `rag_anls=0.5704` (**FAIL** < `0.68`), `semantic_claim_support` = **`NOT_EVALUATED`** (no claim-span annotations).
+- **Final Multimodal RAG ablation (`ae553209df8448dd`, `val_300` connected-component disjoint `120/60/120` + `frozen_50`, `9,374.71s`, SHA-256 verified):** `B1` (`R1_ocr_bm25 + R1 query decomposition`) won selection (`0.5748` vs `B0=0.5672`) and beat `B0` on blind holdout (`0.4796` vs `0.4561`, `+0.0235`, `CI95=[+0.0026, +0.0513]`, `6W/0L/114T`, `P95=11,550.6 ms`) and `frozen_50` (`0.5840` vs `0.5704`); `R2` (`0.4901` sel) and `R3` (`0.4440` sel / `0.4106` holdout, `13` false abstentions, `P95=20,773 ms`) were rejected. Locked `frozen_a2_on_E0` transferred to holdout at `cov=90.00%` / `refusal=100.00%` (both **PASS**), while `Oracle` holdout reached only `0.6706` (`multi=0.5758`). Kept production default unchanged (`E0 + r1_ocr_bm25 fixed_k3 + frozen_a2_on_E0`); `R1/R2/R3` code moved offline.
 
 ### 4. Single-T4 Serving & Final Parity Regression (`1× Tesla T4`)
 
@@ -157,7 +158,7 @@ offline/        # Excluded from production Docker images via .dockerignore & COP
   kaggle/       # Thin CLI controller, deterministic core packager, Kaggle entrypoints
 configs/        # models.json, datasets.plan.json, stages.json, releases/{release_lock,runtime_policy}.json
 deployment/     # docker-compose.yml, Dockerfile.{api,worker,web}
-tests/          # unit/{ai,data,infra}/ and integration/ (142 automated tests)
+tests/          # unit/{ai,data,infra}/ and integration/ (146 automated tests)
 docs/           # Technical specification and architecture notes
 ```
 
@@ -205,7 +206,7 @@ python offline/kaggle/cli.py push runs/<run_id> --timeout 3600
 
 ## Known Limitations
 
-- **RAG quality ceiling:** Under the locked checkpoints without additional fine-tuning, `frozen_50` RAG achieves `evidence_recall_at_5=0.8767` (< `0.90`) and `rag_anls=0.5704` (< `0.68`).
+- **RAG quality ceiling:** Under the locked checkpoints without additional fine-tuning, `frozen_50` RAG achieves `evidence_recall_at_5=0.8767` (< `0.90`) and `rag_anls=0.5704` (< `0.68`). On the disjoint `val_300` blind holdout (`ae553209df8448dd`), even `Oracle` evidence reaches only `ANLS=0.6706` (`multi=0.5758`), confirming that meeting `>= 0.68` overall / `>= 0.60` multi requires future model/data upgrades outside the frozen G4 scope.
 - **Single vs. multi-image QA trade-off:** `FullCorpus_final` improved `val_300` single-image ANLS (`+0.0351`) and latency (`-17.4%`) over `ExpA_final` but regressed multi-image ANLS (`-0.0405`); `ExpA_final` remains available as rollback.
 - **Frozen QA test scope:** `frozen_qa.json` covers `50` items (`25` single + `25` multi), not the full `2,010`-item official `ViInfographicVQA` test split.
 - **Unannotated semantic grounding:** `ViInfographicVQA` lacks claim-level evidence span annotations, so `semantic_claim_support_status` is reported explicitly as `unannotated_not_evaluated`.

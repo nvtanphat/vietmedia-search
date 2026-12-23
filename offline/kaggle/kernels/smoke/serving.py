@@ -21,7 +21,7 @@ import time
 from pathlib import Path
 
 _MODE = os.environ.get("VMS_VALIDATION_MODE", "smoke").strip().lower()
-if _MODE in ("rag_ablation", "rag_regression", "single_t4_opt", "stress", "final_regression", "e0_vs_e2_parity") or os.environ.get("VMS_SINGLE_GPU", "").strip() == "1":
+if _MODE in ("rag_ablation", "rag_regression", "single_t4_opt", "stress", "final_regression", "e0_vs_e2_parity", "multihop_ablation") or os.environ.get("VMS_SINGLE_GPU", "").strip() == "1":
     os.environ["CUDA_VISIBLE_DEVICES"] = "0"
 
 from offline.evaluation.validation import (  # noqa: E402
@@ -108,11 +108,11 @@ def main() -> None:
     workload_seed = int(os.environ.get("VMS_WORKLOAD_SEED", "42"))
     policy = os.environ.get("VMS_SCHEDULER_POLICY", "cost_aware_deadline")
     mode = _MODE
-    valid_modes = ("smoke", "full_retrieval", "rag_ablation", "rag_regression", "single_t4_opt", "stress", "final_regression", "e0_vs_e2_parity")
+    valid_modes = ("smoke", "full_retrieval", "rag_ablation", "rag_regression", "single_t4_opt", "stress", "final_regression", "e0_vs_e2_parity", "multihop_ablation")
     if mode not in valid_modes:
         raise ValueError(f"Unsupported VMS_VALIDATION_MODE={mode!r}; expected {valid_modes}")
 
-    _install_deps(need_ocr=mode in ("rag_ablation", "rag_regression", "final_regression", "e0_vs_e2_parity"), need_paddle=mode == "rag_ablation")
+    _install_deps(need_ocr=mode in ("rag_ablation", "rag_regression", "final_regression", "e0_vs_e2_parity", "multihop_ablation"), need_paddle=mode == "rag_ablation")
     _log_phase("deps_installed", t0)
     import torch
 
@@ -158,6 +158,12 @@ def main() -> None:
         body, perf, preds, h = run_rag_ablation_suite(rt, torch, lock, out)
         section, ds_hashes = body["section"], {**ds_hashes, **h}
         gates.extend(body["gates"])
+    elif mode == "multihop_ablation":
+        from offline.evaluation.validation.multihop_rag import run_multihop_ablation_suite
+
+        section, perf, mh_gates, preds, h = run_multihop_ablation_suite(rt, torch, out)
+        ds_hashes = {**ds_hashes, **h}
+        gates.extend(mh_gates)
         rt.shutdown()
     elif mode == "rag_regression":
         body, perf, preds, h = run_rag_regression_suite(rt, torch, lock, out)
