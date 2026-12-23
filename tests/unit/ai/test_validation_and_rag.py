@@ -9,6 +9,7 @@ from pathlib import Path
 import numpy as np
 
 from offline.evaluation.validation import (
+    aggregate_gate_status,
     build_connected_component_splits,
     build_seeded_arrival_trace,
     classify_rag_error,
@@ -106,6 +107,14 @@ class TestValidationAndRag(unittest.TestCase):
             fail_rep = json.loads((out / "failure_report.json").read_text(encoding="utf-8"))
             self.assertEqual(fail_rep["failed_gate_names"], ["evidence_recall_at_5"])
             self.assertIn("below threshold", fail_rep["failure_reasons"]["evidence_recall_at_5"])
+
+    def test_aggregate_gate_status_never_promotes_not_evaluated_to_pass(self) -> None:
+        self.assertEqual(aggregate_gate_status([]), "NOT_EVALUATED")
+        self.assertEqual(aggregate_gate_status([gate("a", None, None, 0.9)]), "NOT_EVALUATED")
+        mixed = [gate("ok", True, 1.0, 0.99), gate("missing", None, None, 0.90)]
+        self.assertEqual(aggregate_gate_status(mixed, require_all_evaluated=True), "NOT_EVALUATED")
+        self.assertEqual(aggregate_gate_status(mixed + [gate("bad", False, 0.5, 0.9)], require_all_evaluated=True), "FAIL")
+        self.assertEqual(aggregate_gate_status([gate("a", True, 1.0, 0.9)], require_all_evaluated=True), "PASS")
 
     def test_hybrid_rrf_and_adaptive_selection_are_gt_free(self) -> None:
         ocr_map = {

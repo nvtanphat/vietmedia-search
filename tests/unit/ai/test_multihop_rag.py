@@ -5,14 +5,16 @@ import unittest
 
 import numpy as np
 
-from offline.evaluation.validation.multihop_ops import (
+from offline.evaluation.validation.multihop_reasoning import (
     build_conditioned_qa_question,
-    needs_decomposition,
     needs_evidence_conditioning,
     parse_evidence_extraction,
+    safe_eval_arithmetic,
+)
+from offline.evaluation.validation.multihop_retrieval import (
+    needs_decomposition,
     parse_subqueries,
     retrieve_evidence_aware,
-    safe_eval_arithmetic,
 )
 from src.vietmedia.qa.rag import build_ocr_bm25_index
 

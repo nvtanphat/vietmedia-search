@@ -2,6 +2,7 @@
 from .common import (
     G4_REF,
     THRESHOLDS,
+    aggregate_gate_status,
     build_connected_component_splits,
     check_adapter_corruption_guards,
     check_invalid_inputs,
@@ -36,6 +37,7 @@ from .stress import (
 __all__ = [
     "G4_REF",
     "THRESHOLDS",
+    "aggregate_gate_status",
     "attribute_counterfactual_gaps",
     "build_connected_component_splits",
     "build_or_load_ocr_cache",

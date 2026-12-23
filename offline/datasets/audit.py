@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""G0 (NB00) Data Engineering & Audit for VietMedia Search.
+"""Dataset engineering and integrity audit for VietMedia Search.
 
-Covers the three pinned MVP datasets defined in docs/IMPLEMENTATION_SPEC.md v1.4:
+Covers the three pinned datasets documented in docs/EVALUATION.md:
 - openviic (UIT-OpenViIC image retrieval)
 - msvd_vi (MSVD-Vi clip retrieval)
 - viinfographicvqa (ViInfographicVQA single/multi-image QA)
 
 Can run locally against prepared raw directories or as a Kaggle CPU entrypoint
-via scripts/kaggle_cli.py (single-file compatible, stdlib core).
+via offline/kaggle/cli.py (single-file compatible, stdlib core).
 """
 from __future__ import annotations
 

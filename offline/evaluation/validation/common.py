@@ -93,6 +93,22 @@ def gate(name: str, passed: bool | None, actual: Any, threshold: Any, note: str 
     return out
 
 
+def aggregate_gate_status(gates: list[dict[str, Any]], *, require_all_evaluated: bool = False) -> str:
+    """Aggregate gate dicts strictly: never promote empty or NOT_EVALUATED gates to PASS."""
+    if not gates:
+        return "NOT_EVALUATED"
+    statuses = [str(g.get("status") or "NOT_EVALUATED").upper() for g in gates]
+    if "FAIL" in statuses:
+        return "FAIL"
+    if all(s == "NOT_EVALUATED" for s in statuses):
+        return "NOT_EVALUATED"
+    if require_all_evaluated and "NOT_EVALUATED" in statuses:
+        return "NOT_EVALUATED"
+    if all(s in ("PASS", "NOT_EVALUATED") for s in statuses):
+        return "PASS"
+    return "NOT_EVALUATED"
+
+
 def build_connected_component_splits(
     items: list[dict[str, Any]],
     *,
@@ -327,7 +343,7 @@ def write_validation_bundle(
     out.mkdir(parents=True, exist_ok=True)
     failed_gates = [g for g in gates if g["status"] == "FAIL"]
     not_eval_gates = [g for g in gates if g["status"] == "NOT_EVALUATED"]
-    overall_status = "FAIL" if failed_gates else "PASS"
+    overall_status = aggregate_gate_status(gates, require_all_evaluated=False)
 
     bench_report = {
         "schema_version": 3,

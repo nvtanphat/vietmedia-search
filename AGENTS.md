@@ -1,6 +1,6 @@
 # VietMedia Search — Engineering Contract
 
-Read `docs/IMPLEMENTATION_SPEC.md` and `configs/releases/release_lock.json` for architecture, locked models, dataset revisions, and acceptance thresholds. Keep historical progress and detailed procedures out of this file; delegate workflows to `.agents/skills/`.
+Read `docs/ARCHITECTURE.md`, `docs/AI_PIPELINE.md`, `docs/EVALUATION.md`, and `configs/releases/release_lock.json` for architecture, locked models, dataset revisions, and acceptance thresholds. Keep historical progress and detailed procedures out of this file; delegate workflows to `.agents/skills/`.
 
 ## Mandatory Rules
 
