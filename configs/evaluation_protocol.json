@@ -8,6 +8,9 @@
     "msvd_t2v_r1": 0.672,
     "oracle_qa_anls": 0.7447
   },
+  "dev_reference_baselines": {
+    "dev60_oracle_qa_anls": 0.7004
+  },
   "thresholds": {
     "max_r1_drop_pp": 0.01,
     "max_oracle_anls_drop_pp": 0.01,

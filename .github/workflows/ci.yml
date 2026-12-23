@@ -21,12 +21,13 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install --index-url https://download.pytorch.org/whl/cpu torch==2.11.0
-          pip install -r apps/api/requirements.txt ruff mypy
-      - name: Lint, format, code quality, and type check Python sources
+          pip install -r apps/api/requirements.txt ruff mypy vulture
+      - name: Lint, format, code quality, dead code, and type check Python sources
         run: |
           ruff check apps src offline tests
           ruff format --check apps src offline tests
           python -m offline.check_code_quality
+          vulture apps src offline --min-confidence 80 --exclude "*/migrations/*,*/__pycache__/*"
           mypy --config-file pyproject.toml --follow-imports=skip src/vietmedia apps/api apps/worker
       - name: Bytecode compile check
         run: python -m compileall -q apps src offline

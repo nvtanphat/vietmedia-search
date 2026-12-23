@@ -1,16 +1,9 @@
-"""Single-GPU deadline-aware scheduler with exact-once slot lifecycle.
-
-Inspired by Clockwork (OSDI 2020) predictable execution and DistServe (OSDI 2024) goodput:
-- Separate lanes (`retrieval` vs `qa`) prevent head-of-line blocking behind multi-second VLM calls.
-- Dedicated GPU worker threads check deadline/cancellation before promoting a task to inflight.
-- Slot decrement occurs strictly inside the worker thread's `finally:` block.
-"""
+"""Single-GPU deadline-aware scheduler with exact-once slot lifecycle."""
 
 from __future__ import annotations
 
 import threading
 import time
-from collections import deque
 from collections.abc import Callable
 from typing import Any, TypeVar
 
@@ -21,6 +14,13 @@ from .cost_model import (
     RequestCostModel,
     RequestCostSpec,
     ScheduledTask,
+)
+from .queue_policy import (
+    COUNTER_KEYS,
+    TaskQueues,
+    build_call_timing,
+    make_pre_exec_error,
+    reject_with_counter,
 )
 
 T = TypeVar("T")
@@ -33,23 +33,6 @@ __all__ = [
     "RequestCostModel",
     "RequestCostSpec",
 ]
-
-_COUNTER_KEYS = (
-    "offered",
-    "admitted",
-    "completed",
-    "rejected_capacity",
-    "rejected_deadline",
-    "rejected_shutdown",
-    "timeout_queue",
-    "timeout_exec",
-    "cancelled_pre_exec",
-    "cancelled_exec",
-    "failed_oom",
-    "failed_other",
-    "slo_met",
-    "slo_missed",
-)
 
 
 class DeadlineScheduler:
@@ -79,10 +62,10 @@ class DeadlineScheduler:
         self._max_memory_reserved_ratio = float(max_memory_reserved_ratio)
 
         self._cond = threading.Condition()
-        self._fifo_queue: deque[ScheduledTask[Any]] = deque()
-        self._retrieval_queue: list[ScheduledTask[Any]] = []
-        self._qa_queue: list[ScheduledTask[Any]] = []
-        self._consecutive_retrieval = 0
+        self._queues = TaskQueues(
+            dual_lane=policy in ("edf_dual_lane", "cost_aware_deadline"),
+            anti_starvation_max_retrieval=self.anti_starvation_max_retrieval,
+        )
         self._seq = 0
         self._inflight = 0
         self._peak_inflight = 0
@@ -90,7 +73,7 @@ class DeadlineScheduler:
         self._shutdown = False
         self._fail_closed = False
         self._fail_closed_reason = ""
-        self._counters: dict[str, int] = dict.fromkeys(_COUNTER_KEYS, 0)
+        self._counters: dict[str, int] = dict.fromkeys(COUNTER_KEYS, 0)
         self._workers = [
             threading.Thread(target=self._worker_loop, name=f"vms-gpu-{i}", daemon=True)
             for i in range(self.max_concurrency)
@@ -98,54 +81,11 @@ class DeadlineScheduler:
         for t in self._workers:
             t.start()
 
-    def _is_dual_lane(self) -> bool:
-        return self.policy in ("edf_dual_lane", "cost_aware_deadline")
-
-    def _queued_count_locked(self) -> int:
-        if self._is_dual_lane():
-            return len(self._retrieval_queue) + len(self._qa_queue)
-        return len(self._fifo_queue)
-
-    def _estimate_wait_ms_locked(self, lane: str) -> float:
-        now = time.monotonic()
-        est = sum(max(5.0, t_est - (now - t_start) * 1000.0) for t_start, t_est in self._inflight_started_at.values())
-        if self._is_dual_lane():
-            est += sum(t.estimated_exec_ms for t in self._retrieval_queue)
-            if lane != "retrieval":
-                est += sum(t.estimated_exec_ms for t in self._qa_queue)
-        else:
-            est += sum(t.estimated_exec_ms for t in self._fifo_queue)
-        return est / max(1, self.max_concurrency)
-
-    def _pop_next_locked(self) -> ScheduledTask[Any] | None:
-        if not self._is_dual_lane():
-            return self._fifo_queue.popleft() if self._fifo_queue else None
-        if not self._retrieval_queue and not self._qa_queue:
-            return None
-        self._retrieval_queue.sort(key=lambda t: (t.deadline, t.seq))
-        self._qa_queue.sort(key=lambda t: (t.deadline, t.seq))
-        if self._retrieval_queue and not self._qa_queue:
-            self._consecutive_retrieval += 1
-            return self._retrieval_queue.pop(0)
-        if self._qa_queue and not self._retrieval_queue:
-            self._consecutive_retrieval = 0
-            return self._qa_queue.pop(0)
-        if self._consecutive_retrieval >= self.anti_starvation_max_retrieval:
-            self._consecutive_retrieval = 0
-            return self._qa_queue.pop(0)
-        if self._qa_queue[0].deadline < self._retrieval_queue[0].deadline:
-            self._consecutive_retrieval = 0
-            return self._qa_queue.pop(0)
-        self._consecutive_retrieval += 1
-        return self._retrieval_queue.pop(0)
-
     def _expire_pre_exec_locked(self, task: ScheduledTask[Any]) -> None:
         task.cancelled_pre_exec = True
         key = "cancelled_pre_exec" if task.cancel_event.is_set() else "timeout_queue"
         task.outcome = key
-        task.error = InferenceTimeoutError(
-            f"Request expired or cancelled before GPU execution (budget={task.budget_s:.2f}s)"
-        )
+        task.error = make_pre_exec_error(task.budget_s)
         self._counters[key] += 1
         self._counters["slo_missed"] += 1
         task.done_event.set()
@@ -177,11 +117,11 @@ class DeadlineScheduler:
     def _worker_loop(self) -> None:
         while True:
             with self._cond:
-                while not self._shutdown and self._queued_count_locked() == 0:
+                while not self._shutdown and self._queues.count() == 0:
                     self._cond.wait(timeout=0.5)
-                if self._shutdown and self._queued_count_locked() == 0:
+                if self._shutdown and self._queues.count() == 0:
                     return
-                task = self._pop_next_locked()
+                task = self._queues.pop_next()
                 if task is None:
                     continue
                 now = time.monotonic()
@@ -197,37 +137,35 @@ class DeadlineScheduler:
 
     def _check_admission_locked(self, lane: str, est_ms: float, deadline: float, now: float) -> None:
         if self._shutdown or self._fail_closed:
-            self._counters["rejected_shutdown"] += 1
-            self._counters["slo_missed"] += 1
             reason = self._fail_closed_reason or "shutting_down"
-            raise InferenceQueueFullError(f"AI runtime unavailable: {reason}", reason=reason)
+            reject_with_counter(self._counters, "rejected_shutdown", f"AI runtime unavailable: {reason}", reason)
         if self.policy == "cost_aware_deadline" and lane == "qa" and self._memory_probe is not None:
             mem_ratio = float(self._memory_probe())
             if mem_ratio >= self._max_memory_reserved_ratio:
-                self._counters["rejected_capacity"] += 1
-                self._counters["slo_missed"] += 1
-                raise InferenceQueueFullError(
+                reject_with_counter(
+                    self._counters,
+                    "rejected_capacity",
                     f"Memory-aware admission rejected (reserved_ratio={mem_ratio:.3f} >= {self._max_memory_reserved_ratio:.3f})",
-                    reason="memory_pressure",
+                    "memory_pressure",
                 )
         max_total = self.max_concurrency + self.max_queue
-        queued_now = self._queued_count_locked()
+        queued_now = self._queues.count()
         if self._inflight + queued_now >= max_total:
-            self._counters["rejected_capacity"] += 1
-            self._counters["slo_missed"] += 1
-            raise InferenceQueueFullError(
+            reject_with_counter(
+                self._counters,
+                "rejected_capacity",
                 f"AI queue saturated (inflight={self._inflight}, queued={queued_now}, capacity={max_total})",
-                reason="capacity_full",
+                "capacity_full",
             )
         if self.policy in ("deadline_admission", "edf_dual_lane", "cost_aware_deadline"):
-            est_wait_ms = self._estimate_wait_ms_locked(lane)
+            est_wait_ms = self._queues.estimate_wait_ms(lane, self._inflight_started_at, self.max_concurrency)
             remaining_ms = max(0.0, (deadline - now) * 1000.0)
             if est_wait_ms + est_ms > remaining_ms:
-                self._counters["rejected_deadline"] += 1
-                self._counters["slo_missed"] += 1
-                raise InferenceQueueFullError(
+                reject_with_counter(
+                    self._counters,
+                    "rejected_deadline",
                     f"Deadline admission rejected (est_wait={est_wait_ms:.0f}ms + est_exec={est_ms:.0f}ms > rem={remaining_ms:.0f}ms)",
-                    reason="deadline_admission_rejected",
+                    "deadline_admission_rejected",
                 )
 
     def _handle_timeout(self, task: ScheduledTask[T], lane: str, budget_s: float) -> None:
@@ -236,13 +174,7 @@ class DeadlineScheduler:
         with self._cond:
             started = task.started
             if not started:
-                target_q: Any = (
-                    (self._retrieval_queue if lane == "retrieval" else self._qa_queue)
-                    if self._is_dual_lane()
-                    else self._fifo_queue
-                )
-                if task in target_q:
-                    target_q.remove(task)
+                self._queues.remove(lane, task)
                 task.cancelled_pre_exec = True
                 task.outcome = "timeout_queue"
                 self._counters["timeout_queue"] += 1
@@ -272,7 +204,6 @@ class DeadlineScheduler:
         t_enter = float(offered_at) if offered_at is not None else now
         deadline = t_enter + budget_s
         caller_cancel = cancel_event if cancel_event is not None else threading.Event()
-
         with self._cond:
             self._counters["offered"] += 1
             self._check_admission_locked(lane, est_ms, deadline, now)
@@ -288,27 +219,14 @@ class DeadlineScheduler:
                 fn=fn,
                 cancel_event=caller_cancel,
             )
-            if self._is_dual_lane():
-                (self._retrieval_queue if lane == "retrieval" else self._qa_queue).append(task)
-            else:
-                self._fifo_queue.append(task)
+            self._queues.push(lane, task)
             self._counters["admitted"] += 1
             self._cond.notify()
 
         if not task.done_event.wait(timeout=max(0.0, deadline - time.monotonic())):
             self._handle_timeout(task, lane, budget_s)
-
         total_ms = (time.monotonic() - t_enter) * 1000.0
-        timing = {
-            "lane": lane,
-            "outcome": task.outcome,
-            "queue_wait_ms": round(task.queue_wait_ms, 2),
-            "exec_ms": round(task.exec_ms, 2),
-            "total_ms": round(total_ms, 2),
-            "estimated_exec_ms": round(est_ms, 2),
-            "slo_budget_ms": round(budget_s * 1000.0, 2),
-            "slo_met": task.outcome == "completed" and total_ms <= budget_s * 1000.0,
-        }
+        timing = build_call_timing(lane, task.outcome, task.queue_wait_ms, task.exec_ms, total_ms, est_ms, budget_s)
         if task.error is not None:
             if not task.cancelled_pre_exec:
                 with self._cond:
@@ -334,8 +252,7 @@ class DeadlineScheduler:
 
     def queue_stats(self) -> dict[str, Any]:
         with self._cond:
-            q_ret = len(self._retrieval_queue) if self._is_dual_lane() else 0
-            q_qa = len(self._qa_queue) if self._is_dual_lane() else len(self._fifo_queue)
+            q_ret, q_qa = self._queues.lane_counts()
             return {
                 "policy": self.policy,
                 "inflight": self._inflight,
@@ -358,13 +275,7 @@ class DeadlineScheduler:
     def shutdown(self, wait_timeout_s: float = 5.0) -> None:
         with self._cond:
             self._shutdown = True
-            pending = (
-                list(self._retrieval_queue) + list(self._qa_queue) if self._is_dual_lane() else list(self._fifo_queue)
-            )
-            self._retrieval_queue.clear()
-            self._qa_queue.clear()
-            self._fifo_queue.clear()
-            for task in pending:
+            for task in self._queues.drain_all():
                 task.cancelled_pre_exec = True
                 task.outcome = "cancelled_pre_exec"
                 task.error = InferenceQueueFullError("AI runtime is shutting down", reason="shutting_down")

@@ -29,6 +29,16 @@ Load **only** the skill(s) relevant to the active task (progressive disclosure):
 | Kaggle CLI, kernels, datasets, quota, logs | `kaggle-cli` | GPU runs through `offline/kaggle/cli.py`; never log keys |
 | Completion, acceptance, commit/PR checks | `verification-before-completion` | Actual output required before claims |
 
+## Automated Quality Gates (CI-Enforced)
+
+Run before commit and enforced in `.github/workflows/ci.yml`:
+
+- `ruff check apps src offline tests` & `ruff format --check apps src offline tests`
+- `python -m offline.check_code_quality`: enforces `<= 300` lines/file in `apps/` & `src/`, `<= 400` in `offline/`, `<= 12` source files/folder, no catch-all `utils.py`/`helpers.py`, `CC <= 28` in `apps/` & `src/` (`<= 60` in `offline/`, target `<= 10`), zero cross-file duplicate blocks (`>= 8` stmts), zero secret/local-path/fabricated-feature patterns, and strict `apps`/`src`/`offline` import boundaries.
+- `vulture apps src offline --min-confidence 80 --exclude "*/migrations/*,*/__pycache__/*"` (dead code)
+- `mypy --config-file pyproject.toml --follow-imports=skip src/vietmedia apps/api apps/worker` (static types)
+- `python -m unittest discover -s tests` + frontend `typecheck`/`lint`/`build` + Docker image isolation builds.
+
 ## Hard Gate Rule
 
 Proceed strictly in gate order (`G0 -> G6`). Stop on failure with evidence; do not mark `G6` complete until live Docker deployment and end-to-end validation actually pass.

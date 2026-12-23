@@ -39,6 +39,7 @@ class EvaluationProtocol:
     protocol_id: str
     reference_release_id: str
     reference_baselines: dict[str, float]
+    dev_reference_baselines: dict[str, float]
     thresholds: dict[str, float]
 
 
@@ -62,26 +63,36 @@ def load_evaluation_protocol(path: Path | None = None) -> EvaluationProtocol:
     if raw.get("schema_version") != 1:
         raise ValueError(f"Unsupported evaluation protocol schema_version: {raw.get('schema_version')!r}")
     refs = raw.get("reference_baselines")
+    dev_refs = raw.get("dev_reference_baselines") or {}
     thrs = raw.get("thresholds")
-    if not isinstance(refs, dict) or not isinstance(thrs, dict):
-        raise ValueError("evaluation_protocol.json must contain dict 'reference_baselines' and 'thresholds'")
+    if not isinstance(refs, dict) or not isinstance(dev_refs, dict) or not isinstance(thrs, dict):
+        raise ValueError(
+            "evaluation_protocol.json must contain dict 'reference_baselines', 'dev_reference_baselines', and 'thresholds'"
+        )
     missing_refs = [k for k in _REQUIRED_REFERENCE_KEYS if k not in refs]
     missing_thrs = [k for k in _REQUIRED_THRESHOLD_KEYS if k not in thrs]
     if missing_refs or missing_thrs:
         raise ValueError(f"Incomplete evaluation_protocol.json: missing refs={missing_refs}, thresholds={missing_thrs}")
     parsed_refs = {str(k): float(v) for k, v in refs.items()}
+    parsed_dev_refs = {str(k): float(v) for k, v in dev_refs.items()}
     parsed_thrs = {str(k): float(v) for k, v in thrs.items()}
-    if not all(np.isfinite(list(parsed_refs.values()))) or not all(np.isfinite(list(parsed_thrs.values()))):
+    if (
+        not all(np.isfinite(list(parsed_refs.values())))
+        or not all(np.isfinite(list(parsed_dev_refs.values())))
+        or not all(np.isfinite(list(parsed_thrs.values())))
+    ):
         raise ValueError("evaluation_protocol.json contains non-finite numeric values")
     return EvaluationProtocol(
         protocol_id=str(raw["protocol_id"]),
         reference_release_id=str(raw["reference_release_id"]),
         reference_baselines=parsed_refs,
+        dev_reference_baselines=parsed_dev_refs,
         thresholds=parsed_thrs,
     )
 
 
 EVAL_PROTOCOL: EvaluationProtocol = load_evaluation_protocol()
-# Exported immutable aliases from configs/evaluation_protocol.json for backwards compatibility inside offline/.
+# Exported immutable aliases from configs/evaluation_protocol.json for offline evaluation callers.
 G4_REF: dict[str, float] = dict(EVAL_PROTOCOL.reference_baselines)
+DEV_REF: dict[str, float] = dict(EVAL_PROTOCOL.dev_reference_baselines)
 THRESHOLDS: dict[str, float] = dict(EVAL_PROTOCOL.thresholds)

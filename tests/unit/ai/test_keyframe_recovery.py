@@ -80,7 +80,7 @@ class G3RecoveryAndPerceptionTests(unittest.TestCase):
 
     def test_asr_auto_detects_no_audio_stream(self):
         asr = VietnameseASRAdapter()
-        with patch("src.vietmedia.perception.detect_audio_stream", return_value=False):
+        with patch("src.vietmedia.perception.ocr_asr.detect_audio_stream", return_value=False):
             res = asr.transcribe(Path("dummy.avi"))
         self.assertEqual(res["status"], "no_audio_stream")
 

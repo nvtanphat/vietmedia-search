@@ -12,8 +12,16 @@ from src.vietmedia.config import ReleaseLock
 from src.vietmedia.grounding import EvidenceCandidate
 from src.vietmedia.serving.runtime import AIRuntime
 
-from ..common import THRESHOLDS, compute_paired_bootstrap_ci, find_input_file, gate, latency_stats, sha256_file
+from ..common import (
+    THRESHOLDS,
+    compute_paired_bootstrap_ci,
+    find_input_file,
+    gate,
+    latency_stats,
+    sha256_file,
+)
 from ..counterfactual import attribute_counterfactual_gaps, run_ocr_backend_benchmark
+from ..protocol import DEV_REF
 from .ablation_stages import run_counterfactual_stage, run_selective_stage, select_dev_winner
 from .candidates import _evaluate_candidate_rankings, enrich_answer_sources_from_raw
 from .scoring import _eval_v0_qa, _prepare_gallery_and_rankings
@@ -201,9 +209,9 @@ def run_rag_ablation_suite(
         ),
         gate(
             "oracle_qa_anls_vs_ref",
-            oracle_sum["overall"]["ANLS"] >= 0.7004 - THRESHOLDS["max_oracle_anls_drop_pp"],
+            oracle_sum["overall"]["ANLS"] >= DEV_REF["dev60_oracle_qa_anls"] - THRESHOLDS["max_oracle_anls_drop_pp"],
             oracle_sum["overall"]["ANLS"],
-            round(0.7004 - THRESHOLDS["max_oracle_anls_drop_pp"], 4),
+            round(DEV_REF["dev60_oracle_qa_anls"] - THRESHOLDS["max_oracle_anls_drop_pp"], 4),
         ),
         gate(
             "verified_negative_refusal_accuracy",
