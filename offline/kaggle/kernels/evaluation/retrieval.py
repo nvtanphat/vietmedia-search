@@ -4,6 +4,7 @@ Modes via env VMS_EVAL_MODE:
   - frozen (default): ENFORCES locked release_lock.json over UIT-OpenViIC + MSVD-Vi frozen tests.
   - openviic_transfer: compares pretrained R0 vs locked MSVD-Vi LoRA adapter on UIT-OpenViIC dev.
 """
+
 from __future__ import annotations
 
 import csv
@@ -14,7 +15,6 @@ import sys
 import time
 from pathlib import Path
 
-from src.vietmedia.config import LoRAAdapterSpec, ReleaseLock, RetrievalConfig
 from offline.evaluation import (
     assert_eval_isolation,
     evaluate_image_retrieval,
@@ -25,6 +25,7 @@ from offline.evaluation import (
     write_eval_manifest,
     write_json,
 )
+from src.vietmedia.config import LoRAAdapterSpec, ReleaseLock, RetrievalConfig
 from src.vietmedia.retrieval import SiglipRetrievalEncoder
 
 MODEL_ID = "google/siglip2-so400m-patch14-384"
@@ -67,14 +68,38 @@ def _run_frozen(out: Path, run_id: str, stage: str, source_sha: str) -> None:
     ms_ids, ms_qids, ms_qtexts, ms_qrels = load_msvd_queries(ms_rows, max_captions_per_clip=5)
     ms_paths = [ms_root / cid if (ms_root / cid).is_file() else ms_root / "videos" / cid for cid in ms_ids]
     ms_res = evaluate_video_retrieval(
-        enc, ms_ids, ms_paths, ms_qids, ms_qtexts, ms_qrels,
-        num_frames=lock.retrieval.num_video_frames, pooling=lock.retrieval.video_pooling,
+        enc,
+        ms_ids,
+        ms_paths,
+        ms_qids,
+        ms_qtexts,
+        ms_qrels,
+        num_frames=lock.retrieval.num_video_frames,
+        pooling=lock.retrieval.video_pooling,
     )
 
     rows = [
-        {"dataset": "openviic_frozen_test", "task": "text_to_image", "model_id": lock.retrieval.model_id, "adapter_sha256": enc.loaded_adapter_sha256 or "", **ov_res["text_to_image"]},
-        {"dataset": "openviic_frozen_test", "task": "image_to_text", "model_id": lock.retrieval.model_id, "adapter_sha256": enc.loaded_adapter_sha256 or "", **ov_res["image_to_text"]},
-        {"dataset": "msvd_vi_frozen_test", "task": "text_to_video", "model_id": lock.retrieval.model_id, "adapter_sha256": enc.loaded_adapter_sha256 or "", **ms_res["text_to_video"]},
+        {
+            "dataset": "openviic_frozen_test",
+            "task": "text_to_image",
+            "model_id": lock.retrieval.model_id,
+            "adapter_sha256": enc.loaded_adapter_sha256 or "",
+            **ov_res["text_to_image"],
+        },
+        {
+            "dataset": "openviic_frozen_test",
+            "task": "image_to_text",
+            "model_id": lock.retrieval.model_id,
+            "adapter_sha256": enc.loaded_adapter_sha256 or "",
+            **ov_res["image_to_text"],
+        },
+        {
+            "dataset": "msvd_vi_frozen_test",
+            "task": "text_to_video",
+            "model_id": lock.retrieval.model_id,
+            "adapter_sha256": enc.loaded_adapter_sha256 or "",
+            **ms_res["text_to_video"],
+        },
     ]
     csv_path = out / "frozen_retrieval_results.csv"
     with csv_path.open("w", encoding="utf-8", newline="") as f:
@@ -82,10 +107,15 @@ def _run_frozen(out: Path, run_id: str, stage: str, source_sha: str) -> None:
         w.writeheader()
         w.writerows(rows)
     write_eval_manifest(
-        out, kind="g4_frozen_retrieval", stage=stage, run_id=run_id, source_sha256=source_sha,
+        out,
+        kind="g4_frozen_retrieval",
+        stage=stage,
+        run_id=run_id,
+        source_sha256=source_sha,
         file_paths=[csv_path],
         extra_meta={
-            "release_id": lock.release_id, "config_hash": lock.config_hash(),
+            "release_id": lock.release_id,
+            "config_hash": lock.config_hash(),
             "loaded_adapter_sha256": enc.loaded_adapter_sha256,
             "core_sha256": os.environ.get("VMS_CORE_SHA256"),
         },
@@ -98,7 +128,9 @@ def _run_openviic_transfer(out: Path, run_id: str, stage: str, source_sha: str) 
     if adapter_env:
         adapter_path = Path(adapter_env)
     else:
-        cands = [p for p in sorted(Path("/kaggle/input").rglob("adapter_model.safetensors")) if "best_lora_adapter" in str(p)]
+        cands = [
+            p for p in sorted(Path("/kaggle/input").rglob("adapter_model.safetensors")) if "best_lora_adapter" in str(p)
+        ]
         if not cands:
             raise FileNotFoundError("Could not locate best_lora_adapter/adapter_model.safetensors under /kaggle/input")
         adapter_path = cands[0]
@@ -110,14 +142,19 @@ def _run_openviic_transfer(out: Path, run_id: str, stage: str, source_sha: str) 
         ov_root / "dev.json", ov_root / "images", require_existing_images=True
     )
 
-    base_cfg = RetrievalConfig(model_id=MODEL_ID, model_revision=MODEL_REV, processor_revision=MODEL_REV, precision="float32")
+    base_cfg = RetrievalConfig(
+        model_id=MODEL_ID, model_revision=MODEL_REV, processor_revision=MODEL_REV, precision="float32"
+    )
     enc_r0 = SiglipRetrievalEncoder(base_cfg, device="cuda")
     enc_r0.load()
     r0 = evaluate_image_retrieval(enc_r0, ov_ids, ov_paths, ov_qids, ov_qtexts, ov_t2i_q)["text_to_image"]
     enc_r0.unload()
 
     lora_cfg = RetrievalConfig(
-        model_id=MODEL_ID, model_revision=MODEL_REV, processor_revision=MODEL_REV, precision="float32",
+        model_id=MODEL_ID,
+        model_revision=MODEL_REV,
+        processor_revision=MODEL_REV,
+        precision="float32",
         adapter=LoRAAdapterSpec(path=str(adapter_path), sha256=adapter_sha, base_model_id=MODEL_ID),
     )
     enc_r2 = SiglipRetrievalEncoder(lora_cfg, device="cuda")
@@ -126,16 +163,28 @@ def _run_openviic_transfer(out: Path, run_id: str, stage: str, source_sha: str) 
     enc_r2.unload()
 
     rp = out / "transfer_report.json"
-    write_json(rp, {
-        "schema_version": 2, "kind": "openviic_transfer_eval", "stage": stage, "run_id": run_id,
-        "model_id": MODEL_ID, "model_revision": MODEL_REV, "adapter_sha256": adapter_sha,
-        "docs": len(ov_ids), "queries": len(ov_qids),
-        "r0_openviic": r0, "r2_msvd_transfer_openviic": r2,
-        "delta_r1": round(float(r2["Recall@1"]) - float(r0["Recall@1"]), 6),
-        "delta_mrr": round(float(r2["MRR"]) - float(r0["MRR"]), 6),
-        "elapsed_s": round(time.perf_counter() - t0, 2),
-    })
-    write_eval_manifest(out, kind="openviic_transfer_eval", stage=stage, run_id=run_id, source_sha256=source_sha, file_paths=[rp])
+    write_json(
+        rp,
+        {
+            "schema_version": 2,
+            "kind": "openviic_transfer_eval",
+            "stage": stage,
+            "run_id": run_id,
+            "model_id": MODEL_ID,
+            "model_revision": MODEL_REV,
+            "adapter_sha256": adapter_sha,
+            "docs": len(ov_ids),
+            "queries": len(ov_qids),
+            "r0_openviic": r0,
+            "r2_msvd_transfer_openviic": r2,
+            "delta_r1": round(float(r2["Recall@1"]) - float(r0["Recall@1"]), 6),
+            "delta_mrr": round(float(r2["MRR"]) - float(r0["MRR"]), 6),
+            "elapsed_s": round(time.perf_counter() - t0, 2),
+        },
+    )
+    write_eval_manifest(
+        out, kind="openviic_transfer_eval", stage=stage, run_id=run_id, source_sha256=source_sha, file_paths=[rp]
+    )
 
 
 def main() -> None:

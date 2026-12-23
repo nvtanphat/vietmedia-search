@@ -1,13 +1,15 @@
 """Text-tower LoRA training loop for SigLIP-2 infographic retrieval fine-tuning."""
+
 from __future__ import annotations
 
 import json
 import math
 import random
 import time
+from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 import numpy as np
 
@@ -151,7 +153,12 @@ def run_infographic_training(
         with torch.amp.autocast(device_type="cuda", dtype=torch.float16, enabled=(device == "cuda")):
             t_info = unwrap_feature_tensor(model.get_text_features(**inp_t))
         info_res = multi_positive_sigmoid_loss(
-            elig_tensor[v_idx], t_info, cand_ids, [a.anchor_id for a in batch_anc], logit_scale, logit_bias,
+            elig_tensor[v_idx],
+            t_info,
+            cand_ids,
+            [a.anchor_id for a in batch_anc],
+            logit_scale,
+            logit_bias,
             pos_mask_override=torch.from_numpy(pos_np).to(device),
             ignore_mask=torch.from_numpy(ign_np).to(device),
             balance_pos_neg=cfg.balance_pn,
@@ -189,10 +196,18 @@ def run_infographic_training(
 
         if cfg.mode == "smoke" and micro == 4:
             save_lora_ckpt(
-                smoke_ckpt_dir, model=model, optimizer=opt,
-                scheduler_state={"opt_step": opt_step, "ms_cursor": ms_cursor}, rng=rng,
-                global_step=opt_step, epoch=1, data_cursor=cursor, exposure_count=micro * cfg.b_info,
-                dataset_hash=dataset_hash, config_hash=cfg_hash, best_val_metric=None,
+                smoke_ckpt_dir,
+                model=model,
+                optimizer=opt,
+                scheduler_state={"opt_step": opt_step, "ms_cursor": ms_cursor},
+                rng=rng,
+                global_step=opt_step,
+                epoch=1,
+                data_cursor=cursor,
+                exposure_count=micro * cfg.b_info,
+                dataset_hash=dataset_hash,
+                config_hash=cfg_hash,
+                best_val_metric=None,
             )
             saved_rng_state = rng.getstate()
             loss_raw, info = _run_micro(b_anc, b_ms)
@@ -228,7 +243,7 @@ def run_infographic_training(
                 print(
                     f"[{cfg.mode}] opt_step={opt_step}/{total_opt_steps} lr={lr_now:.2e} "
                     f"loss={losses[-1]:.4f} info={info['info']:.4f} msvd={info['msvd']:.4f} "
-                    f"pos={info['pos']} neg={info['neg']} gn={gn:.3f} elapsed={time.perf_counter()-t_train:.1f}s",
+                    f"pos={info['pos']} neg={info['neg']} gn={gn:.3f} elapsed={time.perf_counter() - t_train:.1f}s",
                     flush=True,
                 )
 
@@ -254,10 +269,18 @@ def run_infographic_training(
 
     if cfg.mode != "smoke":
         save_lora_ckpt(
-            out_dir / "final_resumable_ckpt", model=model, optimizer=opt,
-            scheduler_state={"opt_step": opt_step, "ms_cursor": ms_cursor}, rng=rng,
-            global_step=opt_step, epoch=cfg.epochs, data_cursor=cursor, exposure_count=total_micro_steps * cfg.b_info,
-            dataset_hash=dataset_hash, config_hash=cfg_hash, best_val_metric=round(best_score, 6),
+            out_dir / "final_resumable_ckpt",
+            model=model,
+            optimizer=opt,
+            scheduler_state={"opt_step": opt_step, "ms_cursor": ms_cursor},
+            rng=rng,
+            global_step=opt_step,
+            epoch=cfg.epochs,
+            data_cursor=cursor,
+            exposure_count=total_micro_steps * cfg.b_info,
+            dataset_hash=dataset_hash,
+            config_hash=cfg_hash,
+            best_val_metric=round(best_score, 6),
         )
 
     return {

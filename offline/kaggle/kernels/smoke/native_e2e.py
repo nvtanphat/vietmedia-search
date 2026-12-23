@@ -4,6 +4,7 @@ Launches real PostgreSQL 16, Redis, Qdrant v1.12.4, MinIO, uvicorn ai-service (s
 uvicorn api (CPU), celery worker-cpu, and celery beat, delegating journeys/ANN/stress to
 `offline/evaluation/validation/e2e_journeys.py`.
 """
+
 from __future__ import annotations
 
 import os
@@ -19,9 +20,22 @@ from offline.evaluation.validation.e2e_journeys import run_core_journeys, run_li
 from offline.evaluation.validation.native_services import NativeStack, nvidia_smi_mb
 
 
-def _write_manifest(out: Path, run_id: str, stage: str, source_sha: str, files: list[Path], extra: dict[str, Any]) -> None:
+def _write_manifest(
+    out: Path, run_id: str, stage: str, source_sha: str, files: list[Path], extra: dict[str, Any]
+) -> None:
     fmap = {fp.relative_to(out).as_posix(): sha256_file(fp) for fp in files if fp.is_file()}
-    write_json(out / "manifest.json", {"schema_version": 2, "kind": "native_production_e2e", "stage": stage, "run_id": run_id, "source_sha256": source_sha, **extra, "files": fmap})
+    write_json(
+        out / "manifest.json",
+        {
+            "schema_version": 2,
+            "kind": "native_production_e2e",
+            "stage": stage,
+            "run_id": run_id,
+            "source_sha256": source_sha,
+            **extra,
+            "files": fmap,
+        },
+    )
     (out / "SUCCESS").write_text(f"{run_id}\n", encoding="utf-8")
 
 
@@ -32,9 +46,15 @@ def _stage_work_root(core_dir: Path, lock_path: Path) -> Path:
     root.mkdir(parents=True)
     shutil.copytree(core_dir / "src", root / "src")
     (root / "configs" / "releases").mkdir(parents=True, exist_ok=True)
-    shutil.copy2(core_dir / "configs" / "releases" / "runtime_policy.json", root / "configs" / "releases" / "runtime_policy.json")
+    shutil.copy2(
+        core_dir / "configs" / "releases" / "runtime_policy.json", root / "configs" / "releases" / "runtime_policy.json"
+    )
     shutil.copy2(lock_path, root / "configs" / "releases" / "release_lock.json")
-    app_ds = next(p for p in Path("/kaggle/input").rglob("*") if "vms-app-source-private" in str(p) and (p.name == "apps.zip" or (p.is_dir() and (p / "api").is_dir())))
+    app_ds = next(
+        p
+        for p in Path("/kaggle/input").rglob("*")
+        if "vms-app-source-private" in str(p) and (p.name == "apps.zip" or (p.is_dir() and (p / "api").is_dir()))
+    )
     if app_ds.name == "apps.zip":
         with zipfile.ZipFile(app_ds, "r") as zf:
             dest = root if any(n.startswith("apps/") for n in zf.namelist()) else (root / "apps")
@@ -110,13 +130,19 @@ def main() -> None:
         from sqlalchemy import create_engine
 
         api = httpx.Client(base_url="http://127.0.0.1:8000", timeout=90.0)
-        ai_cli = httpx.Client(base_url="http://127.0.0.1:8100", headers={"X-Internal-Token": internal_token}, timeout=90.0)
+        ai_cli = httpx.Client(
+            base_url="http://127.0.0.1:8100", headers={"X-Internal-Token": internal_token}, timeout=90.0
+        )
         qd = QdrantClient(url="http://127.0.0.1:6333", timeout=30.0)
         pg_eng = create_engine(base_env["VMS_DATABASE_URL"])
 
         r_noauth = httpx.get("http://127.0.0.1:8100/internal/meta", timeout=5.0)
         ai_meta = ai_cli.get("/internal/meta").json()
-        details["startup_parity"] = {"api_ready": api.get("/health/ready").status_code, "ai_ready": httpx.get("http://127.0.0.1:8100/health/ready", timeout=10.0).status_code, "ai_meta": ai_meta}
+        details["startup_parity"] = {
+            "api_ready": api.get("/health/ready").status_code,
+            "ai_ready": httpx.get("http://127.0.0.1:8100/health/ready", timeout=10.0).status_code,
+            "ai_meta": ai_meta,
+        }
         sec_gates.append(gate("internal_token_required", r_noauth.status_code == 401, r_noauth.status_code, 401))
 
         j_out, ctx = run_core_journeys(api, ai_cli, qd, pg_eng, stack, active_gen=ai_meta["active_generation"])
@@ -127,7 +153,9 @@ def main() -> None:
         api = j_out["api"]
 
         ann_recall10 = run_live_ann_recall(ai_cli, qd, ctx["all_ov_paths"], ctx["ov_qtexts"])
-        stress = run_mixed_stress(api, ctx["hdr_a"], ctx["ws_a"], ctx["sel_qa"], ctx["ov_qtexts"], stress_s=stress_s, errors=errors)
+        stress = run_mixed_stress(
+            api, ctx["hdr_a"], ctx["ws_a"], ctx["sel_qa"], ctx["ov_qtexts"], stress_s=stress_s, errors=errors
+        )
 
         stack.stop_process("ai_service")
         time.sleep(3.0)
@@ -137,25 +165,110 @@ def main() -> None:
         srch_stats = latency_stats(ctx["search_warm_ms"])
         qa_c1_stats = latency_stats(ctx["qa_c1_ms"])
         n_qa = max(len(ctx["sel_qa"]), 1)
-        ai_gates.extend([
-            gate("ann_recall10_vs_exact_live_qdrant", ann_recall10 >= THRESHOLDS["ann_recall10_vs_exact_min"], ann_recall10, THRESHOLDS["ann_recall10_vs_exact_min"]),
-            gate("schema_validity", ctx["qa_valid"] / n_qa >= THRESHOLDS["schema_valid_min"], round(ctx["qa_valid"] / n_qa, 4), THRESHOLDS["schema_valid_min"]),
-            gate("citation_reference_validity", ctx["qa_cite_valid"] / n_qa >= THRESHOLDS["ref_valid_min"], round(ctx["qa_cite_valid"] / n_qa, 4), THRESHOLDS["ref_valid_min"]),
-            gate("viinfo_evidence_recall5", None, None, THRESHOLDS["evidence_recall5_min"], note="Measured in dedicated offline validation suite; not executed inside E2E harness."),
-            gate("viinfo_rag_anls", None, None, THRESHOLDS["rag_anls_min"], note="Measured in dedicated offline validation suite; not executed inside E2E harness."),
-            gate("selective_answerable_coverage", None, None, THRESHOLDS["answerable_coverage_min"], note="Measured in dedicated offline validation suite; not executed inside E2E harness."),
-            gate("selective_verified_neg_refusal", None, None, THRESHOLDS["refusal_acc_min"], note="Measured in dedicated offline validation suite; not executed inside E2E harness."),
-        ])
-        perf_gates.extend([
-            gate("search_warm_p95_ms", srch_stats["p95_ms"] <= THRESHOLDS["warm_query_p95_ms_max"], srch_stats["p95_ms"], THRESHOLDS["warm_query_p95_ms_max"]),
-            gate("qa_c1_p95_ms", qa_c1_stats["p95_ms"] <= THRESHOLDS["qa_c1_p95_ms_max"], qa_c1_stats["p95_ms"], THRESHOLDS["qa_c1_p95_ms_max"]),
-            gate("operating_load_success_rate_c4", stress["stress_success_rate"] >= THRESHOLDS["operating_load_success_rate_min"], stress["stress_success_rate"], THRESHOLDS["operating_load_success_rate_min"]),
-            gate("sustained_stress_duration_s", stress_s >= THRESHOLDS["stress_min_duration_s"], stress_s, THRESHOLDS["stress_min_duration_s"]),
-            gate("peak_vram_ratio", stress["peak_ratio"] <= THRESHOLDS["peak_vram_reserved_ratio_max"], stress["peak_ratio"], THRESHOLDS["peak_vram_reserved_ratio_max"]),
-            gate("gpu_memory_growth_ratio", stress["mem_growth_ratio"] <= THRESHOLDS["memory_growth_ratio_max"], stress["mem_growth_ratio"], THRESHOLDS["memory_growth_ratio_max"]),
-            gate("shutdown_freed_ratio", freed_ratio >= THRESHOLDS["shutdown_freed_ratio_min"], freed_ratio, THRESHOLDS["shutdown_freed_ratio_min"]),
-        ])
-        perf_metrics = {"search_warm_http_ms": srch_stats, "qa_c1_http_ms": qa_c1_stats, **stress, "ann_recall10_vs_exact": ann_recall10, "gpu_after_shutdown_mb": after_mb, "shutdown_freed_ratio": freed_ratio}
+        ai_gates.extend(
+            [
+                gate(
+                    "ann_recall10_vs_exact_live_qdrant",
+                    ann_recall10 >= THRESHOLDS["ann_recall10_vs_exact_min"],
+                    ann_recall10,
+                    THRESHOLDS["ann_recall10_vs_exact_min"],
+                ),
+                gate(
+                    "schema_validity",
+                    ctx["qa_valid"] / n_qa >= THRESHOLDS["schema_valid_min"],
+                    round(ctx["qa_valid"] / n_qa, 4),
+                    THRESHOLDS["schema_valid_min"],
+                ),
+                gate(
+                    "citation_reference_validity",
+                    ctx["qa_cite_valid"] / n_qa >= THRESHOLDS["ref_valid_min"],
+                    round(ctx["qa_cite_valid"] / n_qa, 4),
+                    THRESHOLDS["ref_valid_min"],
+                ),
+                gate(
+                    "viinfo_evidence_recall5",
+                    None,
+                    None,
+                    THRESHOLDS["evidence_recall5_min"],
+                    note="Measured in dedicated offline validation suite; not executed inside E2E harness.",
+                ),
+                gate(
+                    "viinfo_rag_anls",
+                    None,
+                    None,
+                    THRESHOLDS["rag_anls_min"],
+                    note="Measured in dedicated offline validation suite; not executed inside E2E harness.",
+                ),
+                gate(
+                    "selective_answerable_coverage",
+                    None,
+                    None,
+                    THRESHOLDS["answerable_coverage_min"],
+                    note="Measured in dedicated offline validation suite; not executed inside E2E harness.",
+                ),
+                gate(
+                    "selective_verified_neg_refusal",
+                    None,
+                    None,
+                    THRESHOLDS["refusal_acc_min"],
+                    note="Measured in dedicated offline validation suite; not executed inside E2E harness.",
+                ),
+            ]
+        )
+        perf_gates.extend(
+            [
+                gate(
+                    "search_warm_p95_ms",
+                    srch_stats["p95_ms"] <= THRESHOLDS["warm_query_p95_ms_max"],
+                    srch_stats["p95_ms"],
+                    THRESHOLDS["warm_query_p95_ms_max"],
+                ),
+                gate(
+                    "qa_c1_p95_ms",
+                    qa_c1_stats["p95_ms"] <= THRESHOLDS["qa_c1_p95_ms_max"],
+                    qa_c1_stats["p95_ms"],
+                    THRESHOLDS["qa_c1_p95_ms_max"],
+                ),
+                gate(
+                    "operating_load_success_rate_c4",
+                    stress["stress_success_rate"] >= THRESHOLDS["operating_load_success_rate_min"],
+                    stress["stress_success_rate"],
+                    THRESHOLDS["operating_load_success_rate_min"],
+                ),
+                gate(
+                    "sustained_stress_duration_s",
+                    stress_s >= THRESHOLDS["stress_min_duration_s"],
+                    stress_s,
+                    THRESHOLDS["stress_min_duration_s"],
+                ),
+                gate(
+                    "peak_vram_ratio",
+                    stress["peak_ratio"] <= THRESHOLDS["peak_vram_reserved_ratio_max"],
+                    stress["peak_ratio"],
+                    THRESHOLDS["peak_vram_reserved_ratio_max"],
+                ),
+                gate(
+                    "gpu_memory_growth_ratio",
+                    stress["mem_growth_ratio"] <= THRESHOLDS["memory_growth_ratio_max"],
+                    stress["mem_growth_ratio"],
+                    THRESHOLDS["memory_growth_ratio_max"],
+                ),
+                gate(
+                    "shutdown_freed_ratio",
+                    freed_ratio >= THRESHOLDS["shutdown_freed_ratio_min"],
+                    freed_ratio,
+                    THRESHOLDS["shutdown_freed_ratio_min"],
+                ),
+            ]
+        )
+        perf_metrics = {
+            "search_warm_http_ms": srch_stats,
+            "qa_c1_http_ms": qa_c1_stats,
+            **stress,
+            "ann_recall10_vs_exact": ann_recall10,
+            "gpu_after_shutdown_mb": after_mb,
+            "shutdown_freed_ratio": freed_ratio,
+        }
     except Exception as exc:
         errors.append({"kind": "fatal", "err": repr(exc)})
         func_gates.append(gate("e2e_execution_completed", False, str(exc)[:300], True))
@@ -170,14 +283,29 @@ def main() -> None:
     }
     overall = "FAIL" if "FAIL" in cat.values() else ("NOT_EVALUATED" if "NOT_EVALUATED" in cat.values() else "PASS")
     report = {
-        "schema_version": 2, "kind": "native_production_e2e", "run_id": run_id,
-        "overall_status": overall, **cat,
-        "functional_gates": func_gates, "security_gates": sec_gates,
-        "ai_quality_gates": ai_gates, "performance_gates": perf_gates,
-        "details": details, "error_count": len(errors), "elapsed_s": round(time.perf_counter() - t0, 2),
+        "schema_version": 2,
+        "kind": "native_production_e2e",
+        "run_id": run_id,
+        "overall_status": overall,
+        **cat,
+        "functional_gates": func_gates,
+        "security_gates": sec_gates,
+        "ai_quality_gates": ai_gates,
+        "performance_gates": perf_gates,
+        "details": details,
+        "error_count": len(errors),
+        "elapsed_s": round(time.perf_counter() - t0, 2),
     }
-    rp, pp, mp, ep = out / "e2e_report.json", out / "per_query_predictions.jsonl", out / "performance_metrics.json", out / "error_traces.json"
-    write_json(rp, report); write_jsonl(pp, preds); write_json(mp, perf_metrics); write_json(ep, errors)
+    rp, pp, mp, ep = (
+        out / "e2e_report.json",
+        out / "per_query_predictions.jsonl",
+        out / "performance_metrics.json",
+        out / "error_traces.json",
+    )
+    write_json(rp, report)
+    write_jsonl(pp, preds)
+    write_json(mp, perf_metrics)
+    write_json(ep, errors)
     _write_manifest(out, run_id, stage, source_sha, [rp, pp, mp, ep], {"overall_status": overall, **cat})
     print(f"NATIVE_E2E OVERALL={overall} {cat} elapsed_s={report['elapsed_s']}", flush=True)
 

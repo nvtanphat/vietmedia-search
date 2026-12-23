@@ -1,8 +1,9 @@
 """Authoritative PostgreSQL logical schema (portable types for SQLite CI tests)."""
+
 from __future__ import annotations
 
 import uuid
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
 from sqlalchemy import (
@@ -29,7 +30,7 @@ def _uuid() -> str:
 
 
 def _utcnow() -> datetime:
-    return datetime.now(timezone.utc)
+    return datetime.now(UTC)
 
 
 class User(Base):
@@ -59,7 +60,9 @@ class Membership(Base):
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
-    workspace_id: Mapped[str] = mapped_column(String(36), ForeignKey("workspaces.id", ondelete="CASCADE"), nullable=False, index=True)
+    workspace_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("workspaces.id", ondelete="CASCADE"), nullable=False, index=True
+    )
     user_id: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
     role: Mapped[str] = mapped_column(String(16), nullable=False, default="viewer")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_utcnow)
@@ -88,7 +91,9 @@ class Asset(Base):
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
-    workspace_id: Mapped[str] = mapped_column(String(36), ForeignKey("workspaces.id", ondelete="CASCADE"), nullable=False, index=True)
+    workspace_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("workspaces.id", ondelete="CASCADE"), nullable=False, index=True
+    )
     kind: Mapped[str] = mapped_column(String(16), nullable=False)
     filename: Mapped[str] = mapped_column(String(255), nullable=False)
     status: Mapped[str] = mapped_column(String(32), nullable=False, default="UPLOADING")
@@ -96,7 +101,9 @@ class Asset(Base):
     idempotency_key: Mapped[str | None] = mapped_column(String(128), nullable=True)
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_utcnow)
-    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_utcnow, onupdate=_utcnow)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow, onupdate=_utcnow
+    )
 
     versions: Mapped[list[AssetVersion]] = relationship(back_populates="asset", cascade="all, delete-orphan")
 
@@ -106,7 +113,9 @@ class AssetVersion(Base):
     __table_args__ = (UniqueConstraint("asset_id", "sha256", name="uq_asset_version_sha256"),)
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
-    asset_id: Mapped[str] = mapped_column(String(36), ForeignKey("assets.id", ondelete="CASCADE"), nullable=False, index=True)
+    asset_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("assets.id", ondelete="CASCADE"), nullable=False, index=True
+    )
     sha256: Mapped[str] = mapped_column(String(64), nullable=False)
     blob_key: Mapped[str] = mapped_column(String(512), nullable=False)
     mime: Mapped[str] = mapped_column(String(128), nullable=False)
@@ -128,7 +137,9 @@ class Segment(Base):
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
-    asset_version_id: Mapped[str] = mapped_column(String(36), ForeignKey("asset_versions.id", ondelete="CASCADE"), nullable=False)
+    asset_version_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("asset_versions.id", ondelete="CASCADE"), nullable=False
+    )
     generation: Mapped[str] = mapped_column(String(64), nullable=False)
     start_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
     end_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
@@ -140,12 +151,12 @@ class Segment(Base):
 
 class Artifact(Base):
     __tablename__ = "artifacts"
-    __table_args__ = (
-        UniqueConstraint("segment_id", "modality", "source_hash", name="uq_artifact_stage"),
-    )
+    __table_args__ = (UniqueConstraint("segment_id", "modality", "source_hash", name="uq_artifact_stage"),)
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
-    segment_id: Mapped[str] = mapped_column(String(36), ForeignKey("segments.id", ondelete="CASCADE"), nullable=False, index=True)
+    segment_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("segments.id", ondelete="CASCADE"), nullable=False, index=True
+    )
     modality: Mapped[str] = mapped_column(String(32), nullable=False)  # 'visual' | 'ocr' | 'asr' | 'caption' | 'frame'
     object_key: Mapped[str | None] = mapped_column(String(512), nullable=True)
     text_content: Mapped[str | None] = mapped_column(Text, nullable=True)
@@ -157,9 +168,7 @@ class Artifact(Base):
 
 class EmbeddingRef(Base):
     __tablename__ = "embedding_refs"
-    __table_args__ = (
-        UniqueConstraint("segment_id", "generation", "vector_name", name="uq_embedding_ref"),
-    )
+    __table_args__ = (UniqueConstraint("segment_id", "generation", "vector_name", name="uq_embedding_ref"),)
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
     segment_id: Mapped[str] = mapped_column(String(36), ForeignKey("segments.id", ondelete="CASCADE"), nullable=False)
@@ -178,11 +187,19 @@ class Job(Base):
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
-    workspace_id: Mapped[str] = mapped_column(String(36), ForeignKey("workspaces.id", ondelete="CASCADE"), nullable=False, index=True)
-    asset_id: Mapped[str] = mapped_column(String(36), ForeignKey("assets.id", ondelete="CASCADE"), nullable=False, index=True)
-    asset_version_id: Mapped[str | None] = mapped_column(String(36), ForeignKey("asset_versions.id", ondelete="SET NULL"), nullable=True)
+    workspace_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("workspaces.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    asset_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("assets.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    asset_version_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("asset_versions.id", ondelete="SET NULL"), nullable=True
+    )
     generation: Mapped[str] = mapped_column(String(64), nullable=False)
-    job_type: Mapped[str] = mapped_column(String(32), nullable=False, default="ingest")  # 'ingest' | 'reindex' | 'delete'
+    job_type: Mapped[str] = mapped_column(
+        String(32), nullable=False, default="ingest"
+    )  # 'ingest' | 'reindex' | 'delete'
     state: Mapped[str] = mapped_column(String(32), nullable=False, default="QUEUED")
     stage: Mapped[str] = mapped_column(String(32), nullable=False, default="QUEUED")
     progress_pct: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
@@ -191,7 +208,9 @@ class Job(Base):
     lease_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_utcnow)
-    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_utcnow, onupdate=_utcnow)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow, onupdate=_utcnow
+    )
 
 
 class JobStage(Base):
@@ -199,7 +218,9 @@ class JobStage(Base):
     __table_args__ = (UniqueConstraint("idempotency_key", name="uq_job_stage_idem"),)
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
-    job_id: Mapped[str] = mapped_column(String(36), ForeignKey("jobs.id", ondelete="CASCADE"), nullable=False, index=True)
+    job_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("jobs.id", ondelete="CASCADE"), nullable=False, index=True
+    )
     stage: Mapped[str] = mapped_column(String(32), nullable=False)
     unit_id: Mapped[str] = mapped_column(String(128), nullable=False)
     idempotency_key: Mapped[str] = mapped_column(String(160), nullable=False)
@@ -227,7 +248,9 @@ class SearchRun(Base):
     __tablename__ = "search_runs"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
-    workspace_id: Mapped[str] = mapped_column(String(36), ForeignKey("workspaces.id", ondelete="CASCADE"), nullable=False, index=True)
+    workspace_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("workspaces.id", ondelete="CASCADE"), nullable=False, index=True
+    )
     generation: Mapped[str] = mapped_column(String(64), nullable=False)
     query_hash: Mapped[str] = mapped_column(String(64), nullable=False)
     config_hash: Mapped[str] = mapped_column(String(64), nullable=False)

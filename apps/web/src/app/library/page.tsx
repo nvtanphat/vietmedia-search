@@ -4,7 +4,8 @@ import { useCallback, useEffect, useState } from "react";
 import { RefreshCw, Trash2 } from "lucide-react";
 import { MediaCard } from "@/components/MediaCard";
 import { VideoPlayer } from "@/components/VideoPlayer";
-import { api, getStoredWorkspaceId } from "@/lib/api";
+import { api } from "@/lib/api";
+import { getStoredWorkspaceId } from "@/lib/storage";
 import { formatBytes } from "@/lib/hash";
 import type { AssetDetail } from "@/lib/types";
 

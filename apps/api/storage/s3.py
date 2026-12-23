@@ -1,4 +1,5 @@
 """MinIO / S3-compatible private object storage adapter."""
+
 from __future__ import annotations
 
 import hashlib
@@ -11,7 +12,9 @@ from apps.api.config import Settings
 _EXT_RE = re.compile(r"^[a-z0-9]{1,10}$")
 
 
-def build_object_key(workspace_id: str, asset_id: str, version_hash: str, stage: str, content_hash: str, ext: str) -> str:
+def build_object_key(
+    workspace_id: str, asset_id: str, version_hash: str, stage: str, content_hash: str, ext: str
+) -> str:
     """Deterministic safe S3 key — never uses raw user filenames."""
     clean_ext = ext.lower().lstrip(".")
     if not _EXT_RE.match(clean_ext):
@@ -34,7 +37,9 @@ class ObjectStore:
         cfg_kwargs: dict[str, Any] = {"signature_version": "s3v4", "s3": {"addressing_style": "path"}}
         try:
             # botocore >= 1.36 defaults to CRC32 and omits Content-Md5 required by MinIO DeleteObjects.
-            cfg = Config(**cfg_kwargs, request_checksum_calculation="when_required", response_checksum_validation="when_required")
+            cfg = Config(
+                **cfg_kwargs, request_checksum_calculation="when_required", response_checksum_validation="when_required"
+            )
         except TypeError:
             cfg = Config(**cfg_kwargs)
         return boto3.client(

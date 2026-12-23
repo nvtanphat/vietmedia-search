@@ -4,8 +4,8 @@ import unittest
 from pathlib import Path
 
 from offline.datasets import qlora_corpus as prep
-from offline.training.qlora_config import is_vision_parameter, mask_prompt_labels
 from offline.training import compute_config_hash, compute_dataset_hash, extract_canonical_qa_pair
+from offline.training.qlora_config import is_vision_parameter, mask_prompt_labels
 
 
 def _write_json(path: Path, data) -> None:
@@ -50,7 +50,12 @@ class QLoRACorpusAndMaskingTests(unittest.TestCase):
                 raw / "data/multi_train.json",
                 [
                     # Links b.jpg and c.jpg in one connected group.
-                    {"question_id": "10", "image_paths": ["images/b.jpg", "images/c.jpg"], "question": "QM?", "answer": "AM"},
+                    {
+                        "question_id": "10",
+                        "image_paths": ["images/b.jpg", "images/c.jpg"],
+                        "question": "QM?",
+                        "answer": "AM",
+                    },
                     {"question_id": "11", "image_paths": ["images/d.jpg"], "question": "QM2?", "answer": "AM2"},
                 ],
             )

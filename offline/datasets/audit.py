@@ -9,6 +9,7 @@ Covers the three pinned datasets documented in docs/EVALUATION.md:
 Can run locally against prepared raw directories or as a Kaggle CPU entrypoint
 via offline/kaggle/cli.py (single-file compatible, stdlib core).
 """
+
 from __future__ import annotations
 
 import argparse
@@ -161,7 +162,12 @@ def probe_media_ffprobe(path: Path) -> dict[str, Any]:
     try:
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
     except (OSError, subprocess.TimeoutExpired) as exc:
-        return {"decode_status": f"probe_error:{type(exc).__name__}", "duration_ms": None, "has_video": None, "has_audio": None}
+        return {
+            "decode_status": f"probe_error:{type(exc).__name__}",
+            "duration_ms": None,
+            "has_video": None,
+            "has_audio": None,
+        }
     if proc.returncode != 0:
         return {"decode_status": "decode_failed", "duration_ms": None, "has_video": None, "has_audio": None}
     try:
@@ -215,7 +221,7 @@ def audit_openviic(raw_dir: Path, rights_status: str) -> dict[str, Any]:
             continue
         data = _load_json(json_path)
         split_ids: list[str] = []
-        for img_name, raw_caps in sorted(data.items()):
+        for img_name, _raw_caps in sorted(data.items()):
             split_ids.append(img_name)
             img_path = raw_dir / "images" / img_name
             exists = img_path.is_file()
@@ -606,9 +612,7 @@ def run_audit(raw_root: Path, out_dir: Path, dataset_plan_path: Path | None = No
             for k in ("single", "multi"):
                 qa_pool[k].extend(res["qa_samples"][k])
         item_count = len(res["manifest"])
-        error_rate = (
-            (res["missing_count"] + res["decode_failed_count"]) / item_count if item_count else 1.0
-        )
+        error_rate = (res["missing_count"] + res["decode_failed_count"]) / item_count if item_count else 1.0
         rights = plan[ds_id]["rights_status"]
         ext_rights = plan[ds_id]["external_api_rights"]
         dataset_summary[ds_id] = {
@@ -632,13 +636,9 @@ def run_audit(raw_root: Path, out_dir: Path, dataset_plan_path: Path | None = No
 
     leakage = detect_cross_split_leakage(all_manifest)
     if leakage["exact_sha256_cross_split_count"] > 0:
-        blockers.append(
-            f"cross-split exact SHA-256 leakage detected: {leakage['exact_sha256_cross_split_count']}"
-        )
+        blockers.append(f"cross-split exact SHA-256 leakage detected: {leakage['exact_sha256_cross_split_count']}")
     if leakage["source_group_cross_split_count"] > 0:
-        blockers.append(
-            f"cross-split source_group leakage detected: {leakage['source_group_cross_split_count']}"
-        )
+        blockers.append(f"cross-split source_group leakage detected: {leakage['source_group_cross_split_count']}")
 
     rng = random.Random(SEED)
     review_samples = {

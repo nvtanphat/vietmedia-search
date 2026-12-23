@@ -1,10 +1,11 @@
 """Shared media preprocessing and fenced whole-clip / image indexing reusing src/vietmedia."""
+
 from __future__ import annotations
 
 import hashlib
 import logging
 import tempfile
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -36,7 +37,9 @@ def _sha256_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def _extract_optional_ocr(image_path: Path, source_id: str, settings: Settings, runtime: Any = None) -> tuple[str, float, str] | None:
+def _extract_optional_ocr(
+    image_path: Path, source_id: str, settings: Settings, runtime: Any = None
+) -> tuple[str, float, str] | None:
     """Optional canonical Vietnamese OCR extraction governed by RuntimePolicy / VMS_ENABLE_OCR."""
     global _OCR_ADAPTER
     del source_id  # Keep stored OCR text clean (no [asset_id] UUID prefix) for eval/prod BM25 parity.
@@ -214,7 +217,7 @@ def preprocess_and_index_asset(
                         progress_pct=100,
                         lease_until=None,
                         last_error=None,
-                        updated_at=datetime.now(timezone.utc),
+                        updated_at=datetime.now(UTC),
                     )
                     .execution_options(synchronize_session=False)
                 )

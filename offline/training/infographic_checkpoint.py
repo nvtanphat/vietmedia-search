@@ -1,4 +1,5 @@
 """Model loading, frozen-vision fingerprinting, atomic checkpoint resume, and WiSE-FT helpers."""
+
 from __future__ import annotations
 
 import json
@@ -168,7 +169,9 @@ def restore_lora_ckpt(
 
         set_peft_model_state_dict(model, state)
 
-    optimizer.load_state_dict(torch.load(ckpt_dir / str(meta.optimizer_state_file), map_location="cpu", weights_only=False))
+    optimizer.load_state_dict(
+        torch.load(ckpt_dir / str(meta.optimizer_state_file), map_location="cpu", weights_only=False)
+    )
     rng_payload = torch.load(ckpt_dir / str(meta.rng_state_file), map_location="cpu", weights_only=False)
     rng.setstate(rng_payload["python_random"])
     np.random.set_state(rng_payload["numpy_random"])

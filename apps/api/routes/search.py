@@ -1,14 +1,15 @@
 """Semantic / hybrid retrieval endpoint enforcing workspace isolation and timeouts."""
+
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy.orm import Session
 
-from apps.api.schemas import SearchRequest, SearchResponse
 from apps.api.db import get_db
-from src.vietmedia.serving.runtime import InferenceQueueFullError, InferenceTimeoutError
+from apps.api.schemas import SearchRequest, SearchResponse
 from apps.api.services.auth import Principal, get_current_principal, require_workspace_role
 from apps.api.services.search import execute_search
+from src.vietmedia.serving.runtime import InferenceQueueFullError, InferenceTimeoutError
 
 router = APIRouter(prefix="/v1/search", tags=["search"])
 

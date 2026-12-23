@@ -1,3 +1,4 @@
+import { getStoredToken } from "./storage";
 import type {
   AssetDetail,
   AuthTokenResponse,
@@ -18,37 +19,6 @@ export class ApiError extends Error {
   ) {
     super(message);
   }
-}
-
-export function getStoredToken(): string {
-  if (typeof window === "undefined") return "";
-  return window.localStorage.getItem("vms_bearer_token") || "";
-}
-
-export function setStoredToken(token: string): void {
-  if (typeof window !== "undefined") {
-    const clean = token.trim();
-    if (clean) window.localStorage.setItem("vms_bearer_token", clean);
-    else window.localStorage.removeItem("vms_bearer_token");
-  }
-}
-
-export function getStoredWorkspaceId(): string {
-  if (typeof window === "undefined") return "";
-  return window.localStorage.getItem("vms_workspace_id") || "";
-}
-
-export function setStoredWorkspaceId(id: string): void {
-  if (typeof window !== "undefined") {
-    const clean = id.trim();
-    if (clean) window.localStorage.setItem("vms_workspace_id", clean);
-    else window.localStorage.removeItem("vms_workspace_id");
-  }
-}
-
-export function clearStoredSession(): void {
-  setStoredToken("");
-  setStoredWorkspaceId("");
 }
 
 async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {

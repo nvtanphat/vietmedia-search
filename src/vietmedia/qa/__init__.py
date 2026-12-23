@@ -1,4 +1,5 @@
 """Provider-independent multimodal QA contracts, canonical adapter, and RAG pipelines."""
+
 from .contracts import (
     VALID_QA_MODES,
     EvidenceItem,
@@ -19,7 +20,7 @@ from .preprocessing import (
     resize_images_dynamic,
     resolve_vision_grid_spec,
 )
-from .qwen import AdapterVerificationError, DEFAULT_MODEL_ID, Qwen3VLAdapter
+from .qwen import DEFAULT_MODEL_ID, AdapterVerificationError, Qwen3VLAdapter
 from .rag import (
     SelectiveAnswerPolicy,
     build_answer_verification_prompt,

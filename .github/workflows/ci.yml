@@ -21,9 +21,12 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install --index-url https://download.pytorch.org/whl/cpu torch==2.11.0
-          pip install -r apps/api/requirements.txt ruff
-      - name: Lint Python sources
-        run: ruff check apps src offline tests --select F401,F841,F811,F821
+          pip install -r apps/api/requirements.txt ruff mypy
+      - name: Lint, format, and type check Python sources
+        run: |
+          ruff check apps src offline tests
+          ruff format --check apps src offline tests
+          mypy --config-file pyproject.toml --follow-imports=skip src/vietmedia apps/api apps/worker
       - name: Bytecode compile check
         run: python -m compileall -q apps src offline
       - name: Validate Alembic, Compose, Dockerfiles, requirements, boundaries, and stage registry
@@ -39,6 +42,8 @@ jobs:
           for k, v in stages.items():
               ep = pathlib.Path(v['entrypoint'])
               assert ep.is_file(), f'Missing entrypoint for {k}: {ep}'
+          proto = json.loads(pathlib.Path('configs/evaluation_protocol.json').read_text())
+          assert proto['schema_version'] == 1 and proto['thresholds']['rag_anls_min'] == 0.68
           compose = yaml.safe_load(pathlib.Path('deployment/docker-compose.yml').read_text())['services']
           assert 'ai-service' in compose and 'worker-gpu' not in compose
           assert 'src.vietmedia.serving.app:get_serving_app' in ' '.join(compose['ai-service']['command'])

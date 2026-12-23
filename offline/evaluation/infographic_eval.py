@@ -1,4 +1,5 @@
 """Shared evaluation utilities for infographic retrieval fine-tuning and dev-only winner selection."""
+
 from __future__ import annotations
 
 import concurrent.futures
@@ -7,7 +8,12 @@ from typing import Any
 
 import numpy as np
 
-from offline.evaluation import compute_similarity_matrix, evaluate_rankings, score_qa_prediction, summarize_qa_predictions
+from offline.evaluation import (
+    compute_similarity_matrix,
+    evaluate_rankings,
+    score_qa_prediction,
+    summarize_qa_predictions,
+)
 from offline.training.infographic_checkpoint import interpolate_lora_state_dict
 from src.vietmedia.grounding import EvidenceItem
 from src.vietmedia.qa import wrap_direct_answer_as_grounded_response
@@ -32,7 +38,10 @@ def encode_texts(model: Any, processor: Any, texts: list[str], device: str, batc
         inp = processor(
             text=normed[i : i + batch_size], padding="max_length", max_length=64, truncation=True, return_tensors="pt"
         ).to(device)
-        with torch.inference_mode(), torch.amp.autocast(device_type="cuda", dtype=torch.float16, enabled=(device == "cuda")):
+        with (
+            torch.inference_mode(),
+            torch.amp.autocast(device_type="cuda", dtype=torch.float16, enabled=(device == "cuda")),
+        ):
             feat = unwrap_feature_tensor(model.get_text_features(**inp)).float()
         chunks.append(torch.nn.functional.normalize(feat, p=2, dim=-1).cpu().numpy())
     return validate_and_normalize_embeddings(np.concatenate(chunks, axis=0), expected_dim=1152)
@@ -58,7 +67,10 @@ def encode_images(model: Any, processor: Any, paths: list[Path], device: str, ba
         for i in range(0, len(paths), batch_size):
             imgs = list(ex.map(_open_rgb, paths[i : i + batch_size]))
             inp = processor(images=imgs, return_tensors="pt").to(device)
-            with torch.inference_mode(), torch.amp.autocast(device_type="cuda", dtype=torch.float16, enabled=(device == "cuda")):
+            with (
+                torch.inference_mode(),
+                torch.amp.autocast(device_type="cuda", dtype=torch.float16, enabled=(device == "cuda")),
+            ):
                 feat = unwrap_feature_tensor(model.get_image_features(**inp)).float()
             chunks.append(torch.nn.functional.normalize(feat, p=2, dim=-1).cpu().numpy())
             if (i + batch_size) % 512 == 0 or (i + batch_size) >= len(paths):
@@ -66,7 +78,9 @@ def encode_images(model: Any, processor: Any, paths: list[Path], device: str, ba
     return validate_and_normalize_embeddings(np.concatenate(chunks, axis=0), expected_dim=1152)
 
 
-def encode_videos(model: Any, processor: Any, paths: list[Path], device: str, num_frames: int = 4, batch_size: int = 64) -> np.ndarray:
+def encode_videos(
+    model: Any, processor: Any, paths: list[Path], device: str, num_frames: int = 4, batch_size: int = 64
+) -> np.ndarray:
     import torch
 
     if not paths:
@@ -76,7 +90,10 @@ def encode_videos(model: Any, processor: Any, paths: list[Path], device: str, nu
     chunks: list[np.ndarray] = []
     for i in range(0, len(flat_frames), batch_size):
         inp = processor(images=flat_frames[i : i + batch_size], return_tensors="pt").to(device)
-        with torch.inference_mode(), torch.amp.autocast(device_type="cuda", dtype=torch.float16, enabled=(device == "cuda")):
+        with (
+            torch.inference_mode(),
+            torch.amp.autocast(device_type="cuda", dtype=torch.float16, enabled=(device == "cuda")),
+        ):
             feat = unwrap_feature_tensor(model.get_image_features(**inp)).float()
         chunks.append(torch.nn.functional.normalize(feat, p=2, dim=-1).cpu().numpy())
     frame_embs = np.concatenate(chunks, axis=0).reshape(len(paths), num_frames, -1)
@@ -147,7 +164,9 @@ def eval_all_dev(
     ov_i2t, ov_i2t_q = evaluate_rankings(ov_sim.T, ov_dev_ids, ov_dev_qids, ov_dev_i2t_q)
 
     ms_t = encode_texts(model, processor, ms_dev_qtexts, device)
-    ms_m, ms_q = evaluate_rankings(compute_similarity_matrix(ms_t, ms_dev_clip_embs), ms_dev_qids, ms_dev_ids, ms_dev_qrels)
+    ms_m, ms_q = evaluate_rankings(
+        compute_similarity_matrix(ms_t, ms_dev_clip_embs), ms_dev_qids, ms_dev_ids, ms_dev_qrels
+    )
 
     v_t = encode_texts(model, processor, [it["question"] for it in val300_items], device)
     v_m, v_q = eval_viinfo_split(v_t, val300_img_embs, val300_img_ids, val300_items)
@@ -225,7 +244,10 @@ def eval_rag_top3_strategies(
         preds = []
         for it, chosen in zip(items, top3_lists):
             imgs = [Image.open(root / rel).convert("RGB") for rel in chosen]
-            ev = [EvidenceItem(f"ev_{k}", rel, "image", ocr_text=ocr_cache.get(rel) or None) for k, rel in enumerate(chosen)]
+            ev = [
+                EvidenceItem(f"ev_{k}", rel, "image", ocr_text=ocr_cache.get(rel) or None)
+                for k, rel in enumerate(chosen)
+            ]
             prompt = f"Trả lời ngắn gọn bằng tiếng Việt dựa trên hình ảnh.\nCâu hỏi: {it['question']}"
             raw_ans, lt, _ = rt.generate_auxiliary_text(
                 prompt=prompt, images=imgs, max_new_tokens=rt.effective_qa_config.max_new_tokens, use_adapter=True

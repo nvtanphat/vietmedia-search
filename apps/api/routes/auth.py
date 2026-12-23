@@ -1,10 +1,13 @@
 """User registration, credential login, and session inspection endpoints."""
+
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from apps.api.config import Settings, get_settings
+from apps.api.db import Membership, User, Workspace, get_db
 from apps.api.schemas import (
     AuthLoginRequest,
     AuthRegisterRequest,
@@ -12,8 +15,6 @@ from apps.api.schemas import (
     UserOut,
     WorkspaceOut,
 )
-from apps.api.config import Settings, get_settings
-from apps.api.db import Membership, User, Workspace, get_db
 from apps.api.services.auth import (
     Principal,
     get_current_principal,
@@ -49,7 +50,13 @@ def register(
     db.add(Membership(workspace_id=ws.id, user_id=user.id, role="owner"))
     db.commit()
 
-    token = issue_jwt(user.id, settings.auth_jwt_secret, email=user.email, ttl_s=settings.auth_token_ttl_s, issuer=settings.auth_jwt_issuer)
+    token = issue_jwt(
+        user.id,
+        settings.auth_jwt_secret,
+        email=user.email,
+        ttl_s=settings.auth_token_ttl_s,
+        issuer=settings.auth_jwt_issuer,
+    )
     return AuthTokenResponse(
         access_token=token,
         expires_in_s=settings.auth_token_ttl_s,
@@ -71,7 +78,13 @@ def login(
     if user is None or not verify_password(body.password, user.password_hash):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="invalid_credentials")
 
-    token = issue_jwt(user.id, settings.auth_jwt_secret, email=user.email, ttl_s=settings.auth_token_ttl_s, issuer=settings.auth_jwt_issuer)
+    token = issue_jwt(
+        user.id,
+        settings.auth_jwt_secret,
+        email=user.email,
+        ttl_s=settings.auth_token_ttl_s,
+        issuer=settings.auth_jwt_issuer,
+    )
     return AuthTokenResponse(
         access_token=token,
         expires_in_s=settings.auth_token_ttl_s,

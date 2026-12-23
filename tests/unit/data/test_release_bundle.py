@@ -1,4 +1,5 @@
 """Unit tests for portable release bundle build and verification."""
+
 from __future__ import annotations
 
 import hashlib
@@ -40,7 +41,9 @@ class ReleaseBundleTests(unittest.TestCase):
                     model_id="google/siglip2-so400m-patch14-384",
                     model_revision="e8e487298228002f3d8a82e0cd5c8ea9c567f57f",
                     processor_revision="e8e487298228002f3d8a82e0cd5c8ea9c567f57f",
-                    adapter=LoRAAdapterSpec("r_ad/adapter_model.safetensors", ret_sha, "google/siglip2-so400m-patch14-384"),
+                    adapter=LoRAAdapterSpec(
+                        "r_ad/adapter_model.safetensors", ret_sha, "google/siglip2-so400m-patch14-384"
+                    ),
                 ),
                 qa=QAConfig(
                     mode="qlora",

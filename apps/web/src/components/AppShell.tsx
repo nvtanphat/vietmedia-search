@@ -4,14 +4,14 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 import { FolderOpen, LogOut, MessageSquareText, Search, UploadCloud, UserRound } from "lucide-react";
+import { api } from "@/lib/api";
 import {
-  api,
   clearStoredSession,
   getStoredToken,
   getStoredWorkspaceId,
   setStoredToken,
   setStoredWorkspaceId,
-} from "@/lib/api";
+} from "@/lib/storage";
 import type { UserProfile, Workspace } from "@/lib/types";
 
 const NAV = [

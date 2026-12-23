@@ -1,4 +1,5 @@
 """G3 — Thin Kaggle orchestrator for ViInfographicVQA dev evaluation (uses offline.evaluation.qa_eval)."""
+
 from __future__ import annotations
 
 import json
@@ -7,8 +8,8 @@ import subprocess
 import sys
 from pathlib import Path
 
-from src.vietmedia.config import QAConfig
 from offline.evaluation import evaluate_qa_with_adapter, normalize_qa_items, write_eval_manifest, write_json
+from src.vietmedia.config import QAConfig
 from src.vietmedia.qa import Qwen3VLAdapter
 
 
@@ -29,7 +30,21 @@ def main() -> None:
     out = Path(os.environ["VMS_OUTPUT_DIR"])
     out.mkdir(parents=True, exist_ok=True)
 
-    subprocess.run([sys.executable, "-m", "pip", "install", "-q", "transformers>=4.57.0", "bitsandbytes>=0.45.0", "accelerate>=1.0.0", "pillow", "qwen-vl-utils"], check=True)
+    subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pip",
+            "install",
+            "-q",
+            "transformers>=4.57.0",
+            "bitsandbytes>=0.45.0",
+            "accelerate>=1.0.0",
+            "pillow",
+            "qwen-vl-utils",
+        ],
+        check=True,
+    )
     data_root = _find_root()
     items = normalize_qa_items(json.loads((data_root / "dev_qa.json").read_text(encoding="utf-8")))
 
@@ -50,7 +65,9 @@ def main() -> None:
             "predictions": preds,
         },
     )
-    write_eval_manifest(out, kind="g3_nb05_qa_dev", stage=stage, run_id=run_id, source_sha256=source_sha, file_paths=[rp])
+    write_eval_manifest(
+        out, kind="g3_nb05_qa_dev", stage=stage, run_id=run_id, source_sha256=source_sha, file_paths=[rp]
+    )
 
 
 if __name__ == "__main__":

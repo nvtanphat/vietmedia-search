@@ -12,6 +12,7 @@ Variants via env VMS_MSVD_VARIANT:
   - r4_attn_pool:           adds learnable TemporalAttentionPool over 4 frames.
   - pilot_r1_vs_r2:         controlled comparison of R1 (text-only LoRA) vs R2 (dual-tower LoRA).
 """
+
 from __future__ import annotations
 
 import math
@@ -185,7 +186,7 @@ def _train_variant(
     if attn_pool is not None:
         params.extend(attn_pool.parameters())
         trainable = sum(p.numel() for p in params)
-    print(f"[{name}] targets={n_targets} trainable={trainable}/{total} ({100*trainable/total:.2f}%)", flush=True)
+    print(f"[{name}] targets={n_targets} trainable={trainable}/{total} ({100 * trainable / total:.2f}%)", flush=True)
 
     r0_metrics: dict[str, Any] | None = None
     if eval_r0:
@@ -228,7 +229,9 @@ def _train_variant(
                 txts.append(normalize_query_vi(c, lowercase=True))
 
         inp_v = processor(images=frames, return_tensors="pt").to(device)
-        inp_t = processor(text=txts, padding="max_length", max_length=64, truncation=True, return_tensors="pt").to(device)
+        inp_t = processor(text=txts, padding="max_length", max_length=64, truncation=True, return_tensors="pt").to(
+            device
+        )
 
         model.train()
         if attn_pool is not None:
@@ -249,7 +252,12 @@ def _train_variant(
                 text=first_txts, padding="max_length", max_length=64, truncation=True, return_tensors="pt"
             ).to(device)
             with torch.inference_mode(), model.disable_adapter():
-                tv = unwrap_feature_tensor(model.get_image_features(**inp_v)).float().view(batch_clips, 4, -1).mean(dim=1)
+                tv = (
+                    unwrap_feature_tensor(model.get_image_features(**inp_v))
+                    .float()
+                    .view(batch_clips, 4, -1)
+                    .mean(dim=1)
+                )
                 tt = unwrap_feature_tensor(model.get_text_features(**inp_t1)).float()
             with torch.amp.autocast(device_type="cuda", dtype=torch.float16, enabled=(device == "cuda")):
                 t1_emb = unwrap_feature_tensor(model.get_text_features(**inp_t1))
@@ -268,7 +276,7 @@ def _train_variant(
         if step % 20 == 0 or step == total_steps:
             print(
                 f"[{name}] step={step}/{total_steps} lr={lr_now:.2e} loss={losses[-1]:.4f} "
-                f"gn={gn:.3f} elapsed={time.perf_counter()-t_train:.1f}s",
+                f"gn={gn:.3f} elapsed={time.perf_counter() - t_train:.1f}s",
                 flush=True,
             )
 
@@ -382,7 +390,10 @@ def main() -> None:
     dev_qids = [q[0] for q in dev_queries]
     dev_texts = [q[2] for q in dev_queries]
     dev_qrels = {q[0]: {q[1]} for q in dev_queries}
-    print(f"[{variant}] train_clips={len(train_rows)} dev_clips={len(dev_rows)} dev_queries={len(dev_qids)} (test untouched)", flush=True)
+    print(
+        f"[{variant}] train_clips={len(train_rows)} dev_clips={len(dev_rows)} dev_queries={len(dev_qids)} (test untouched)",
+        flush=True,
+    )
 
     processor = AutoProcessor.from_pretrained(MODEL_ID, revision=MODEL_REV)
     dev_frames = [im for r in dev_rows for im in sample_uniform_frames(ms_root / r["video"], num_frames=4)]
@@ -403,24 +414,58 @@ def main() -> None:
     if variant == "pilot_r1_vs_r2":
         pilot_steps = int(max_steps_env) if max_steps_env else 60
         r1 = _train_variant(
-            name="R1_text_lora", target_tower="text", base_lr=3e-5, total_steps=pilot_steps,
-            steps_per_epoch=pilot_steps, caps_per_clip=2, use_sigrot=False, sigrot_weight=0.0,
-            use_attn_pool=False, save_best_dir=None, sim_out_path=None, eval_r0=True, **common,
+            name="R1_text_lora",
+            target_tower="text",
+            base_lr=3e-5,
+            total_steps=pilot_steps,
+            steps_per_epoch=pilot_steps,
+            caps_per_clip=2,
+            use_sigrot=False,
+            sigrot_weight=0.0,
+            use_attn_pool=False,
+            save_best_dir=None,
+            sim_out_path=None,
+            eval_r0=True,
+            **common,
         )
         r2 = _train_variant(
-            name="R2_dual_lora", target_tower="both", base_lr=1.5e-5, total_steps=pilot_steps,
-            steps_per_epoch=pilot_steps, caps_per_clip=2, use_sigrot=False, sigrot_weight=0.0,
-            use_attn_pool=False, save_best_dir=None, sim_out_path=None, eval_r0=False, **common,
+            name="R2_dual_lora",
+            target_tower="both",
+            base_lr=1.5e-5,
+            total_steps=pilot_steps,
+            steps_per_epoch=pilot_steps,
+            caps_per_clip=2,
+            use_sigrot=False,
+            sigrot_weight=0.0,
+            use_attn_pool=False,
+            save_best_dir=None,
+            sim_out_path=None,
+            eval_r0=False,
+            **common,
         )
         rp = out / "msvd_lora_pilot_report.json"
-        write_json(rp, {
-            "schema_version": 2, "kind": "g3_retrieval_msvd_lora_pilot", "stage": stage, "run_id": run_id,
-            "model_id": MODEL_ID, "model_revision": MODEL_REV, "dataset_repo": MSVD_REPO, "dataset_revision": MSVD_REV,
-            "train_clips": len(train_rows), "dev_clips": len(dev_rows), "dev_queries": len(dev_qids),
-            "r0_dev": r1["r0_dev"], "r1_text_lora": r1, "r2_dual_lora": r2,
-            "python": platform.python_version(), "torch": torch.__version__,
-            "elapsed_s": round(time.perf_counter() - t_start, 2),
-        })
+        write_json(
+            rp,
+            {
+                "schema_version": 2,
+                "kind": "g3_retrieval_msvd_lora_pilot",
+                "stage": stage,
+                "run_id": run_id,
+                "model_id": MODEL_ID,
+                "model_revision": MODEL_REV,
+                "dataset_repo": MSVD_REPO,
+                "dataset_revision": MSVD_REV,
+                "train_clips": len(train_rows),
+                "dev_clips": len(dev_rows),
+                "dev_queries": len(dev_qids),
+                "r0_dev": r1["r0_dev"],
+                "r1_text_lora": r1,
+                "r2_dual_lora": r2,
+                "python": platform.python_version(),
+                "torch": torch.__version__,
+                "elapsed_s": round(time.perf_counter() - t_start, 2),
+            },
+        )
         _write_manifest(out, "g3_retrieval_msvd_lora_pilot", stage, run_id, source_sha, [rp])
         return
 
@@ -428,24 +473,50 @@ def main() -> None:
     best_dir = out / "best_lora_adapter"
     sim_path = out / "best_dev_sim.npy"
     res = _train_variant(
-        name=variant, target_tower="both", base_lr=base_lr, total_steps=total_steps,
-        steps_per_epoch=steps_per_epoch, caps_per_clip=caps_per_clip,
-        use_sigrot=(variant == "r3_sigrot"), sigrot_weight=sigrot_weight,
+        name=variant,
+        target_tower="both",
+        base_lr=base_lr,
+        total_steps=total_steps,
+        steps_per_epoch=steps_per_epoch,
+        caps_per_clip=caps_per_clip,
+        use_sigrot=(variant == "r3_sigrot"),
+        sigrot_weight=sigrot_weight,
         use_attn_pool=(variant == "r4_attn_pool"),
-        save_best_dir=best_dir, sim_out_path=sim_path, eval_r0=True, **common,
+        save_best_dir=best_dir,
+        sim_out_path=sim_path,
+        eval_r0=True,
+        **common,
     )
     rp = out / "train_report.json"
     dev_ids_path = out / "dev_ids.json"
     write_json(dev_ids_path, {"dev_ids": dev_ids, "dev_qids": dev_qids})
-    write_json(rp, {
-        "schema_version": 2, "kind": "msvd_vi_siglip2_ft", "stage": stage, "run_id": run_id, "variant": variant,
-        "model_id": MODEL_ID, "model_revision": MODEL_REV, "dataset_repo": MSVD_REPO, "dataset_revision": MSVD_REV,
-        "train_clips": len(train_rows), "dev_clips": len(dev_ids), "dev_queries": len(dev_qids), "epochs": epochs,
-        **res, "python": platform.python_version(), "torch": torch.__version__,
-        "elapsed_s": round(time.perf_counter() - t_start, 2),
-    })
+    write_json(
+        rp,
+        {
+            "schema_version": 2,
+            "kind": "msvd_vi_siglip2_ft",
+            "stage": stage,
+            "run_id": run_id,
+            "variant": variant,
+            "model_id": MODEL_ID,
+            "model_revision": MODEL_REV,
+            "dataset_repo": MSVD_REPO,
+            "dataset_revision": MSVD_REV,
+            "train_clips": len(train_rows),
+            "dev_clips": len(dev_ids),
+            "dev_queries": len(dev_qids),
+            "epochs": epochs,
+            **res,
+            "python": platform.python_version(),
+            "torch": torch.__version__,
+            "elapsed_s": round(time.perf_counter() - t_start, 2),
+        },
+    )
     _write_manifest(out, "msvd_vi_siglip2_ft", stage, run_id, source_sha, [rp, dev_ids_path, sim_path, best_dir])
-    print(f"[{variant}] COMPLETE best_step={res['best_step']} best_dev={res['best_dev']} vram_mb={res['peak_vram_mb']}", flush=True)
+    print(
+        f"[{variant}] COMPLETE best_step={res['best_step']} best_dev={res['best_dev']} vram_mb={res['peak_vram_mb']}",
+        flush=True,
+    )
 
 
 if __name__ == "__main__":

@@ -2,13 +2,14 @@
 
 Reused identically across baselines, dev evaluation, cross-dataset transfer, and locked G4 frozen test.
 """
+
 from __future__ import annotations
 
-from collections.abc import Mapping
 import hashlib
 import json
 import os
 import random
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -52,8 +53,13 @@ def split_msvd_by_url_group(
     test_urls = set(urls[n_dev : n_dev + n_test])
     dev_rows = [r for r in rows if str(r.get("url") or r["video"]) in dev_urls]
     test_rows = [r for r in rows if str(r.get("url") or r["video"]) in test_urls]
-    train_rows = [r for r in rows if str(r.get("url") or r["video"]) not in dev_urls and str(r.get("url") or r["video"]) not in test_urls]
+    train_rows = [
+        r
+        for r in rows
+        if str(r.get("url") or r["video"]) not in dev_urls and str(r.get("url") or r["video"]) not in test_urls
+    ]
     return train_rows, dev_rows, test_rows
+
 
 from .retrieval_metrics import (
     compute_similarity_matrix,
@@ -227,4 +233,10 @@ def evaluate_video_retrieval(
     txt_mat = encoder.encode_texts(qtexts)
     sim = compute_similarity_matrix(txt_mat, clip_mat)
     t2v, _ = evaluate_rankings(sim, qids, doc_ids, t2v_qrels)
-    return {"text_to_video": t2v, "docs": len(doc_ids), "queries": len(qids), "num_frames": num_frames, "pooling": pooling}
+    return {
+        "text_to_video": t2v,
+        "docs": len(doc_ids),
+        "queries": len(qids),
+        "num_frames": num_frames,
+        "pooling": pooling,
+    }

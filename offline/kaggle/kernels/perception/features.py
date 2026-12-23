@@ -3,6 +3,7 @@
 No ground-truth accuracy claims for OCR/ASR/temporal segmentation without labeled GT.
 Uses src.vietmedia.perception and src.vietmedia.retrieval.
 """
+
 from __future__ import annotations
 
 import json

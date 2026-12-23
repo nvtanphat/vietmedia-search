@@ -1,4 +1,5 @@
 """Server-side JWT auth, stdlib scrypt password hashing, and workspace-level RBAC."""
+
 from __future__ import annotations
 
 import base64
@@ -115,7 +116,9 @@ def get_current_principal(request: Request, settings: Settings = Depends(get_set
     raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="missing_bearer_token")
 
 
-def require_workspace_role(db: Session, principal: Principal, workspace_id: str, min_role: str = "viewer") -> Membership:
+def require_workspace_role(
+    db: Session, principal: Principal, workspace_id: str, min_role: str = "viewer"
+) -> Membership:
     mem = db.scalar(
         select(Membership).where(
             Membership.workspace_id == workspace_id,

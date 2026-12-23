@@ -1,7 +1,9 @@
 """Shared Retrieval and QA evaluation utilities and runners."""
+
 from .qa_eval import (
     aggregate_qa_rows,
     evaluate_qa_with_adapter,
+    load_ocr_cache_texts,
     normalize_qa_items,
     score_qa_prediction,
     summarize_qa_predictions,
@@ -34,6 +36,7 @@ __all__ = [
     "evaluate_video_retrieval",
     "extract_unique_captions",
     "load_msvd_queries",
+    "load_ocr_cache_texts",
     "load_openviic_split",
     "normalize_qa_items",
     "score_qa_prediction",

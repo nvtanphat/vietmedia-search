@@ -4,6 +4,7 @@ Distinguishes:
 - Execution modes: QA-S (supplied-image VQA), QA-C0 (corpus RAG), QA-C1 (grounded RAG)
 - Output statuses: answered, insufficient_evidence, refused, invalid_output, generation_error
 """
+
 from __future__ import annotations
 
 import json
@@ -39,7 +40,11 @@ def validate_citations(
 ) -> tuple[list[str], list[str], bool]:
     """Backwards-compatible helper returning (valid_ids, invalid_ids, all_claims_grounded_by_ref)."""
     audit = validate_claims(claims, supplied_evidence)
-    return audit.valid_evidence_ids, audit.invalid_evidence_ids, (audit.citation_reference_valid and audit.citation_complete)
+    return (
+        audit.valid_evidence_ids,
+        audit.invalid_evidence_ids,
+        (audit.citation_reference_valid and audit.citation_complete),
+    )
 
 
 def parse_structured_qa_output(
@@ -152,7 +157,9 @@ def parse_structured_qa_output(
     )
 
 
-def build_grounded_qa_prompt(question_vi: str, evidence: list[EvidenceItem], prompt_version: str = "vi_grounded_v2") -> str:
+def build_grounded_qa_prompt(
+    question_vi: str, evidence: list[EvidenceItem], prompt_version: str = "vi_grounded_v2"
+) -> str:
     """Build a versioned strict Vietnamese grounded QA prompt referencing exact supplied evidence IDs."""
     ev_lines = []
     for item in evidence:
@@ -170,7 +177,7 @@ def build_grounded_qa_prompt(question_vi: str, evidence: list[EvidenceItem], pro
         '{"status": "answered" | "insufficient_evidence", '
         '"answer_vi": "...", '
         '"claims": [{"text_vi": "...", "evidence_ids": ["..."], "kind": "fact", "quote": null}]}\n'
-        "Nếu không đủ bằng chứng để trả lời chính xác, đặt status=\"insufficient_evidence\" và claims=[].\n\n"
+        'Nếu không đủ bằng chứng để trả lời chính xác, đặt status="insufficient_evidence" và claims=[].\n\n'
         f"Bằng chứng hợp lệ:\n{ev_block}\n\n"
         f"Câu hỏi: {question_vi}"
     )

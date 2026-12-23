@@ -8,6 +8,7 @@ Enforces:
 - Honest missing-evidence refusal directly through `answer_qa()` (no caller-side mock wrapper).
 - Bounded LRU text embedding cache keyed by (generation, normalized_text_hash).
 """
+
 from __future__ import annotations
 
 import hashlib
@@ -15,13 +16,21 @@ import os
 import threading
 import time
 from collections import OrderedDict
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, TypeVar
+from typing import Any, Protocol, TypeVar, runtime_checkable
 
 import numpy as np
 
-from src.vietmedia.config import ReleaseLock, RuntimePolicy, compute_active_generation, load_runtime_policy
+from src.vietmedia.config import (
+    QAConfig,
+    ReleaseLock,
+    RetrievalConfig,
+    RuntimePolicy,
+    compute_active_generation,
+    load_runtime_policy,
+)
 from src.vietmedia.grounding import EvidenceItem
 from src.vietmedia.qa import (
     QAResponse,
@@ -52,9 +61,104 @@ __all__ = [
     "InferenceTimeoutError",
     "RequestCostModel",
     "RequestCostSpec",
+    "RuntimeProtocol",
+    "ServingConfigProtocol",
     "ServingSettings",
     "TextEmbeddingCache",
+    "resolve_effective_configs",
 ]
+
+
+@runtime_checkable
+class ServingConfigProtocol(Protocol):
+    """Read-only typed serving configuration shared by frozen ServingSettings and Pydantic Settings."""
+
+    @property
+    def release_lock_path(self) -> Path: ...
+    @property
+    def runtime_policy_path(self) -> Path | None: ...
+    @property
+    def release_base_dir(self) -> Path: ...
+    @property
+    def ai_service_url(self) -> str: ...
+    @property
+    def ai_service_token(self) -> str: ...
+    @property
+    def ai_device(self) -> str: ...
+    @property
+    def ai_inference_timeout_s(self) -> float: ...
+    @property
+    def ai_gpu_concurrency(self) -> int: ...
+    @property
+    def ai_queue_max_size(self) -> int: ...
+    @property
+    def ai_scheduler_policy(self) -> str: ...
+    @property
+    def ai_anti_starvation_max_retrieval(self) -> int: ...
+    @property
+    def ai_verify_adapter_files(self) -> bool: ...
+    @property
+    def ai_enable_local_load(self) -> bool: ...
+    @property
+    def ai_preload_models(self) -> bool: ...
+
+
+@runtime_checkable
+class RuntimeProtocol(Protocol):
+    """Typed contract shared by local AIRuntime and HTTP RemoteAIRuntime."""
+
+    lock_spec: ReleaseLock
+    runtime_policy: RuntimePolicy | None
+    effective_retrieval_config: RetrievalConfig
+    effective_qa_config: QAConfig
+
+    @property
+    def active_generation(self) -> str: ...
+
+    @property
+    def embedding_dim(self) -> int: ...
+
+    def encode_query_text(
+        self, query_vi: str, *, timeout_s: float | None = None, offered_at: float | None = None
+    ) -> tuple[np.ndarray, bool]: ...
+
+    def answer_qa(
+        self,
+        *,
+        question_vi: str,
+        images: list[Any],
+        evidence: list[EvidenceItem],
+        qa_mode: str = "QA-S",
+        annotated_relevant_sources: set[str] | None = None,
+        timeout_s: float | None = None,
+        offered_at: float | None = None,
+        total_pixel_budget: int | None = None,
+        return_logprobs: bool = False,
+    ) -> QAResponse: ...
+
+    def evaluate_selective_gate(
+        self,
+        *,
+        question_vi: str,
+        candidate_answer: str,
+        images: list[Any],
+        ocr_snippets: list[str],
+        retrieval_signals: dict[str, float] | None = None,
+        mean_logprob: float | None = None,
+    ) -> dict[str, Any]: ...
+
+
+def resolve_effective_configs(
+    lock_spec: ReleaseLock,
+    runtime_policy: RuntimePolicy | None,
+) -> tuple[RetrievalConfig, QAConfig]:
+    """Resolve active retrieval and QA configs from immutable lock plus optional runtime policy."""
+    if runtime_policy is not None:
+        return (
+            runtime_policy.effective_retrieval_config(lock_spec),
+            runtime_policy.effective_qa_config(lock_spec),
+        )
+    return lock_spec.retrieval, lock_spec.qa
 
 
 @dataclass(frozen=True)
@@ -70,14 +174,16 @@ class ServingSettings:
     ai_inference_timeout_s: float = 60.0
     ai_gpu_concurrency: int = 1
     ai_queue_max_size: int = 8
-    ai_scheduler_policy: str = "cost_aware_deadline"  # bounded_fifo | edf_dual_lane | deadline_admission | cost_aware_deadline
+    ai_scheduler_policy: str = (
+        "cost_aware_deadline"  # bounded_fifo | edf_dual_lane | deadline_admission | cost_aware_deadline
+    )
     ai_anti_starvation_max_retrieval: int = 4
     ai_verify_adapter_files: bool = True
     ai_enable_local_load: bool = True
     ai_preload_models: bool = False
 
     @classmethod
-    def from_env(cls) -> "ServingSettings":
+    def from_env(cls) -> ServingSettings:
         rp_env = os.environ.get("VMS_RUNTIME_POLICY_PATH", "configs/releases/runtime_policy.json").strip()
         return cls(
             release_lock_path=Path(os.environ.get("VMS_RELEASE_LOCK_PATH", "configs/releases/release_lock.json")),
@@ -91,7 +197,8 @@ class ServingSettings:
             ai_queue_max_size=int(os.environ.get("VMS_AI_QUEUE_MAX_SIZE", "8")),
             ai_scheduler_policy=os.environ.get("VMS_AI_SCHEDULER_POLICY", "cost_aware_deadline"),
             ai_anti_starvation_max_retrieval=int(os.environ.get("VMS_AI_ANTI_STARVATION_MAX_RETRIEVAL", "4")),
-            ai_verify_adapter_files=os.environ.get("VMS_AI_VERIFY_ADAPTER_FILES", "true").lower() not in ("0", "false", "no"),
+            ai_verify_adapter_files=os.environ.get("VMS_AI_VERIFY_ADAPTER_FILES", "true").lower()
+            not in ("0", "false", "no"),
             ai_enable_local_load=os.environ.get("VMS_AI_ENABLE_LOCAL_LOAD", "true").lower() not in ("0", "false", "no"),
             ai_preload_models=os.environ.get("VMS_AI_PRELOAD_MODELS", "false").lower() in ("1", "true", "yes"),
         )
@@ -107,7 +214,7 @@ class TextEmbeddingCache:
 
     @staticmethod
     def make_key(generation: str, normalized_text: str) -> str:
-        return hashlib.sha256(f"{generation}:{normalized_text}".encode("utf-8")).hexdigest()
+        return hashlib.sha256(f"{generation}:{normalized_text}".encode()).hexdigest()
 
     def get(self, key: str) -> np.ndarray | None:
         with self._lock:
@@ -127,7 +234,7 @@ class TextEmbeddingCache:
 class AIRuntime:
     """Thread-safe lazy singleton owning both locked local models inside a single process."""
 
-    def __init__(self, settings: Any) -> None:
+    def __init__(self, settings: ServingConfigProtocol) -> None:
         self.settings = settings
         lock_path = Path(settings.release_lock_path)
         self.lock_spec = ReleaseLock.from_file(lock_path)
@@ -147,12 +254,9 @@ class AIRuntime:
                     bias=float(sel_cfg.get("bias", 0.0)),
                     threshold=float(sel_cfg.get("threshold", 0.5)),
                 )
-        if self.runtime_policy is not None:
-            self.effective_retrieval_config = self.runtime_policy.effective_retrieval_config(self.lock_spec)
-            self.effective_qa_config = self.runtime_policy.effective_qa_config(self.lock_spec)
-        else:
-            self.effective_retrieval_config = self.lock_spec.retrieval
-            self.effective_qa_config = self.lock_spec.qa
+        self.effective_retrieval_config, self.effective_qa_config = resolve_effective_configs(
+            self.lock_spec, self.runtime_policy
+        )
         if settings.ai_verify_adapter_files:
             # Verify the ACTUAL effective retrieval/QA adapters on disk (fail closed; no silent fallback to E0/base).
             self.effective_retrieval_config.validate(verify_adapter_files=True, base_dir=settings.release_base_dir)
@@ -160,9 +264,11 @@ class AIRuntime:
         self._init_lock = threading.Lock()
         self._max_concurrency = max(1, settings.ai_gpu_concurrency)
         self._max_queue = max(0, settings.ai_queue_max_size)
-        default_policy = (self.runtime_policy.scheduler if self.runtime_policy else {}).get("policy", "cost_aware_deadline")
-        policy = getattr(settings, "ai_scheduler_policy", None) or default_policy
-        anti_starve = getattr(settings, "ai_anti_starvation_max_retrieval", 4)
+        default_policy = (self.runtime_policy.scheduler if self.runtime_policy else {}).get(
+            "policy", "cost_aware_deadline"
+        )
+        policy = settings.ai_scheduler_policy or default_policy
+        anti_starve = settings.ai_anti_starvation_max_retrieval
         self._scheduler = DeadlineScheduler(
             policy=policy,
             max_concurrency=self._max_concurrency,
@@ -180,7 +286,14 @@ class AIRuntime:
         """Return timing and outcome recorded for this thread's most recent runtime call."""
         val = getattr(self._tls, "last_timing", None)
         if val is None:
-            return {"lane": "none", "outcome": "none", "queue_wait_ms": 0.0, "exec_ms": 0.0, "total_ms": 0.0, "slo_met": False}
+            return {
+                "lane": "none",
+                "outcome": "none",
+                "queue_wait_ms": 0.0,
+                "exec_ms": 0.0,
+                "total_ms": 0.0,
+                "slo_met": False,
+            }
         return dict(val)
 
     @property
@@ -206,7 +319,9 @@ class AIRuntime:
             if self._retrieval is None:
                 enc = SiglipRetrievalEncoder(self.effective_retrieval_config, device=self.settings.ai_device)
                 enc.load(base_dir=self.settings.release_base_dir)
-                expected_sha = self.effective_retrieval_config.adapter.sha256 if self.effective_retrieval_config.adapter else None
+                expected_sha = (
+                    self.effective_retrieval_config.adapter.sha256 if self.effective_retrieval_config.adapter else None
+                )
                 if expected_sha is not None and (not enc.adapter_active or enc.loaded_adapter_sha256 != expected_sha):
                     enc.unload()
                     raise RuntimeError(
@@ -224,7 +339,9 @@ class AIRuntime:
                 ad = Qwen3VLAdapter(self.effective_qa_config)
                 ad.load(base_dir=self.settings.release_base_dir)
                 expected_sha = self.effective_qa_config.adapter.sha256 if self.effective_qa_config.adapter else None
-                if self.effective_qa_config.mode == "qlora" and (not ad.adapter_active or ad.loaded_adapter_sha256 != expected_sha):
+                if self.effective_qa_config.mode == "qlora" and (
+                    not ad.adapter_active or ad.loaded_adapter_sha256 != expected_sha
+                ):
                     ad.unload()
                     raise RuntimeError(
                         f"QA adapter activation/SHA mismatch: expected={expected_sha}, "
@@ -336,7 +453,9 @@ class AIRuntime:
             return False, {"status": "fail_closed", "release_id": self.release_id, **stats}
         if saturated:
             return False, {"status": "queue_saturated", "release_id": self.release_id, **stats}
-        eff_ret_sha = self.effective_retrieval_config.adapter.sha256 if self.effective_retrieval_config.adapter else None
+        eff_ret_sha = (
+            self.effective_retrieval_config.adapter.sha256 if self.effective_retrieval_config.adapter else None
+        )
         eff_qa_sha = self.effective_qa_config.adapter.sha256 if self.effective_qa_config.adapter else None
         return True, {
             "status": "ok",
@@ -346,7 +465,9 @@ class AIRuntime:
             "runtime_policy_id": self.runtime_policy.policy_id if self.runtime_policy else None,
             "runtime_policy_checksum": self.runtime_policy.checksum() if self.runtime_policy else None,
             "effective_retrieval_adapter_sha256": eff_ret_sha,
-            "loaded_retrieval_adapter_sha256": self._retrieval.loaded_adapter_sha256 if self._retrieval is not None else None,
+            "loaded_retrieval_adapter_sha256": self._retrieval.loaded_adapter_sha256
+            if self._retrieval is not None
+            else None,
             "retrieval_adapter_active": bool(self._retrieval.adapter_active) if self._retrieval is not None else False,
             "effective_qa_adapter_sha256": eff_qa_sha,
             "loaded_qa_adapter_sha256": self._qa.loaded_adapter_sha256 if self._qa is not None else None,
@@ -564,7 +685,9 @@ class AIRuntime:
         """Reuse loaded Qwen3-VL base/adapter weights for crops, reranking, sufficiency, or verification."""
         ev = threading.Event()
         spec = self._build_qa_cost_spec(
-            task_kind="qa_multi" if (use_adapter and len(images) > 1) else ("qa_single" if use_adapter else "qa_verify"),
+            task_kind="qa_multi"
+            if (use_adapter and len(images) > 1)
+            else ("qa_single" if use_adapter else "qa_verify"),
             prompt=prompt,
             images=images,
             max_new_tokens=max_new_tokens,
@@ -590,7 +713,9 @@ class AIRuntime:
         )
 
     def metadata(self) -> dict[str, Any]:
-        eff_ret_sha = self.effective_retrieval_config.adapter.sha256 if self.effective_retrieval_config.adapter else None
+        eff_ret_sha = (
+            self.effective_retrieval_config.adapter.sha256 if self.effective_retrieval_config.adapter else None
+        )
         eff_qa_sha = self.effective_qa_config.adapter.sha256 if self.effective_qa_config.adapter else None
         return {
             "release_id": self.release_id,
@@ -602,10 +727,14 @@ class AIRuntime:
             "selective_enabled": self.selective_policy is not None,
             "retrieval_model_id": self.effective_retrieval_config.model_id,
             "retrieval_model_revision": self.effective_retrieval_config.model_revision,
-            "base_retrieval_adapter_sha256": self.lock_spec.retrieval.adapter.sha256 if self.lock_spec.retrieval.adapter else None,
+            "base_retrieval_adapter_sha256": self.lock_spec.retrieval.adapter.sha256
+            if self.lock_spec.retrieval.adapter
+            else None,
             "effective_retrieval_adapter_sha256": eff_ret_sha,
             "retrieval_adapter_sha256": eff_ret_sha,
-            "loaded_retrieval_adapter_sha256": self._retrieval.loaded_adapter_sha256 if self._retrieval is not None else None,
+            "loaded_retrieval_adapter_sha256": self._retrieval.loaded_adapter_sha256
+            if self._retrieval is not None
+            else None,
             "retrieval_adapter_active": bool(self._retrieval.adapter_active) if self._retrieval is not None else False,
             "qa_model_id": self.effective_qa_config.model_id,
             "qa_model_revision": self.effective_qa_config.model_revision,

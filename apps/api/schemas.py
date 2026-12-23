@@ -1,4 +1,5 @@
 """Strict Pydantic v2 request and response schemas for the G5 API."""
+
 from __future__ import annotations
 
 from typing import Any
@@ -62,7 +63,7 @@ class JobOut(BaseModel):
     updated_at: str
 
     @classmethod
-    def from_model(cls, job: Any) -> "JobOut":
+    def from_model(cls, job: Any) -> JobOut:
         return cls(
             id=job.id,
             workspace_id=job.workspace_id,

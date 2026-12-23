@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Package src/vietmedia + offline/{training,evaluation} into a deterministic zip for Kaggle kernels."""
+
 from __future__ import annotations
 
 import argparse
@@ -71,7 +72,9 @@ def main() -> int:
     parser.add_argument("--out-dir", type=Path, default=ROOT / "runs" / "core_bundle")
     args = parser.parse_args()
     manifest = build_core_bundle(args.out_dir)
-    print(f"Packaged {manifest['file_count']} files -> {args.out_dir / manifest['bundle_file']} (sha256={manifest['bundle_sha256'][:12]}...)")
+    print(
+        f"Packaged {manifest['file_count']} files -> {args.out_dir / manifest['bundle_file']} (sha256={manifest['bundle_sha256'][:12]}...)"
+    )
     return 0
 
 

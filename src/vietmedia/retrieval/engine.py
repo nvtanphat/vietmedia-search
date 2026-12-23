@@ -1,4 +1,5 @@
 """Shared retrieval engine: normalization, embedding validation, frame sampling, exact search."""
+
 from __future__ import annotations
 
 import re
@@ -108,9 +109,7 @@ def chunked_exact_topk(
     return all_ids, all_scores
 
 
-def sample_uniform_frames_with_timestamps(
-    video_path: Path, num_frames: int = 4
-) -> tuple[list[Any], list[int]]:
+def sample_uniform_frames_with_timestamps(video_path: Path, num_frames: int = 4) -> tuple[list[Any], list[int]]:
     """Deterministic uniform frame sampler returning (PIL frames, decoded PTS timestamps in ms)."""
     import cv2
     from PIL import Image

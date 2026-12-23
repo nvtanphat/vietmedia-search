@@ -9,6 +9,7 @@ Fixes every Task 0 & Task 4 defect:
   unrealistic 455k tight busy-loops).
 - Replays IDENTICAL seeded open-loop arrival schedules across S0, S1, S2, and S3!
 """
+
 from __future__ import annotations
 
 import concurrent.futures
@@ -118,18 +119,23 @@ def check_failure_and_cancel_controls(rt: AIRuntime, torch_mod: Any) -> dict[str
     slot_held = rt.queue_stats()["inflight"] == 1
 
     try:
-        rt._run_bounded(lambda: "never_runs", timeout_s=0.05, lane="qa", cost_spec=RequestCostSpec(task_kind="qa_single"))
+        rt._run_bounded(
+            lambda: "never_runs", timeout_s=0.05, lane="qa", cost_spec=RequestCostSpec(task_kind="qa_single")
+        )
     except (InferenceTimeoutError, InferenceQueueFullError):
         cancelled_pre_exec = True
 
     cap = rt._max_concurrency + rt._max_queue
     waiters: list[threading.Thread] = []
     for _ in range(max(1, cap - 1)):
+
         def _w() -> None:
             try:
-                rt._run_bounded(lambda: "w", timeout_s=4.0, lane="retrieval", cost_spec=RequestCostSpec(task_kind="retrieval_text"))
-            except Exception:
-                pass
+                rt._run_bounded(
+                    lambda: "w", timeout_s=4.0, lane="retrieval", cost_spec=RequestCostSpec(task_kind="retrieval_text")
+                )
+            except (InferenceQueueFullError, InferenceTimeoutError):
+                return
 
         tw = threading.Thread(target=_w)
         tw.start()
@@ -138,7 +144,9 @@ def check_failure_and_cancel_controls(rt: AIRuntime, torch_mod: Any) -> dict[str
     while rt.queue_stats()["inflight"] + rt.queue_stats()["queued"] < cap and time.monotonic() < deadline:
         time.sleep(0.01)
     try:
-        rt._run_bounded(lambda: "overflow", timeout_s=1.0, lane="retrieval", cost_spec=RequestCostSpec(task_kind="retrieval_text"))
+        rt._run_bounded(
+            lambda: "overflow", timeout_s=1.0, lane="retrieval", cost_spec=RequestCostSpec(task_kind="retrieval_text")
+        )
     except InferenceQueueFullError:
         overflow_rejected = True
 
@@ -148,6 +156,7 @@ def check_failure_and_cancel_controls(rt: AIRuntime, torch_mod: Any) -> dict[str
 
     injected_oom_caught = False
     try:
+
         def _boom() -> None:
             raise torch_mod.cuda.OutOfMemoryError("synthetic injected OOM probe")
 
@@ -159,6 +168,7 @@ def check_failure_and_cancel_controls(rt: AIRuntime, torch_mod: Any) -> dict[str
 
     real_oom_caught = False
     try:
+
         def _real_oom() -> None:
             _ = torch_mod.empty((8 * 1024 * 1024 * 1024,), dtype=torch_mod.float32, device="cuda:0")
 
@@ -169,7 +179,12 @@ def check_failure_and_cancel_controls(rt: AIRuntime, torch_mod: Any) -> dict[str
         torch_mod.cuda.empty_cache()
 
     next_vec, _ = rt.encode_query_text("kiểm tra phục hồi sau OOM thật", use_cache=False)
-    oom_recovered = injected_oom_caught and real_oom_caught and next_vec.shape == (rt.embedding_dim,) and bool(np.isfinite(next_vec).all())
+    oom_recovered = (
+        injected_oom_caught
+        and real_oom_caught
+        and next_vec.shape == (rt.embedding_dim,)
+        and bool(np.isfinite(next_vec).all())
+    )
     stats_after = rt.queue_stats()
     return {
         "timeout_raised": timed_out,
@@ -218,15 +233,37 @@ def _execute_mixed_stage(
         rejected = False
         try:
             if kind == 0:
-                rt.encode_query_text(f"biểu đồ dân số thống kê {req_idx % 50}", use_cache=False, timeout_s=deadline_s, offered_at=offered_at)
+                rt.encode_query_text(
+                    f"biểu đồ dân số thống kê {req_idx % 50}",
+                    use_cache=False,
+                    timeout_s=deadline_s,
+                    offered_at=offered_at,
+                )
             elif kind == 1:
                 it, imgs = single_imgs[req_idx % len(single_imgs)]
                 ev = [EvidenceItem(evidence_id="ev_0", source_image_id=it["image_paths"][0], media_type="image")]
-                rt.answer_qa(question_vi=it["question"], images=imgs, evidence=ev, qa_mode="QA-S", timeout_s=deadline_s, offered_at=offered_at)
+                rt.answer_qa(
+                    question_vi=it["question"],
+                    images=imgs,
+                    evidence=ev,
+                    qa_mode="QA-S",
+                    timeout_s=deadline_s,
+                    offered_at=offered_at,
+                )
             else:
                 it, imgs = multi_imgs[req_idx % len(multi_imgs)]
-                ev = [EvidenceItem(evidence_id=f"ev_{k}", source_image_id=p, media_type="image") for k, p in enumerate(it["image_paths"])]
-                rt.answer_qa(question_vi=it["question"], images=imgs, evidence=ev, qa_mode="QA-S", timeout_s=deadline_s, offered_at=offered_at)
+                ev = [
+                    EvidenceItem(evidence_id=f"ev_{k}", source_image_id=p, media_type="image")
+                    for k, p in enumerate(it["image_paths"])
+                ]
+                rt.answer_qa(
+                    question_vi=it["question"],
+                    images=imgs,
+                    evidence=ev,
+                    qa_mode="QA-S",
+                    timeout_s=deadline_s,
+                    offered_at=offered_at,
+                )
             tm = rt.last_call_timing()
             with lock_c:
                 completed += 1
@@ -280,6 +317,7 @@ def _execute_mixed_stage(
                 inflight_futs.append(ex.submit(_run_one_req, idx, kind, target_t))
             concurrent.futures.wait(inflight_futs, timeout=deadline_s + 15.0)
     else:
+
         def _worker(_: int) -> None:
             nonlocal seq, offered
             backoff = client_backoff_s
@@ -472,11 +510,39 @@ def run_sustained_stress(
     no_leak = final_stats["inflight"] == 0 and final_stats["queued"] == 0
 
     gates = [
-        gate("sustained_duration_s", total_stress_s >= THRESHOLDS["stress_min_duration_s"], total_stress_s, THRESHOLDS["stress_min_duration_s"]),
-        gate("operating_load_c4_success_rate", op_sr >= THRESHOLDS["operating_load_success_rate_min"], round(op_sr, 4), THRESHOLDS["operating_load_success_rate_min"], note=f"declared_operating_load=c<=4 ({op_completed}/{op_offered})"),
-        gate("overload_controlled_rejection_open_loop", None if ov_rate is None else ov_rate >= THRESHOLDS["overload_rejection_rate_min"], ov_rate, THRESHOLDS["overload_rejection_rate_min"], note=f"fixed_window=90s rps_src={rps_source} sust_rps={eff_sustainable_rps} excess={open_res['excess_offered']} rejected={open_res['rejected_total']} unserved_rej={open_res['unserved_rejection_rate']} timeout={open_res['timeout_total']}"),
-        gate("post_warmup_memory_growth_ratio", growth_ratio <= THRESHOLDS["memory_growth_ratio_max"], round(growth_ratio, 4), THRESHOLDS["memory_growth_ratio_max"], note=f"early_median={early_mb:.1f}MB late_median={late_mb:.1f}MB"),
-        gate("no_slot_leak_after_stress", no_leak, {"inflight": final_stats["inflight"], "queued": final_stats["queued"]}, {"inflight": 0, "queued": 0}),
+        gate(
+            "sustained_duration_s",
+            total_stress_s >= THRESHOLDS["stress_min_duration_s"],
+            total_stress_s,
+            THRESHOLDS["stress_min_duration_s"],
+        ),
+        gate(
+            "operating_load_c4_success_rate",
+            op_sr >= THRESHOLDS["operating_load_success_rate_min"],
+            round(op_sr, 4),
+            THRESHOLDS["operating_load_success_rate_min"],
+            note=f"declared_operating_load=c<=4 ({op_completed}/{op_offered})",
+        ),
+        gate(
+            "overload_controlled_rejection_open_loop",
+            None if ov_rate is None else ov_rate >= THRESHOLDS["overload_rejection_rate_min"],
+            ov_rate,
+            THRESHOLDS["overload_rejection_rate_min"],
+            note=f"fixed_window=90s rps_src={rps_source} sust_rps={eff_sustainable_rps} excess={open_res['excess_offered']} rejected={open_res['rejected_total']} unserved_rej={open_res['unserved_rejection_rate']} timeout={open_res['timeout_total']}",
+        ),
+        gate(
+            "post_warmup_memory_growth_ratio",
+            growth_ratio <= THRESHOLDS["memory_growth_ratio_max"],
+            round(growth_ratio, 4),
+            THRESHOLDS["memory_growth_ratio_max"],
+            note=f"early_median={early_mb:.1f}MB late_median={late_mb:.1f}MB",
+        ),
+        gate(
+            "no_slot_leak_after_stress",
+            no_leak,
+            {"inflight": final_stats["inflight"], "queued": final_stats["queued"]},
+            {"inflight": 0, "queued": 0},
+        ),
     ]
     report = {
         "single_gpu_visible_devices": torch_mod.cuda.device_count(),
@@ -486,7 +552,12 @@ def run_sustained_stress(
         "sustained_duration_s": total_stress_s,
         "operating_load_success_rate": round(op_sr, 4),
         "stages": stages,
-        "memory_growth": {"samples": n_mem, "early_median_mb": round(early_mb, 1), "late_median_mb": round(late_mb, 1), "growth_ratio": round(growth_ratio, 4)},
+        "memory_growth": {
+            "samples": n_mem,
+            "early_median_mb": round(early_mb, 1),
+            "late_median_mb": round(late_mb, 1),
+            "growth_ratio": round(growth_ratio, 4),
+        },
     }
     perf = {"total_stress_s": total_stress_s, "peak_vram": collect_per_device_vram(torch_mod), "stages": stages}
     return {"section": report, "gates": gates}, perf, all_logs, []

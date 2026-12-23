@@ -2,14 +2,15 @@ import contextlib
 import io
 import json
 import os
-from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 from offline.kaggle import cli as cli
+
 
 class ControllerTests(unittest.TestCase):
     def setUp(self):
@@ -23,10 +24,19 @@ class ControllerTests(unittest.TestCase):
     def smoke_output(self, run):
         _, spec = cli.validate_run(run)
         output = self.root / "output"
-        env = dict(os.environ, VMS_RUN_ID=spec["run_id"], VMS_DEVICE="cpu",
-                   VMS_SOURCE_SHA256=spec["source_sha256"], VMS_OUTPUT_DIR=str(output))
-        subprocess.run([sys.executable, str(cli.ROOT / "offline/kaggle/kernels/smoke/infra.py")],
-                       env=env, check=True, capture_output=True)
+        env = dict(
+            os.environ,
+            VMS_RUN_ID=spec["run_id"],
+            VMS_DEVICE="cpu",
+            VMS_SOURCE_SHA256=spec["source_sha256"],
+            VMS_OUTPUT_DIR=str(output),
+        )
+        subprocess.run(
+            [sys.executable, str(cli.ROOT / "offline/kaggle/kernels/smoke/infra.py")],
+            env=env,
+            check=True,
+            capture_output=True,
+        )
         return output, spec
 
     def test_private_metadata_unique_runs(self):
@@ -42,14 +52,21 @@ class ControllerTests(unittest.TestCase):
 
     def test_planned_stage_rejected(self):
         orig_load = cli.load
+
         def _fake_load(path):
             data = orig_load(path)
             if path == cli.CATALOG:
-                data = {"schema_version": 2, "stages": {**data["stages"], "image-baseline": {**data["stages"]["image-baseline"], "state": "planned"}}}
+                data = {
+                    "schema_version": 2,
+                    "stages": {
+                        **data["stages"],
+                        "image-baseline": {**data["stages"]["image-baseline"], "state": "planned"},
+                    },
+                }
             return data
-        with patch.object(cli, "load", side_effect=_fake_load):
-            with self.assertRaisesRegex(ValueError, "PLANNED"):
-                cli.prepare("image-baseline", "test-owner", "t4", self.root)
+
+        with patch.object(cli, "load", side_effect=_fake_load), self.assertRaisesRegex(ValueError, "PLANNED"):
+            cli.prepare("image-baseline", "test-owner", "t4", self.root)
 
     def test_smoke_no_internet(self):
         with self.assertRaises(ValueError):
@@ -97,10 +114,12 @@ class ControllerTests(unittest.TestCase):
     def test_collect_offline_with_mock_cli(self):
         run = self.run_dir()
         out, spec = self.smoke_output(run)
+
         def fake_command(argv, dry=False):
             self.assertEqual(argv[:3], ["kernels", "output", spec["kernel"] + "/1"])
             for file in out.iterdir():
                 (Path(argv[-1]) / file.name).write_bytes(file.read_bytes())
+
         dest = self.root / "verified"
         with patch.object(cli, "command", side_effect=fake_command):
             cli.collect(run, 1, dest)
@@ -209,6 +228,7 @@ class ControllerTests(unittest.TestCase):
         ):
             _, ep = cli.resolve_stage_and_entrypoint("frozen-qa-eval", old_qa)
             self.assertEqual(ep, "offline/kaggle/kernels/evaluation/qa.py")
+
 
 if __name__ == "__main__":
     unittest.main()

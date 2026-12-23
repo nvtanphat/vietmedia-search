@@ -7,6 +7,7 @@ Enforces:
 - Zero fabricated bounding boxes, coordinates, citations, or reasoning traces.
 - Preserves Vietnamese Unicode NFC text and answer semantics.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -131,14 +132,12 @@ def build_corpus(
     single_test_raw = _load_json(data_dir / "single_test.json")
     multi_test_raw = _load_json(data_dir / "multi_test.json")
 
-    train_records = (
-        [_normalize_record(r, "single") for r in single_train_raw]
-        + [_normalize_record(r, "multi") for r in multi_train_raw]
-    )
-    test_records = (
-        [_normalize_record(r, "single") for r in single_test_raw]
-        + [_normalize_record(r, "multi") for r in multi_test_raw]
-    )
+    train_records = [_normalize_record(r, "single") for r in single_train_raw] + [
+        _normalize_record(r, "multi") for r in multi_train_raw
+    ]
+    test_records = [_normalize_record(r, "single") for r in single_test_raw] + [
+        _normalize_record(r, "multi") for r in multi_test_raw
+    ]
 
     img_hashes = _load_manifest_hashes(g0_manifest)
     test_imgs: set[str] = {p for r in test_records for p in r["image_paths"]}
@@ -215,12 +214,7 @@ def build_corpus(
         dev_selected.extend(picked)
 
     dev_qids = {(r["kind"], r["question_id"]) for r in dev_selected}
-    dev_shas = {
-        img_hashes[p]
-        for r in dev_selected
-        for p in r["image_paths"]
-        if p in img_hashes
-    }
+    dev_shas = {img_hashes[p] for r in dev_selected for p in r["image_paths"] if p in img_hashes}
 
     # Build final leak-free training pool excluding all dev image groups and SHA-256 matches.
     eligible_train: list[dict[str, Any]] = []

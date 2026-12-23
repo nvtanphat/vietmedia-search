@@ -1,4 +1,5 @@
 """Storage adapters package."""
+
 from .qdrant import QdrantStore, deterministic_point_id
 from .s3 import ObjectStore, build_object_key
 

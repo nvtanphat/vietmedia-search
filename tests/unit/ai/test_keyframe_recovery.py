@@ -1,4 +1,5 @@
 """Unit & regression tests for G3 Option C grounding recovery, dynamic resolution, OCR context, and real video timestamps."""
+
 from __future__ import annotations
 
 import unittest

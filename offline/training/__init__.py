@@ -1,4 +1,5 @@
 """Training engine, atomic checkpoint contracts, and QLoRA helpers."""
+
 from .checkpoint import (
     CheckpointMetadata,
     atomic_write_text,
@@ -25,7 +26,6 @@ from .qlora import (
     restore_resumable_checkpoint,
     save_resumable_checkpoint,
 )
-
 from .unseen_corpus import (
     build_canonical_unseen_manifest,
     download_viinfographic_annotations,

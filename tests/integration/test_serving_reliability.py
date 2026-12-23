@@ -1,10 +1,12 @@
 """Regression tests for single-owner serving, backpressure, atomic jobs, outbox, and purge."""
+
 from __future__ import annotations
 
+import contextlib
 import threading
 import time
 import unittest
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -18,9 +20,6 @@ from sqlalchemy.pool import StaticPool
 
 from apps.api.config import Settings
 from apps.api.db import Artifact, Asset, AssetVersion, Base, EmbeddingRef, Job, OutboxEvent, Segment
-from src.vietmedia.serving.client import RemoteAIRuntime
-from src.vietmedia.serving.runtime import AIRuntime, InferenceQueueFullError, InferenceTimeoutError
-from src.vietmedia.serving.app import create_serving_app
 from apps.api.services.indexing import preprocess_and_index_asset
 from apps.api.services.jobs import (
     JobSupersededError,
@@ -34,6 +33,9 @@ from apps.api.services.jobs import (
 )
 from src.vietmedia.grounding import EvidenceItem
 from src.vietmedia.qa import QAResponse
+from src.vietmedia.serving.app import create_serving_app
+from src.vietmedia.serving.client import RemoteAIRuntime
+from src.vietmedia.serving.runtime import AIRuntime, InferenceQueueFullError, InferenceTimeoutError
 
 
 def _make_locked_settings(**overrides) -> Settings:
@@ -92,6 +94,7 @@ class TestServingBackpressure(unittest.TestCase):
         started = threading.Event()
         release = threading.Event()
         try:
+
             def _slow_job():
                 started.set()
                 release.wait(timeout=3.0)
@@ -138,10 +141,8 @@ class TestServingBackpressure(unittest.TestCase):
 
     @staticmethod
     def _capture_timeout(rt: AIRuntime, fn) -> None:
-        try:
+        with contextlib.suppress(InferenceTimeoutError):
             rt._run_bounded(fn, timeout_s=0.1)
-        except InferenceTimeoutError:
-            pass
 
     def test_ready_reports_false_when_local_load_disabled_or_shutdown(self) -> None:
         rt_off = AIRuntime(_make_locked_settings(ai_enable_local_load=False))
@@ -175,13 +176,16 @@ class TestServingBackpressure(unittest.TestCase):
 
         # RemoteAIRuntime talks cleanly through ASGI transport
         transport = httpx.MockTransport(
-            lambda req: httpx.Response(
-                status_code=r.status_code,
-                headers=dict(r.headers),
-                content=r.content,
+            lambda req: (
+                httpx.Response(
+                    status_code=r.status_code,
+                    headers=dict(r.headers),
+                    content=r.content,
+                )
+                if (r := client.request(req.method, req.url.path, headers=dict(req.headers), content=req.content))
+                is not None
+                else httpx.Response(500)
             )
-            if (r := client.request(req.method, req.url.path, headers=dict(req.headers), content=req.content)) is not None
-            else httpx.Response(500)
         )
         remote = RemoteAIRuntime(
             settings,
@@ -233,9 +237,11 @@ class TestPipelineReliability(unittest.TestCase):
         self.engine.dispose()
 
     def test_atomic_job_claim_and_lease_recovery(self) -> None:
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         with self.Session() as db:
-            j = Job(workspace_id="w1", asset_id="a1", generation="g1", job_type="ingest", state="QUEUED", stage="QUEUED")
+            j = Job(
+                workspace_id="w1", asset_id="a1", generation="g1", job_type="ingest", state="QUEUED", stage="QUEUED"
+            )
             db.add(j)
             db.commit()
             jid = j.id
@@ -270,6 +276,7 @@ class TestPipelineReliability(unittest.TestCase):
     def test_midflight_delete_during_indexing_compensates_and_never_resurrects_asset(self) -> None:
         import hashlib
         import io
+
         from PIL import Image
 
         buf = io.BytesIO()
@@ -281,10 +288,20 @@ class TestPipelineReliability(unittest.TestCase):
             a = Asset(workspace_id="w1", kind="image", filename="race.png", status="PREPROCESSING")
             db.add(a)
             db.flush()
-            v = AssetVersion(asset_id=a.id, sha256=png_sha, blob_key="workspaces/w1/race.png", mime="image/png", bytes=len(png_bytes))
+            v = AssetVersion(
+                asset_id=a.id, sha256=png_sha, blob_key="workspaces/w1/race.png", mime="image/png", bytes=len(png_bytes)
+            )
             db.add(v)
             db.flush()
-            j = Job(workspace_id="w1", asset_id=a.id, asset_version_id=v.id, generation="g_test", job_type="ingest", state="QUEUED", stage="QUEUED")
+            j = Job(
+                workspace_id="w1",
+                asset_id=a.id,
+                asset_version_id=v.id,
+                generation="g_test",
+                job_type="ingest",
+                state="QUEUED",
+                stage="QUEUED",
+            )
             db.add(j)
             db.commit()
             aid, vid, jid = a.id, v.id, j.id
@@ -304,7 +321,7 @@ class TestPipelineReliability(unittest.TestCase):
                 # Simulate DELETE /v1/assets/{id} committing right during Qdrant upsert!
                 with self.outer_session() as del_db:
                     asset = del_db.get(Asset, aid)
-                    asset.deleted_at = datetime.now(timezone.utc)
+                    asset.deleted_at = datetime.now(UTC)
                     asset.status = "DELETING"
                     cancel_active_asset_jobs(del_db, aid, reason="asset_deleted")
                     del_db.commit()
@@ -327,7 +344,12 @@ class TestPipelineReliability(unittest.TestCase):
             settings=None,
             embedding_dim=4,
             lock_spec=SimpleNamespace(
-                retrieval=SimpleNamespace(model_id="google/siglip2-so400m-patch14-384", model_revision="e8e487298228002f3d8a82e0cd5c8ea9c567f57f", num_video_frames=4, video_pooling="mean")
+                retrieval=SimpleNamespace(
+                    model_id="google/siglip2-so400m-patch14-384",
+                    model_revision="e8e487298228002f3d8a82e0cd5c8ea9c567f57f",
+                    num_video_frames=4,
+                    video_pooling="mean",
+                )
             ),
             encode_images=lambda paths: np.array([[1.0, 0.0, 0.0, 0.0]], dtype=np.float32),
         )
@@ -336,7 +358,15 @@ class TestPipelineReliability(unittest.TestCase):
             ver = db.get(AssetVersion, vid)
             with self.assertRaises(JobSupersededError):
                 preprocess_and_index_asset(
-                    db, store, rq, fake_rt, asset=asset, version=ver, generation="g_test", job_id=jid, fence_attempt=fence
+                    db,
+                    store,
+                    rq,
+                    fake_rt,
+                    asset=asset,
+                    version=ver,
+                    generation="g_test",
+                    job_id=jid,
+                    fence_attempt=fence,
                 )
 
         # Zero orphan vectors AND deleted asset was NOT resurrected back to READY!
@@ -349,6 +379,7 @@ class TestPipelineReliability(unittest.TestCase):
     def test_stale_worker_compensating_delete_never_wipes_newer_fence_or_asset(self) -> None:
         import hashlib
         import io
+
         from PIL import Image
 
         buf = io.BytesIO()
@@ -360,10 +391,24 @@ class TestPipelineReliability(unittest.TestCase):
             a = Asset(workspace_id="w1", kind="image", filename="fence.png", status="PREPROCESSING")
             db.add(a)
             db.flush()
-            v = AssetVersion(asset_id=a.id, sha256=png_sha, blob_key="workspaces/w1/fence.png", mime="image/png", bytes=len(png_bytes))
+            v = AssetVersion(
+                asset_id=a.id,
+                sha256=png_sha,
+                blob_key="workspaces/w1/fence.png",
+                mime="image/png",
+                bytes=len(png_bytes),
+            )
             db.add(v)
             db.flush()
-            j = Job(workspace_id="w1", asset_id=a.id, asset_version_id=v.id, generation="g_test", job_type="ingest", state="QUEUED", stage="QUEUED")
+            j = Job(
+                workspace_id="w1",
+                asset_id=a.id,
+                asset_version_id=v.id,
+                generation="g_test",
+                job_type="ingest",
+                state="QUEUED",
+                stage="QUEUED",
+            )
             db.add(j)
             db.commit()
             aid, vid, jid = a.id, v.id, j.id
@@ -384,11 +429,7 @@ class TestPipelineReliability(unittest.TestCase):
                 points[pid] = {**kw, "payload": {**kw["payload"], "owner_token": owner}}
                 # Simulate Worker B stealing expired lease and upserting under attempt=2!
                 with self.outer_session() as db_b:
-                    db_b.execute(
-                        Job.__table__.update()
-                        .where(Job.id == jid)
-                        .values(attempt=2, state="PREPROCESSING")
-                    )
+                    db_b.execute(Job.__table__.update().where(Job.id == jid).values(attempt=2, state="PREPROCESSING"))
                     db_b.commit()
                 points[f"pt-{jid}:2"] = {
                     **kw,
@@ -410,17 +451,27 @@ class TestPipelineReliability(unittest.TestCase):
             settings=None,
             embedding_dim=4,
             lock_spec=SimpleNamespace(
-                retrieval=SimpleNamespace(model_id="google/siglip2-so400m-patch14-384", model_revision="e8e487298228002f3d8a82e0cd5c8ea9c567f57f", num_video_frames=4, video_pooling="mean")
+                retrieval=SimpleNamespace(
+                    model_id="google/siglip2-so400m-patch14-384",
+                    model_revision="e8e487298228002f3d8a82e0cd5c8ea9c567f57f",
+                    num_video_frames=4,
+                    video_pooling="mean",
+                )
             ),
             encode_images=lambda paths: np.array([[1.0, 0.0, 0.0, 0.0]], dtype=np.float32),
         )
-        with self.Session() as db:
-            with self.assertRaises(JobSupersededError):
-                preprocess_and_index_asset(
-                    db, store, fq, fake_rt,
-                    asset=db.get(Asset, aid), version=db.get(AssetVersion, vid),
-                    generation="g_test", job_id=jid, fence_attempt=fence1,
-                )
+        with self.Session() as db, self.assertRaises(JobSupersededError):
+            preprocess_and_index_asset(
+                db,
+                store,
+                fq,
+                fake_rt,
+                asset=db.get(Asset, aid),
+                version=db.get(AssetVersion, vid),
+                generation="g_test",
+                job_id=jid,
+                fence_attempt=fence1,
+            )
 
         # Worker A deleted ONLY its own owner_token point; Worker B's point AND DB state survived!
         self.assertEqual(deleted_ids, [f"pt-{jid}:1"])
@@ -434,15 +485,22 @@ class TestPipelineReliability(unittest.TestCase):
 
     def test_static_stage_registry_and_compose_single_gpu_owner(self) -> None:
         import json
+
         import yaml
 
         stages = json.loads(Path("configs/stages.json").read_text(encoding="utf-8"))["stages"]
         self.assertEqual(stages["retrieval-ft"]["entrypoint"], "offline/kaggle/kernels/training/msvd_siglip2.py")
         self.assertEqual(stages["retrieval-pilot"]["entrypoint"], "offline/kaggle/kernels/smoke/retrieval_ft.py")
         self.assertEqual(stages["qa-qlora"]["entrypoint"], "offline/kaggle/kernels/training/qwen_qlora.py")
-        self.assertEqual(stages["video-pooling-ablation"]["entrypoint"], "offline/kaggle/kernels/ablation/video_pooling.py")
-        self.assertEqual(stages["openviic-transfer-eval"]["entrypoint"], "offline/kaggle/kernels/evaluation/retrieval.py")
-        self.assertEqual(stages["frozen-retrieval-eval"]["entrypoint"], "offline/kaggle/kernels/evaluation/retrieval.py")
+        self.assertEqual(
+            stages["video-pooling-ablation"]["entrypoint"], "offline/kaggle/kernels/ablation/video_pooling.py"
+        )
+        self.assertEqual(
+            stages["openviic-transfer-eval"]["entrypoint"], "offline/kaggle/kernels/evaluation/retrieval.py"
+        )
+        self.assertEqual(
+            stages["frozen-retrieval-eval"]["entrypoint"], "offline/kaggle/kernels/evaluation/retrieval.py"
+        )
         self.assertEqual(stages["qa-eval"]["entrypoint"], "offline/kaggle/kernels/evaluation/qa.py")
         self.assertEqual(stages["frozen-qa-eval"]["entrypoint"], "offline/kaggle/kernels/evaluation/qa.py")
         for key, spec in stages.items():
@@ -454,12 +512,14 @@ class TestPipelineReliability(unittest.TestCase):
         svcs = compose["services"]
         self.assertIn("ai-service", svcs)
         self.assertNotIn("worker-gpu", svcs)
-        self.assertEqual(svcs["api"]["environment"]["VMS_AI_SERVICE_URL"], "${VMS_AI_SERVICE_URL:-http://ai-service:8100}")
+        self.assertEqual(
+            svcs["api"]["environment"]["VMS_AI_SERVICE_URL"], "${VMS_AI_SERVICE_URL:-http://ai-service:8100}"
+        )
 
         df_w = Path("deployment/Dockerfile.worker").read_text(encoding="utf-8")
         self.assertIn("ubuntu24.04", df_w)
         self.assertIn("src.vietmedia.serving.app:get_serving_app", df_w)
-        self.assertNotIn("worker\", \"-Q\", \"gpu\"", df_w)
+        self.assertNotIn('worker", "-Q", "gpu"', df_w)
 
         ci = yaml.safe_load(Path(".github/workflows/ci.yml").read_text(encoding="utf-8"))
         self.assertIn("gpu-serving-image", ci["jobs"])
@@ -470,6 +530,7 @@ class TestPipelineReliability(unittest.TestCase):
     def test_qdrant_order1_and_order2_stale_writes_and_search_pointer_filter(self) -> None:
         import hashlib
         import io
+
         from apps.api.services.search import execute_search
         from apps.api.storage.qdrant import deterministic_point_id
 
@@ -531,6 +592,7 @@ class TestPipelineReliability(unittest.TestCase):
             active_generation="g_test",
             embedding_dim=4,
             lock_spec=lock_stub,
+            runtime_policy=None,
             encode_images=lambda paths: np.array([[1.0, 0.0, 0.0, 0.0]], dtype=np.float32),
             encode_query_text=lambda q: (np.array([0.0, 1.0, 0.0, 0.0], dtype=np.float32), False),
         )
@@ -547,10 +609,24 @@ class TestPipelineReliability(unittest.TestCase):
                 a = Asset(workspace_id="w1", kind="image", filename=fname, status="PREPROCESSING")
                 db.add(a)
                 db.flush()
-                v = AssetVersion(asset_id=a.id, sha256=png_sha, blob_key=f"workspaces/w1/{fname}", mime="image/png", bytes=len(png_bytes))
+                v = AssetVersion(
+                    asset_id=a.id,
+                    sha256=png_sha,
+                    blob_key=f"workspaces/w1/{fname}",
+                    mime="image/png",
+                    bytes=len(png_bytes),
+                )
                 db.add(v)
                 db.flush()
-                j = Job(workspace_id="w1", asset_id=a.id, asset_version_id=v.id, generation="g_test", job_type="ingest", state="QUEUED", stage="QUEUED")
+                j = Job(
+                    workspace_id="w1",
+                    asset_id=a.id,
+                    asset_version_id=v.id,
+                    generation="g_test",
+                    job_type="ingest",
+                    state="QUEUED",
+                    stage="QUEUED",
+                )
                 db.add(j)
                 db.commit()
                 return a.id, v.id, j.id
@@ -560,23 +636,36 @@ class TestPipelineReliability(unittest.TestCase):
         dq1 = _DisjointQdrant()
         with self.Session() as db:
             f1 = claim_job_atomic(db, jid1, lease_seconds=60)
+
         def _run_b_order1() -> None:
             with self.Session() as db_b:
                 db_b.execute(Job.__table__.update().where(Job.id == jid1).values(attempt=2, state="PREPROCESSING"))
                 db_b.commit()
                 preprocess_and_index_asset(
-                    db_b, store, dq1, rt_b,
-                    asset=db_b.get(Asset, aid1), version=db_b.get(AssetVersion, vid1),
-                    generation="g_test", job_id=jid1, fence_attempt=2,
+                    db_b,
+                    store,
+                    dq1,
+                    rt_b,
+                    asset=db_b.get(Asset, aid1),
+                    version=db_b.get(AssetVersion, vid1),
+                    generation="g_test",
+                    job_id=jid1,
+                    fence_attempt=2,
                 )
+
         dq1.hook = _run_b_order1
-        with self.Session() as db_a:
-            with self.assertRaises(JobSupersededError):
-                preprocess_and_index_asset(
-                    db_a, store, dq1, rt_a,
-                    asset=db_a.get(Asset, aid1), version=db_a.get(AssetVersion, vid1),
-                    generation="g_test", job_id=jid1, fence_attempt=f1,
-                )
+        with self.Session() as db_a, self.assertRaises(JobSupersededError):
+            preprocess_and_index_asset(
+                db_a,
+                store,
+                dq1,
+                rt_a,
+                asset=db_a.get(Asset, aid1),
+                version=db_a.get(AssetVersion, vid1),
+                generation="g_test",
+                job_id=jid1,
+                fence_attempt=f1,
+            )
         with self.Session() as db:
             seg1 = db.scalar(select(Segment).where(Segment.asset_version_id == vid1))
             ref1 = db.scalar(select(EmbeddingRef).where(EmbeddingRef.segment_id == seg1.id))
@@ -596,17 +685,28 @@ class TestPipelineReliability(unittest.TestCase):
             db.execute(Job.__table__.update().where(Job.id == jid2).values(attempt=2, state="PREPROCESSING"))
             db.commit()
             preprocess_and_index_asset(
-                db, store, dq2, rt_b,
-                asset=db.get(Asset, aid2), version=db.get(AssetVersion, vid2),
-                generation="g_test", job_id=jid2, fence_attempt=2,
+                db,
+                store,
+                dq2,
+                rt_b,
+                asset=db.get(Asset, aid2),
+                version=db.get(AssetVersion, vid2),
+                generation="g_test",
+                job_id=jid2,
+                fence_attempt=2,
             )
-        with self.Session() as db_a:
-            with self.assertRaises(JobSupersededError):
-                preprocess_and_index_asset(
-                    db_a, store, dq2, rt_a,
-                    asset=db_a.get(Asset, aid2), version=db_a.get(AssetVersion, vid2),
-                    generation="g_test", job_id=jid2, fence_attempt=f1,
-                )
+        with self.Session() as db_a, self.assertRaises(JobSupersededError):
+            preprocess_and_index_asset(
+                db_a,
+                store,
+                dq2,
+                rt_a,
+                asset=db_a.get(Asset, aid2),
+                version=db_a.get(AssetVersion, vid2),
+                generation="g_test",
+                job_id=jid2,
+                fence_attempt=f1,
+            )
         with self.Session() as db:
             seg2 = db.scalar(select(Segment).where(Segment.asset_version_id == vid2))
             ref2 = db.scalar(select(EmbeddingRef).where(EmbeddingRef.segment_id == seg2.id))
@@ -620,8 +720,13 @@ class TestPipelineReliability(unittest.TestCase):
 
             # Distinct reindex job with attempt=1 must NOT collide with ingest job attempt=1!
             j_reidx = Job(
-                workspace_id="w1", asset_id=aid2, asset_version_id=vid2,
-                generation="g_test", job_type="reindex", state="QUEUED", stage="QUEUED",
+                workspace_id="w1",
+                asset_id=aid2,
+                asset_version_id=vid2,
+                generation="g_test",
+                job_type="reindex",
+                state="QUEUED",
+                stage="QUEUED",
             )
             db.add(j_reidx)
             db.commit()
@@ -635,13 +740,18 @@ class TestPipelineReliability(unittest.TestCase):
                 db_c.commit()
 
         dq2.hook = _supersede_reidx
-        with self.Session() as db_r:
-            with self.assertRaises(JobSupersededError):
-                preprocess_and_index_asset(
-                    db_r, store, dq2, rt_a,
-                    asset=db_r.get(Asset, aid2), version=db_r.get(AssetVersion, vid2),
-                    generation="g_test", job_id=jid_reidx, fence_attempt=f_reidx,
-                )
+        with self.Session() as db_r, self.assertRaises(JobSupersededError):
+            preprocess_and_index_asset(
+                db_r,
+                store,
+                dq2,
+                rt_a,
+                asset=db_r.get(Asset, aid2),
+                version=db_r.get(AssetVersion, vid2),
+                generation="g_test",
+                job_id=jid_reidx,
+                fence_attempt=f_reidx,
+            )
         with self.Session() as db:
             seg2 = db.scalar(select(Segment).where(Segment.asset_version_id == vid2))
             ref2 = db.scalar(select(EmbeddingRef).where(EmbeddingRef.segment_id == seg2.id))
@@ -699,8 +809,16 @@ class TestPipelineReliability(unittest.TestCase):
             s2 = Segment(asset_version_id=v.id, generation="g_new", kind="image", feature_state="ready")
             db.add_all([s1, s2])
             db.flush()
-            db.add(EmbeddingRef(segment_id=s1.id, generation="g_old", vector_name="visual_vi", point_id="p1", embedding_hash="h1"))
-            db.add(EmbeddingRef(segment_id=s2.id, generation="g_new", vector_name="visual_vi", point_id="p2", embedding_hash="h2"))
+            db.add(
+                EmbeddingRef(
+                    segment_id=s1.id, generation="g_old", vector_name="visual_vi", point_id="p1", embedding_hash="h1"
+                )
+            )
+            db.add(
+                EmbeddingRef(
+                    segment_id=s2.id, generation="g_new", vector_name="visual_vi", point_id="p2", embedding_hash="h2"
+                )
+            )
             db.add(Artifact(segment_id=s2.id, modality="visual", producer_version="v", source_hash="s"))
             db.commit()
             aid = a.id

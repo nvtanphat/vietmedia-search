@@ -11,6 +11,7 @@ Modes via env VMS_TRAIN_MODE:
 
 Zero hardcoded run IDs, adapter SHAs, or sample counts.
 """
+
 from __future__ import annotations
 
 import hashlib
@@ -24,9 +25,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from src.vietmedia.config import QAConfig
 from offline.evaluation import sha256_file, write_json
-from offline.training.qlora_config import QLoRAConfig
 from offline.training import (
     SessionTimeBudget,
     build_canonical_unseen_manifest,
@@ -39,6 +38,8 @@ from offline.training import (
     load_jsonl,
     run_training_loop,
 )
+from offline.training.qlora_config import QLoRAConfig
+from src.vietmedia.config import QAConfig
 
 
 def _install_deps() -> None:
@@ -169,7 +170,10 @@ def main() -> None:
     if hasattr(base_model, "hf_device_map"):
         from collections import Counter
 
-        print(f"[train_qlora] hf_device_map_counts={dict(Counter(str(v) for v in base_model.hf_device_map.values()))}", flush=True)
+        print(
+            f"[train_qlora] hf_device_map_counts={dict(Counter(str(v) for v in base_model.hf_device_map.values()))}",
+            flush=True,
+        )
     base_model.config.use_cache = False
     base_model = prepare_model_for_kbit_training(base_model, use_gradient_checkpointing=True)
 
@@ -205,7 +209,9 @@ def main() -> None:
         model = get_peft_model(base_model, lora_cfg)
 
     vision_trainable = sum(
-        p.numel() for n, p in model.named_parameters() if p.requires_grad and ("visual" in n.lower() or "vision" in n.lower())
+        p.numel()
+        for n, p in model.named_parameters()
+        if p.requires_grad and ("visual" in n.lower() or "vision" in n.lower())
     )
     if vision_trainable != 0:
         raise RuntimeError(f"Vision encoder must remain frozen, found {vision_trainable} trainable params")

@@ -1,9 +1,10 @@
 """Asset lifecycle service: idempotent upload intent, finalize, delete tombstone, reindex, outbox."""
+
 from __future__ import annotations
 
 import mimetypes
 import re
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -61,7 +62,9 @@ def create_upload_intent(
         )
     )
     if existing is not None:
-        ver = db.scalar(select(AssetVersion).where(AssetVersion.asset_id == existing.id).order_by(AssetVersion.created_at.desc()))
+        ver = db.scalar(
+            select(AssetVersion).where(AssetVersion.asset_id == existing.id).order_by(AssetVersion.created_at.desc())
+        )
         if ver is not None:
             return {
                 "asset_id": existing.id,
@@ -116,10 +119,14 @@ def complete_upload(
     asset_id: str,
     generation: str,
 ) -> Job:
-    asset = db.scalar(select(Asset).where(Asset.id == asset_id, Asset.workspace_id == workspace_id, Asset.deleted_at.is_(None)))
+    asset = db.scalar(
+        select(Asset).where(Asset.id == asset_id, Asset.workspace_id == workspace_id, Asset.deleted_at.is_(None))
+    )
     if asset is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="asset_not_found")
-    ver = db.scalar(select(AssetVersion).where(AssetVersion.asset_id == asset.id).order_by(AssetVersion.created_at.desc()))
+    ver = db.scalar(
+        select(AssetVersion).where(AssetVersion.asset_id == asset.id).order_by(AssetVersion.created_at.desc())
+    )
     if ver is None:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="asset_version_missing")
 
@@ -135,7 +142,9 @@ def complete_upload(
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="uploaded_blob_not_found") from exc
     actual_bytes = int(head.get("ContentLength", 0))
     if actual_bytes != ver.bytes:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=f"blob_size_mismatch:{actual_bytes}!={ver.bytes}")
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT, detail=f"blob_size_mismatch:{actual_bytes}!={ver.bytes}"
+        )
 
     asset.status = "QUEUED"
     job = Job(
@@ -153,7 +162,13 @@ def complete_upload(
     db.add(
         OutboxEvent(
             event_type="asset.ingest",
-            payload={"job_id": job.id, "workspace_id": workspace_id, "asset_id": asset.id, "asset_version_id": ver.id, "generation": generation},
+            payload={
+                "job_id": job.id,
+                "workspace_id": workspace_id,
+                "asset_id": asset.id,
+                "asset_version_id": ver.id,
+                "generation": generation,
+            },
         )
     )
     db.commit()
@@ -161,13 +176,19 @@ def complete_upload(
 
 
 def request_reindex(db: Session, *, workspace_id: str, asset_id: str, generation: str) -> Job:
-    asset = db.scalar(select(Asset).where(Asset.id == asset_id, Asset.workspace_id == workspace_id, Asset.deleted_at.is_(None)))
+    asset = db.scalar(
+        select(Asset).where(Asset.id == asset_id, Asset.workspace_id == workspace_id, Asset.deleted_at.is_(None))
+    )
     if asset is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="asset_not_found")
-    ver = db.scalar(select(AssetVersion).where(AssetVersion.asset_id == asset.id).order_by(AssetVersion.created_at.desc()))
+    ver = db.scalar(
+        select(AssetVersion).where(AssetVersion.asset_id == asset.id).order_by(AssetVersion.created_at.desc())
+    )
     if ver is None:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="asset_version_missing")
-    existing = db.scalar(select(Job).where(Job.asset_version_id == ver.id, Job.generation == generation, Job.job_type == "reindex"))
+    existing = db.scalar(
+        select(Job).where(Job.asset_version_id == ver.id, Job.generation == generation, Job.job_type == "reindex")
+    )
     if existing is not None and existing.state in ("QUEUED", "PREPROCESSING", "EMBEDDING", "INDEXING"):
         return existing
     if existing is not None:
@@ -191,7 +212,13 @@ def request_reindex(db: Session, *, workspace_id: str, asset_id: str, generation
     db.add(
         OutboxEvent(
             event_type="asset.reindex",
-            payload={"job_id": job.id, "workspace_id": workspace_id, "asset_id": asset.id, "asset_version_id": ver.id, "generation": generation},
+            payload={
+                "job_id": job.id,
+                "workspace_id": workspace_id,
+                "asset_id": asset.id,
+                "asset_version_id": ver.id,
+                "generation": generation,
+            },
         )
     )
     db.commit()
@@ -203,11 +230,13 @@ def request_delete(db: Session, *, workspace_id: str, asset_id: str, generation:
     if asset is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="asset_not_found")
     if asset.deleted_at is None:
-        asset.deleted_at = datetime.now(timezone.utc)
+        asset.deleted_at = datetime.now(UTC)
         asset.status = "DELETING"
     # Immediately fence out any live ingest/reindex workers inside the same transaction.
     cancel_active_asset_jobs(db, asset.id, reason="asset_deleted")
-    ver = db.scalar(select(AssetVersion).where(AssetVersion.asset_id == asset.id).order_by(AssetVersion.created_at.desc()))
+    ver = db.scalar(
+        select(AssetVersion).where(AssetVersion.asset_id == asset.id).order_by(AssetVersion.created_at.desc())
+    )
     existing = db.scalar(select(Job).where(Job.asset_id == asset.id, Job.job_type == "delete"))
     if existing is not None:
         return existing
@@ -233,9 +262,15 @@ def request_delete(db: Session, *, workspace_id: str, asset_id: str, generation:
 
 
 def serialize_asset_detail(db: Session, store: ObjectStore, asset: Asset) -> dict[str, Any]:
-    ver = db.scalar(select(AssetVersion).where(AssetVersion.asset_id == asset.id).order_by(AssetVersion.created_at.desc()))
+    ver = db.scalar(
+        select(AssetVersion).where(AssetVersion.asset_id == asset.id).order_by(AssetVersion.created_at.desc())
+    )
     segs = (
-        list(db.scalars(select(Segment).where(Segment.asset_version_id == ver.id).order_by(Segment.start_ms.asc().nulls_first())))
+        list(
+            db.scalars(
+                select(Segment).where(Segment.asset_version_id == ver.id).order_by(Segment.start_ms.asc().nulls_first())
+            )
+        )
         if ver
         else []
     )

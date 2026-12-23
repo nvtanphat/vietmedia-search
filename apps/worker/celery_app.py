@@ -1,4 +1,5 @@
 """Celery application routing all tasks through CPU workers (GPU owned solely by ai-service)."""
+
 from __future__ import annotations
 
 from celery import Celery

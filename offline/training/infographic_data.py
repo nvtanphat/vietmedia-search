@@ -1,4 +1,5 @@
 """Dataset loading, SHA-256 image deduplication, and multi-positive anchor grouping for infographic retrieval."""
+
 from __future__ import annotations
 
 import hashlib
@@ -8,7 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from offline.evaluation import extract_unique_captions, split_msvd_by_url_group
+from offline.evaluation import extract_unique_captions, load_ocr_cache_texts, split_msvd_by_url_group
 from src.vietmedia.retrieval.engine import normalize_query_vi
 
 MSVD_REPO = "NTQAI/MSVD-Video-Captioning-Vi"
@@ -134,7 +135,9 @@ def build_infographic_anchors(
     return anchors, audit
 
 
-def build_msvd_replay_pairs(ms_train_rows: list[dict[str, Any]], allowed_video_ids: set[str], limit: int = 4) -> list[tuple[str, str]]:
+def build_msvd_replay_pairs(
+    ms_train_rows: list[dict[str, Any]], allowed_video_ids: set[str], limit: int = 4
+) -> list[tuple[str, str]]:
     """Build normalized (video_id, caption) replay pairs restricted to embedded MSVD train clips."""
     return [
         (str(r["video"]), normalize_query_vi(txt, lowercase=True))
@@ -146,15 +149,7 @@ def build_msvd_replay_pairs(ms_train_rows: list[dict[str, Any]], allowed_video_i
 
 def load_ocr_cache_map(input_root: Path = Path("/kaggle/input")) -> dict[str, str]:
     """Load merged EasyOCR cache JSON(s) mounted via Kaggle dataset inputs."""
-    merged: dict[str, str] = {}
-    for p in sorted(input_root.rglob("ocr_cache*.json")):
-        try:
-            payload = json.loads(p.read_text(encoding="utf-8"))
-            if isinstance(payload.get("texts"), dict):
-                merged.update({str(k): str(v) for k, v in payload["texts"].items()})
-        except Exception:
-            continue
-    return merged
+    return load_ocr_cache_texts(input_root)
 
 
 def load_infographic_splits_and_roots(splits_dir: Path, *, seed: int = DEFAULT_SEED) -> dict[str, Any]:

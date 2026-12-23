@@ -1,4 +1,5 @@
 """G2 — Thin Kaggle orchestrator for MSVD-Vi video retrieval baseline (uses offline.evaluation)."""
+
 from __future__ import annotations
 
 import csv
@@ -10,13 +11,13 @@ from pathlib import Path
 
 import numpy as np
 
-from src.vietmedia.config import RetrievalConfig
 from offline.evaluation import (
     compute_similarity_matrix,
     evaluate_rankings,
     load_msvd_queries,
     write_eval_manifest,
 )
+from src.vietmedia.config import RetrievalConfig
 from src.vietmedia.retrieval import SiglipRetrievalEncoder, aggregate_frame_embeddings
 
 MODEL_REVISIONS = {
@@ -42,7 +43,21 @@ def main() -> None:
     out = Path(os.environ["VMS_OUTPUT_DIR"])
     out.mkdir(parents=True, exist_ok=True)
 
-    subprocess.run([sys.executable, "-m", "pip", "install", "-q", "transformers>=4.49.0", "accelerate", "sentencepiece", "pillow", "opencv-python-headless"], check=True)
+    subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pip",
+            "install",
+            "-q",
+            "transformers>=4.49.0",
+            "accelerate",
+            "sentencepiece",
+            "pillow",
+            "opencv-python-headless",
+        ],
+        check=True,
+    )
     data_root = _find_dataset_root()
     rows_all = json.loads((data_root / "rows.json").read_text(encoding="utf-8"))
     clip_ids, qids, qtexts, qrels = load_msvd_queries(rows_all, max_captions_per_clip=5)
@@ -59,10 +74,14 @@ def main() -> None:
         for nf, idxs in ((4, [0, 2, 4, 6]), (8, list(range(8)))):
             sub = f8[:, idxs, :]
             for agg in ("mean", "max", "top_m"):
-                clip_mat = np.stack([aggregate_frame_embeddings(sub[i], method=agg, top_m=2) for i in range(len(clip_ids))])
+                clip_mat = np.stack(
+                    [aggregate_frame_embeddings(sub[i], method=agg, top_m=2) for i in range(len(clip_ids))]
+                )
                 sim = compute_similarity_matrix(txt_mat, clip_mat)
                 metrics, _ = evaluate_rankings(sim, qids, clip_ids, qrels)
-                results.append({"dataset": "msvd_vi_dev", "model_id": model_id, "num_frames": nf, "aggregation": agg, **metrics})
+                results.append(
+                    {"dataset": "msvd_vi_dev", "model_id": model_id, "num_frames": nf, "aggregation": agg, **metrics}
+                )
 
     csv_path = out / "baseline_results.csv"
     with csv_path.open("w", encoding="utf-8", newline="") as f:

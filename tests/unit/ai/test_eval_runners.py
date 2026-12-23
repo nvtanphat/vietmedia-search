@@ -1,4 +1,5 @@
 """Unit tests for shared Retrieval & QA evaluators (loading, scoring, aggregation, manifest)."""
+
 from __future__ import annotations
 
 import json
@@ -29,10 +30,12 @@ class SharedEvaluatorsTests(unittest.TestCase):
         (img_dir / "a.jpg").write_bytes(b"img")
         split_json = self.root / "dev.json"
         split_json.write_text(
-            json.dumps({
-                "a.jpg": {"captions": ["Một con mèo\nMột con mèo", "Chú mèo ngủ"]},
-                "missing.jpg": ["Ảnh thiếu"],
-            }),
+            json.dumps(
+                {
+                    "a.jpg": {"captions": ["Một con mèo\nMột con mèo", "Chú mèo ngủ"]},
+                    "missing.jpg": ["Ảnh thiếu"],
+                }
+            ),
             encoding="utf-8",
         )
         ids, paths, qids, qtexts, t2i, i2t = load_openviic_split(split_json, img_dir, require_existing_images=True)
@@ -54,17 +57,34 @@ class SharedEvaluatorsTests(unittest.TestCase):
         self.assertTrue(all(v == {"v1.avi"} for v in qrels.values()))
 
     def test_qa_normalize_score_and_summarize(self) -> None:
-        items = normalize_qa_items([
-            {"question_id": "q1", "image_path": r"images\a.png", "question": "Tỷ lệ?", "answer": "10,5%", "answer_source": "extractive"},
-            {"question_id": "q2", "image_paths": ["images/b.png", "images/c.png"], "question": "Tổng?", "answer": "20"},
-        ])
+        items = normalize_qa_items(
+            [
+                {
+                    "question_id": "q1",
+                    "image_path": r"images\a.png",
+                    "question": "Tỷ lệ?",
+                    "answer": "10,5%",
+                    "answer_source": "extractive",
+                },
+                {
+                    "question_id": "q2",
+                    "image_paths": ["images/b.png", "images/c.png"],
+                    "question": "Tổng?",
+                    "answer": "20",
+                },
+            ]
+        )
         self.assertEqual(items[0]["kind"], "single")
         self.assertEqual(items[0]["image_paths"], ["images/a.png"])
         self.assertEqual(items[1]["kind"], "multi")
         self.assertEqual(items[1]["answer_source"], "unknown")
 
-        r1 = score_qa_prediction(items[0], pred_answer="10.5%", status="answered", latency_ms=100.0, citation_reference_valid=True)
-        r2 = score_qa_prediction(items[1], pred_answer="sai", status="invalid_output", latency_ms=300.0, validation_error="bad_json")
+        r1 = score_qa_prediction(
+            items[0], pred_answer="10.5%", status="answered", latency_ms=100.0, citation_reference_valid=True
+        )
+        r2 = score_qa_prediction(
+            items[1], pred_answer="sai", status="invalid_output", latency_ms=300.0, validation_error="bad_json"
+        )
         summary = summarize_qa_predictions([r1, r2])
         self.assertEqual(summary["overall"]["count"], 2)
         self.assertEqual(summary["overall"]["Exact_Match"], 0.5)

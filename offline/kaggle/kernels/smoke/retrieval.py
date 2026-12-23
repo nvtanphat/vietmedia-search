@@ -1,4 +1,5 @@
 """NB01 — Thin Kaggle orchestrator for retrieval model smoke (uses src.vietmedia)."""
+
 from __future__ import annotations
 
 import os
@@ -8,8 +9,8 @@ import sys
 import time
 from pathlib import Path
 
-from src.vietmedia.config import RetrievalConfig
 from offline.evaluation import write_eval_manifest, write_json
+from src.vietmedia.config import RetrievalConfig
 from src.vietmedia.retrieval import SiglipRetrievalEncoder, validate_and_normalize_embeddings
 
 MODEL_REVISIONS = {
@@ -25,7 +26,10 @@ def main() -> None:
     out = Path(os.environ["VMS_OUTPUT_DIR"])
     out.mkdir(parents=True, exist_ok=True)
 
-    subprocess.run([sys.executable, "-m", "pip", "install", "-q", "transformers>=4.49.0", "accelerate", "sentencepiece", "pillow"], check=True)
+    subprocess.run(
+        [sys.executable, "-m", "pip", "install", "-q", "transformers>=4.49.0", "accelerate", "sentencepiece", "pillow"],
+        check=True,
+    )
     import numpy as np
     import torch
     from PIL import Image

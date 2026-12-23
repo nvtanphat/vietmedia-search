@@ -4,6 +4,7 @@ Derives spatial grid alignment (patch_size * spatial_merge_size) from the actual
 processor/vision config rather than hardcoding Qwen2-VL's 28px factor.
 For Qwen/Qwen3-VL-8B-Instruct (rev 0c351dd0): patch_size=16, spatial_merge_size=2 => factor=32.
 """
+
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -131,7 +132,7 @@ def allocate_dynamic_image_sizes(
         targets_px = [max(floor_px, int(b * scale_b)) for b in targets_px]
 
     out: list[tuple[int, int]] = []
-    for (w, h), target_px in zip(image_sizes, targets_px):
+    for (w, h), target_px in zip(image_sizes, targets_px, strict=True):
         w = max(1, int(w))
         h = max(1, int(h))
         area = w * h
@@ -167,7 +168,7 @@ def resize_images_dynamic(
         patch_multiple=patch_multiple,
         weights=weights,
     )
-    return [im if im.size == (tw, th) else im.resize((tw, th)) for im, (tw, th) in zip(images, targets)]
+    return [im if im.size == (tw, th) else im.resize((tw, th)) for im, (tw, th) in zip(images, targets, strict=True)]
 
 
 def preprocess_qa_images(

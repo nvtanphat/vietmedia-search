@@ -1,4 +1,5 @@
 """Canonical SigLIP/SigLIP-2 retrieval encoder consuming RetrievalConfig."""
+
 from __future__ import annotations
 
 import time
@@ -54,14 +55,12 @@ class SiglipRetrievalEncoder:
 
         dtype = torch.float16 if self.config.precision == "float16" else torch.float32
         t0 = time.perf_counter()
-        self.processor = AutoProcessor.from_pretrained(
-            self.config.model_id, revision=self.config.processor_revision
-        )
+        self.processor = AutoProcessor.from_pretrained(self.config.model_id, revision=self.config.processor_revision)
         base_model = AutoModel.from_pretrained(
             self.config.model_id, revision=self.config.model_revision, dtype=dtype
         ).to(self.device)
         if adapter_path is not None:
-            from peft import PeftModel  # type: ignore[import-not-found]
+            from peft import PeftModel
 
             self.model = PeftModel.from_pretrained(base_model, str(adapter_path.parent))
             if not getattr(self.model, "peft_config", None):

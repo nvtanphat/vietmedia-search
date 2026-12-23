@@ -4,6 +4,7 @@ Copies pinned configs, canonical release_lock.json (with portable relative adapt
 checksum-verified retrieval and QA LoRA adapters (+ adapter_config.json), and writes
 bundle_manifest.json containing SHA-256 checksums for every packaged artifact.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -85,9 +86,7 @@ def build_bundle(
             shutil.copy2(src, cfg_dir / src.name)
 
     files: dict[str, str] = {
-        fp.relative_to(out_dir).as_posix(): _sha256(fp)
-        for fp in sorted(out_dir.rglob("*"))
-        if fp.is_file()
+        fp.relative_to(out_dir).as_posix(): _sha256(fp) for fp in sorted(out_dir.rglob("*")) if fp.is_file()
     }
     manifest: dict[str, Any] = {
         "schema_version": 2,

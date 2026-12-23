@@ -1,4 +1,5 @@
 """FastAPI integration tests using SQLite in-memory and explicit test-only storage/AI stubs."""
+
 from __future__ import annotations
 
 import io
@@ -13,9 +14,9 @@ from sqlalchemy import create_engine, select
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from apps.api.main import create_app
 from apps.api.config import Settings, get_settings
 from apps.api.db import Asset, AssetVersion, Base, EmbeddingRef, OutboxEvent, Segment, get_db
+from apps.api.main import create_app
 from apps.api.services.auth import issue_jwt
 from src.vietmedia.qa import QAResponse
 
@@ -65,6 +66,7 @@ class _FakeRuntime:
         self.active_generation = "g_test000000000000"
         self.embedding_dim = 4
         self.release_id = "vms-test-release"
+        self.runtime_policy = None
         self.lock_spec = SimpleNamespace(
             config_hash=lambda: "0" * 64,
             qa=SimpleNamespace(
@@ -73,6 +75,7 @@ class _FakeRuntime:
                 adapter=SimpleNamespace(sha256="a" * 64),
             ),
         )
+        self.effective_qa_config = self.lock_spec.qa
         self.qa_response = QAResponse(
             status="answered",
             answer_vi="Doanh thu năm 2024 là 120 tỷ đồng.",
@@ -185,10 +188,14 @@ class TestBackendAPI(unittest.TestCase):
         asset_id = r1.json()["asset_id"]
         blob_key = r1.json()["blob_key"]
         # Missing blob fails finalize with 409
-        self.assertEqual(self.client.post(f"/v1/assets/{asset_id}/complete?workspace_id={ws}", headers=self.alice).status_code, 409)
+        self.assertEqual(
+            self.client.post(f"/v1/assets/{asset_id}/complete?workspace_id={ws}", headers=self.alice).status_code, 409
+        )
         # Wrong size fails finalize with 409
         self.store.objects[blob_key] = b"x" * 50
-        self.assertEqual(self.client.post(f"/v1/assets/{asset_id}/complete?workspace_id={ws}", headers=self.alice).status_code, 409)
+        self.assertEqual(
+            self.client.post(f"/v1/assets/{asset_id}/complete?workspace_id={ws}", headers=self.alice).status_code, 409
+        )
         # Matching size queues ingest job + outbox event
         self.store.objects[blob_key] = b"x" * 100
         fin = self.client.post(f"/v1/assets/{asset_id}/complete?workspace_id={ws}", headers=self.alice)
@@ -196,14 +203,18 @@ class TestBackendAPI(unittest.TestCase):
         job_id = fin.json()["id"]
         self.assertEqual(fin.json()["state"], "QUEUED")
         # Retrying a queued job returns 409
-        self.assertEqual(self.client.post(f"/v1/jobs/{job_id}/retry?workspace_id={ws}", headers=self.alice).status_code, 409)
+        self.assertEqual(
+            self.client.post(f"/v1/jobs/{job_id}/retry?workspace_id={ws}", headers=self.alice).status_code, 409
+        )
         # Reindex queues a second job
         reidx = self.client.post(f"/v1/assets/{asset_id}/reindex?workspace_id={ws}", headers=self.alice)
         self.assertEqual(reidx.status_code, 202)
         # Delete tombstones asset and hides it immediately
         dele = self.client.delete(f"/v1/assets/{asset_id}?workspace_id={ws}", headers=self.alice)
         self.assertEqual(dele.status_code, 202)
-        self.assertEqual(self.client.get(f"/v1/assets/{asset_id}?workspace_id={ws}", headers=self.alice).status_code, 404)
+        self.assertEqual(
+            self.client.get(f"/v1/assets/{asset_id}?workspace_id={ws}", headers=self.alice).status_code, 404
+        )
         self.assertEqual(self.client.get(f"/v1/assets?workspace_id={ws}", headers=self.alice).json()["count"], 0)
         with self.Session() as db:
             events = list(db.scalars(select(OutboxEvent)))
@@ -243,13 +254,27 @@ class TestBackendAPI(unittest.TestCase):
     def test_search_rechecks_pg_acl_and_keeps_contiguous_ranks(self) -> None:
         ws = self._create_workspace(self.alice)
         with self.Session() as db:
-            a1 = Asset(workspace_id=ws, kind="image", filename="bao_cao.png", status="READY", active_generation=self.runtime.active_generation)
+            a1 = Asset(
+                workspace_id=ws,
+                kind="image",
+                filename="bao_cao.png",
+                status="READY",
+                active_generation=self.runtime.active_generation,
+            )
             db.add(a1)
             db.flush()
-            v1 = AssetVersion(asset_id=a1.id, sha256="d" * 64, blob_key=f"workspaces/{ws}/{a1.id}/d/raw/d.png", mime="image/png", bytes=123)
+            v1 = AssetVersion(
+                asset_id=a1.id,
+                sha256="d" * 64,
+                blob_key=f"workspaces/{ws}/{a1.id}/d/raw/d.png",
+                mime="image/png",
+                bytes=123,
+            )
             db.add(v1)
             db.flush()
-            s1 = Segment(asset_version_id=v1.id, generation=self.runtime.active_generation, kind="image", feature_state="indexed")
+            s1 = Segment(
+                asset_version_id=v1.id, generation=self.runtime.active_generation, kind="image", feature_state="indexed"
+            )
             db.add(s1)
             db.flush()
             db.add(
@@ -266,10 +291,22 @@ class TestBackendAPI(unittest.TestCase):
 
         # First hit is a stale/deleted asset ID; second hit is valid. Rank must be 1, not 2.
         self.qdrant.hits = [
-            {"point_id": "stale", "score": 0.99, "payload": {"workspace_id": ws, "asset_id": "deleted-asset", "segment_id": "seg-del"}},
-            {"point_id": "live", "score": 0.85, "payload": {"workspace_id": ws, "asset_id": a1_id, "segment_id": s1_id}},
+            {
+                "point_id": "stale",
+                "score": 0.99,
+                "payload": {"workspace_id": ws, "asset_id": "deleted-asset", "segment_id": "seg-del"},
+            },
+            {
+                "point_id": "live",
+                "score": 0.85,
+                "payload": {"workspace_id": ws, "asset_id": a1_id, "segment_id": s1_id},
+            },
         ]
-        res = self.client.post("/v1/search", json={"workspace_id": ws, "query": "báo cáo", "mode": "hybrid", "top_k": 5}, headers=self.alice)
+        res = self.client.post(
+            "/v1/search",
+            json={"workspace_id": ws, "query": "báo cáo", "mode": "hybrid", "top_k": 5},
+            headers=self.alice,
+        )
         self.assertEqual(res.status_code, 200, res.text)
         items = res.json()["results"]
         self.assertEqual(len(items), 1)
@@ -280,7 +317,11 @@ class TestBackendAPI(unittest.TestCase):
 
         # Qdrant outage degrades cleanly and reports reason
         self.qdrant.fail = True
-        deg = self.client.post("/v1/search", json={"workspace_id": ws, "query": "báo cáo", "mode": "hybrid", "top_k": 5}, headers=self.alice)
+        deg = self.client.post(
+            "/v1/search",
+            json={"workspace_id": ws, "query": "báo cáo", "mode": "hybrid", "top_k": 5},
+            headers=self.alice,
+        )
         self.assertEqual(deg.status_code, 200)
         self.assertTrue(deg.json()["degraded"])
         self.assertEqual(deg.json()["degraded_reason"], "qdrant_unavailable")
@@ -294,12 +335,16 @@ class TestBackendAPI(unittest.TestCase):
         self.assertEqual(qa_empty.json()["citations"], [])
 
         # Bob cannot pass Alice's asset_id into QA
-        qa_cross = self.client.post("/v1/qa", json={"workspace_id": ws_bob, "question": "Doanh thu?", "asset_ids": [a1_id]}, headers=self.bob)
+        qa_cross = self.client.post(
+            "/v1/qa", json={"workspace_id": ws_bob, "question": "Doanh thu?", "asset_ids": [a1_id]}, headers=self.bob
+        )
         self.assertEqual(qa_cross.status_code, 404)
 
         # Alice gets grounded answer with only the cited evidence item
         self.store.objects[blob_key] = _tiny_png_bytes()
-        qa_ok = self.client.post("/v1/qa", json={"workspace_id": ws, "question": "Doanh thu?", "asset_ids": [a1_id]}, headers=self.alice)
+        qa_ok = self.client.post(
+            "/v1/qa", json={"workspace_id": ws, "question": "Doanh thu?", "asset_ids": [a1_id]}, headers=self.alice
+        )
         self.assertEqual(qa_ok.status_code, 200, qa_ok.text)
         self.assertEqual(qa_ok.json()["status"], "answered")
         self.assertEqual(qa_ok.json()["semantic_claim_support_status"], "unannotated_not_evaluated")
@@ -307,13 +352,17 @@ class TestBackendAPI(unittest.TestCase):
 
         # Non-answered status strips citations
         self.runtime.qa_response = QAResponse(status="insufficient_evidence", answer_vi="Không đủ bằng chứng.")
-        qa_refuse = self.client.post("/v1/qa", json={"workspace_id": ws, "question": "Không có?", "asset_ids": [a1_id]}, headers=self.alice)
+        qa_refuse = self.client.post(
+            "/v1/qa", json={"workspace_id": ws, "question": "Không có?", "asset_ids": [a1_id]}, headers=self.alice
+        )
         self.assertEqual(qa_refuse.status_code, 200)
         self.assertEqual(qa_refuse.json()["citations"], [])
 
         # Model claiming 'answered' with ZERO valid citations must NOT fabricate citations!
         self.runtime.qa_response = QAResponse(status="answered", answer_vi="Bịa?", cited_evidence_ids=[])
-        qa_no_cite = self.client.post("/v1/qa", json={"workspace_id": ws, "question": "Có không?", "asset_ids": [a1_id]}, headers=self.alice)
+        qa_no_cite = self.client.post(
+            "/v1/qa", json={"workspace_id": ws, "question": "Có không?", "asset_ids": [a1_id]}, headers=self.alice
+        )
         self.assertEqual(qa_no_cite.status_code, 200)
         self.assertEqual(qa_no_cite.json()["status"], "invalid_output")
         self.assertEqual(qa_no_cite.json()["citations"], [])

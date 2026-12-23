@@ -1,4 +1,5 @@
 """Unit & gradient-flow tests for multi-positive SigLIP loss, SIGROT UOT solver, and TemporalAttentionPool."""
+
 from __future__ import annotations
 
 import unittest

@@ -3,6 +3,7 @@
 Reuses canonical QAConfig, Qwen3VLAdapter, EvidenceItem, format_ocr_context, and QA metrics.
 Zero ground-truth leakage: OCR is extracted strictly from raw dev_60 images.
 """
+
 from __future__ import annotations
 
 import os
@@ -13,7 +14,6 @@ import time
 from pathlib import Path
 from typing import Any
 
-from src.vietmedia.config import LoRAAdapterSpec, QAConfig
 from offline.evaluation import aggregate_qa_rows, sha256_file, write_json
 from offline.evaluation.qa_metrics import (
     compute_anls,
@@ -21,16 +21,17 @@ from offline.evaluation.qa_metrics import (
     compute_paper_anls,
     compute_token_f1,
 )
-from src.vietmedia.grounding import EvidenceItem
-from src.vietmedia.perception import format_ocr_context
-from src.vietmedia.qa.contracts import wrap_direct_answer_as_grounded_response
-from src.vietmedia.qa.qwen import Qwen3VLAdapter
 from offline.training.qlora import (
     collect_per_device_vram,
     extract_canonical_qa_pair,
     load_jsonl,
     resolve_image_path,
 )
+from src.vietmedia.config import LoRAAdapterSpec, QAConfig
+from src.vietmedia.grounding import EvidenceItem
+from src.vietmedia.perception import format_ocr_context
+from src.vietmedia.qa.contracts import wrap_direct_answer_as_grounded_response
+from src.vietmedia.qa.qwen import Qwen3VLAdapter
 
 E1_SHA256 = "3543de5197f5c82b79d4e75a582340185dfe3c33061e2884894f8dbaa404064a"
 E2_SHA256 = "3211f2ffe8c4bc081662f7fd241ad93ae6811ded724c887c05518d482bb23d0e"
@@ -120,11 +121,15 @@ def _eval_with_adapter(
                 )
                 inputs = {k: v.to(adapter.model.device) if hasattr(v, "to") else v for k, v in inputs.items()}
                 with torch.inference_mode():
-                    gen = adapter.model.generate(**inputs, max_new_tokens=adapter.config.max_new_tokens, do_sample=False)
-                trimmed = [o[len(i):] for i, o in zip(inputs["input_ids"], gen)]
+                    gen = adapter.model.generate(
+                        **inputs, max_new_tokens=adapter.config.max_new_tokens, do_sample=False
+                    )
+                trimmed = [o[len(i) :] for i, o in zip(inputs["input_ids"], gen)]
                 raw_text = adapter.processor.batch_decode(trimmed, skip_special_tokens=True)[0]
                 latency_ms = (time.perf_counter() - t0) * 1000.0
-                resp = wrap_direct_answer_as_grounded_response(raw_text, evidence, qa_mode="QA-S", latency_ms=latency_ms)
+                resp = wrap_direct_answer_as_grounded_response(
+                    raw_text, evidence, qa_mode="QA-S", latency_ms=latency_ms
+                )
 
         rows_out.append(
             {
@@ -147,7 +152,13 @@ def _eval_with_adapter(
     single = [r for r in rows_out if r["kind"] == "single"]
     multi = [r for r in rows_out if r["kind"] == "multi"]
     print(f"[{mode_name}] overall={_summarize(rows_out)}", flush=True)
-    return {"mode": mode_name, "overall": _summarize(rows_out), "single": _summarize(single), "multi": _summarize(multi), "predictions": rows_out}
+    return {
+        "mode": mode_name,
+        "overall": _summarize(rows_out),
+        "single": _summarize(single),
+        "multi": _summarize(multi),
+        "predictions": rows_out,
+    }
 
 
 def main() -> None:
@@ -177,7 +188,14 @@ def main() -> None:
     for ref in unique_refs:
         img_path = resolve_image_path(data_root, ref)
         raw = reader.readtext(str(img_path), detail=1)
-        spans = [{"polygon": [[float(pt[0]), float(pt[1])] for pt in box], "text": str(txt), "confidence": round(float(conf), 4)} for box, txt, conf in raw]
+        spans = [
+            {
+                "polygon": [[float(pt[0]), float(pt[1])] for pt in box],
+                "text": str(txt),
+                "confidence": round(float(conf), 4),
+            }
+            for box, txt, conf in raw
+        ]
         ocr_raw[ref] = spans
         ocr_by_ref[ref] = format_ocr_context(spans, source_image_id=ref, min_confidence=0.35, max_chars=900)
     ocr_time_s = round(time.perf_counter() - t_ocr0, 2)
@@ -185,7 +203,16 @@ def main() -> None:
     torch.cuda.empty_cache()
 
     ocr_cache_path = out / "ocr_dev60_cache.json"
-    write_json(ocr_cache_path, {"engine": "easyocr_vi_en", "unique_images": len(unique_refs), "ocr_time_s": ocr_time_s, "contexts": ocr_by_ref, "spans": ocr_raw})
+    write_json(
+        ocr_cache_path,
+        {
+            "engine": "easyocr_vi_en",
+            "unique_images": len(unique_refs),
+            "ocr_time_s": ocr_time_s,
+            "contexts": ocr_by_ref,
+            "spans": ocr_raw,
+        },
+    )
     ocr_sha = sha256_file(ocr_cache_path)
     print(f"OCR extracted for {len(unique_refs)} unique images in {ocr_time_s}s sha={ocr_sha[:16]}", flush=True)
 
@@ -203,8 +230,12 @@ def main() -> None:
     adapter = Qwen3VLAdapter(e2_cfg_dyn)
     adapter.load()
     results["E2_dyn_1.2M"] = _eval_with_adapter(adapter, data_root, dev_rows, "E2_dyn_1.2M")
-    results["D2_E2_ocr_only"] = _eval_with_adapter(adapter, data_root, dev_rows, "D2_E2_ocr_only", ocr_by_ref=ocr_by_ref, include_images=False)
-    results["D3_E2_dyn_plus_ocr"] = _eval_with_adapter(adapter, data_root, dev_rows, "D3_E2_dyn_plus_ocr", ocr_by_ref=ocr_by_ref, include_images=True)
+    results["D2_E2_ocr_only"] = _eval_with_adapter(
+        adapter, data_root, dev_rows, "D2_E2_ocr_only", ocr_by_ref=ocr_by_ref, include_images=False
+    )
+    results["D3_E2_dyn_plus_ocr"] = _eval_with_adapter(
+        adapter, data_root, dev_rows, "D3_E2_dyn_plus_ocr", ocr_by_ref=ocr_by_ref, include_images=True
+    )
 
     adapter.config = QAConfig(
         model_revision=BASE_REV,
@@ -258,18 +289,24 @@ def main() -> None:
         "python": platform.python_version(),
         "torch": torch.__version__,
         "per_device_vram_e2": vram_e2,
-        "summary": {k: {"overall": v["overall"], "single": v["single"], "multi": v["multi"]} for k, v in results.items()},
+        "summary": {
+            k: {"overall": v["overall"], "single": v["single"], "multi": v["multi"]} for k, v in results.items()
+        },
     }
     rp = out / "diagnostic_report.json"
     pp = out / "diagnostic_predictions.json"
     cp = out / "diagnostic_summary.csv"
     write_json(rp, summary)
     write_json(pp, results)
-    lines = ["mode,subset,count,ANLS,Token_F1,Exact_Match,schema_valid_rate,citation_ref_valid_rate,avg_latency_ms,p50_latency_ms,p95_latency_ms"]
+    lines = [
+        "mode,subset,count,ANLS,Token_F1,Exact_Match,schema_valid_rate,citation_ref_valid_rate,avg_latency_ms,p50_latency_ms,p95_latency_ms"
+    ]
     for k, v in results.items():
         for sub in ("overall", "single", "multi"):
             m = v[sub]
-            lines.append(f"{k},{sub},{m['count']},{m['ANLS']},{m['Token_F1']},{m['Exact_Match']},{m['schema_valid_rate']},{m['citation_ref_valid_rate']},{m['avg_latency_ms']},{m['p50_latency_ms']},{m['p95_latency_ms']}")
+            lines.append(
+                f"{k},{sub},{m['count']},{m['ANLS']},{m['Token_F1']},{m['Exact_Match']},{m['schema_valid_rate']},{m['citation_ref_valid_rate']},{m['avg_latency_ms']},{m['p50_latency_ms']},{m['p95_latency_ms']}"
+            )
     cp.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
     write_json(

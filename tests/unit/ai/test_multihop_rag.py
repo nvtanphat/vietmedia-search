@@ -1,4 +1,5 @@
 """Unit tests for canonical R1/R2/R3 multi-hop Multimodal RAG components."""
+
 from __future__ import annotations
 
 import unittest

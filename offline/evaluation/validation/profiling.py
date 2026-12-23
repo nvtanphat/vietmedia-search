@@ -1,4 +1,5 @@
 """Single-T4 memory profiling and request-cost profiling (S1)."""
+
 from __future__ import annotations
 
 import concurrent.futures
@@ -122,7 +123,7 @@ def run_request_cost_profiling(
 
     # Verify exact processor/tokenizer token estimation parity vs actual generate_text stats.
     parity_checks: list[dict[str, Any]] = []
-    for sample in (single_items[:2] + multi_items[:2]):
+    for sample in single_items[:2] + multi_items[:2]:
         it, imgs = sample
         prompt = f"Trả lời ngắn gọn bằng tiếng Việt dựa trên hình ảnh.\nCâu hỏi: {it['question']}"
         est = rt.qa_adapter().estimate_request_tokens(prompt, imgs)
@@ -132,16 +133,18 @@ def run_request_cost_profiling(
             max_new_tokens=16,
             use_adapter=True,
         )
-        parity_checks.append({
-            "num_images": len(imgs),
-            "exact_flag": bool(est.get("exact")),
-            "est_input_tokens": int(est["input_tokens"]),
-            "actual_input_tokens": int(actual["input_tokens"]),
-            "est_visual_tokens": int(est["visual_tokens"]),
-            "actual_visual_tokens": int(actual["visual_tokens"]),
-            "delta_input": int(est["input_tokens"]) - int(actual["input_tokens"]),
-            "delta_visual": int(est["visual_tokens"]) - int(actual["visual_tokens"]),
-        })
+        parity_checks.append(
+            {
+                "num_images": len(imgs),
+                "exact_flag": bool(est.get("exact")),
+                "est_input_tokens": int(est["input_tokens"]),
+                "actual_input_tokens": int(actual["input_tokens"]),
+                "est_visual_tokens": int(est["visual_tokens"]),
+                "actual_visual_tokens": int(actual["visual_tokens"]),
+                "delta_input": int(est["input_tokens"]) - int(actual["input_tokens"]),
+                "delta_visual": int(est["visual_tokens"]) - int(actual["visual_tokens"]),
+            }
+        )
     profiles["token_estimate_parity"] = parity_checks
 
     return profiles

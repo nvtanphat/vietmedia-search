@@ -4,6 +4,8 @@ Production inference and offline evaluation share the exact same runtime impleme
 
 - [configs/releases/release_lock.json](../configs/releases/release_lock.json) — immutable baseline provenance and locked checkpoints.
 - [configs/releases/runtime_policy.json](../configs/releases/runtime_policy.json) — effective runtime policy (`vms-runtime-v1-dev60-locked`), loaded **fail-closed** by `load_runtime_policy()` (`src/vietmedia/config.py`). Missing files, schema mismatches, or SHA-256 mismatches raise immediately with zero silent fallback.
+- [configs/evaluation_protocol.json](../configs/evaluation_protocol.json) — immutable evaluation baselines and acceptance thresholds (loaded fail-closed by `offline/evaluation/validation/common.py`).
+- `apps/api/config.py:Settings` derives all serving defaults directly from `src/vietmedia/serving/runtime.py:ServingSettings`, and both `AIRuntime` and `RemoteAIRuntime` conform to `RuntimeProtocol`.
 
 ## Locked Models & Effective Contract
 

@@ -10,6 +10,7 @@ Zero hardcoded strategy selection and zero evaluation-split tuning:
   resolution, and A0/A1/A2_fast/A2_full/A3_crc selective answering).
 - frozen_50 is strictly regression-only, executing the frozen RuntimePolicy zero-tuning.
 """
+
 from __future__ import annotations
 
 import json
@@ -69,6 +70,7 @@ def make_candidates_from_scores(
         )
         for rank, (did, sc) in enumerate(pairs, start=1)
     ]
+
 
 from .common import (
     G4_REF,
@@ -353,7 +355,17 @@ def _select_verified_negatives(
                 parent_id=gid,
                 text_snippet=ocr_by_id.get(gid, "")[:200],
             )
-            out.append((it, cand, {"visual_sim": round(float(sims[int(j)]), 4), "ocr_answer_leak": False, "kind": "verified_negative"}))
+            out.append(
+                (
+                    it,
+                    cand,
+                    {
+                        "visual_sim": round(float(sims[int(j)]), 4),
+                        "ocr_answer_leak": False,
+                        "kind": "verified_negative",
+                    },
+                )
+            )
             break
     return out
 
@@ -385,7 +397,9 @@ def _eval_v0_qa(
             for c in cands
         ]
         ev = [
-            EvidenceItem(evidence_id=f"ev_{i}", source_image_id=c.source_id, media_type="image", ocr_text=c.text_snippet or None)
+            EvidenceItem(
+                evidence_id=f"ev_{i}", source_image_id=c.source_id, media_type="image", ocr_text=c.text_snippet or None
+            )
             for i, c in enumerate(cands)
         ]
         prompt = f"Trả lời ngắn gọn bằng tiếng Việt dựa trên hình ảnh.\nCâu hỏi: {it['question']}"
@@ -411,7 +425,11 @@ def _eval_v0_qa(
                 token_parity_exact += 1
 
         resp = wrap_direct_answer_as_grounded_response(
-            raw_ans, ev, qa_mode=qa_mode, latency_ms=lt, annotated_relevant_sources=gt_set if qa_mode == "QA-S" else None
+            raw_ans,
+            ev,
+            qa_mode=qa_mode,
+            latency_ms=lt,
+            annotated_relevant_sources=gt_set if qa_mode == "QA-S" else None,
         )
         audit = resp.grounding_audit
         row = score_qa_prediction(
@@ -476,7 +494,9 @@ def _collect_verification_signals(
         lat_s = lat_v = 0.0
         if run_vlm_verify and cands:
             imgs = [
-                Image.open(path_by_rel[c.source_id] if c.source_id in path_by_rel else qa_root / c.source_id).convert("RGB")
+                Image.open(path_by_rel[c.source_id] if c.source_id in path_by_rel else qa_root / c.source_id).convert(
+                    "RGB"
+                )
                 for c in cands
             ]
             suff_lbl, ver_lbl, lat_s, lat_v = rt.verify_evidence_labels(
@@ -498,7 +518,14 @@ def _collect_verification_signals(
             sufficiency_label=suff_lbl,
             verification_label=ver_lbl,
         )
-        signals.append({"question_id": str(it["question_id"]), **sig, "a1_latency_ms": round(lat_s, 1), "a2_latency_ms": round(lat_v, 1)})
+        signals.append(
+            {
+                "question_id": str(it["question_id"]),
+                **sig,
+                "a1_latency_ms": round(lat_s, 1),
+                "a2_latency_ms": round(lat_v, 1),
+            }
+        )
     return signals, a1_lats, a2_lats
 
 
@@ -517,7 +544,9 @@ def _prepare_gallery_and_rankings(
     bm25_weight: float = 1.0,
 ) -> dict[str, Any]:
     all_img_paths = sorted(
-        p for p in (qa_root / "images").rglob("*") if p.is_file() and p.suffix.lower() in {".jpg", ".jpeg", ".png", ".webp"}
+        p
+        for p in (qa_root / "images").rglob("*")
+        if p.is_file() and p.suffix.lower() in {".jpg", ".jpeg", ".png", ".webp"}
     )
     total_avail = len(all_img_paths)
     if len(all_img_paths) > max_gallery_images:
@@ -673,7 +702,9 @@ def _evaluate_selective_variant(
     neg_ref = sum(1 for ok in e_neg if not ok) / max(len(e_neg), 1)
     comb_ref = (sum(1 for ok in e_neg if not ok) + missing_refused) / max(len(e_neg) + 5, 1)
     acc_anls = [float(r["anls"]) for r, p, y in zip(eval_rows, eval_probs, eval_y) if y == 1 and p >= thr]
-    false_ans = sum(1 for p, y in zip(eval_probs, eval_y) if y == 0 and p >= thr) / max(sum(1 for y in eval_y if y == 0), 1)
+    false_ans = sum(1 for p, y in zip(eval_probs, eval_y) if y == 0 and p >= thr) / max(
+        sum(1 for y in eval_y if y == 0), 1
+    )
 
     report = {
         "variant": label,
@@ -716,15 +747,25 @@ def run_rag_ablation_suite(
 ) -> tuple[dict[str, Any], dict[str, Any], list[dict[str, Any]], dict[str, str]]:
     """Run Task 1 + Task 2 (OCR) + Task 3 counterfactuals strictly on dev_60."""
     data_file = find_input_file(split_filename, dataset_substr)
-    items = normalize_qa_items([json.loads(ln) for ln in data_file.read_text(encoding="utf-8").splitlines() if ln.strip()])
+    items = normalize_qa_items(
+        [json.loads(ln) for ln in data_file.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    )
     items = enrich_answer_sources_from_raw(items, data_file.parent)
     ds_hashes = {"dev_60_jsonl": sha256_file(data_file)}
 
     prep = _prepare_gallery_and_rankings(
-        rt, items, data_file.parent, work_dir / "ocr_cache_v3_dev_60_easyocr.json",
-        ocr_backend="easyocr", max_gallery_images=250, gallery_seed=42,
+        rt,
+        items,
+        data_file.parent,
+        work_dir / "ocr_cache_v3_dev_60_easyocr.json",
+        ocr_backend="easyocr",
+        max_gallery_images=250,
+        gallery_seed=42,
     )
-    print(f"[rag] gallery_and_easyocr_done imgs={len(prep['gallery_ids'])} ocr_s={prep['ocr_meta']['index_time_s']} siglip_s={prep['global_index_s']}", flush=True)
+    print(
+        f"[rag] gallery_and_easyocr_done imgs={len(prep['gallery_ids'])} ocr_s={prep['ocr_meta']['index_time_s']} siglip_s={prep['global_index_s']}",
+        flush=True,
+    )
     gallery_ids = prep["gallery_ids"]
     path_by_rel = prep["path_by_rel"]
     ocr_by_id = prep["ocr_by_id"]
@@ -733,22 +774,38 @@ def run_rag_ablation_suite(
     # 1. OCR Head-to-Head on IDENTICAL unique GT images of dev_60 (113 imgs).
     gt_union = sorted({p for it in items for p in it["image_paths"] if p in path_by_rel})
     ocr_bench = run_ocr_backend_benchmark(
-        gt_union, path_by_rel, items, work_dir,
+        gt_union,
+        path_by_rel,
+        items,
+        work_dir,
         easyocr_texts=ocr_by_id,
         easyocr_lats_ms=prep["ocr_lats_ms"][: len(gt_union)] if prep["ocr_lats_ms"] else [],
         easyocr_device="cuda",
     )
-    print(f"[rag] ocr_bench_done imgs={len(gt_union)} paddle_status={ocr_bench['paddleocr_status']} winner={ocr_bench['recommended_backend']}", flush=True)
+    print(
+        f"[rag] ocr_bench_done imgs={len(gt_union)} paddle_status={ocr_bench['paddleocr_status']} winner={ocr_bench['recommended_backend']}",
+        flush=True,
+    )
 
     # 2. Same-V0 QA across R0 (global visual), R1 (OCR-BM25), R2 (hybrid RRF) — ZERO hardcoding!
     oracle_cands = [
         [
-            EvidenceCandidate(evidence_id=p, source_id=p, score=1.0, rank=r, modality="oracle", parent_id=p, text_snippet=ocr_by_id.get(p, "")[:200])
+            EvidenceCandidate(
+                evidence_id=p,
+                source_id=p,
+                score=1.0,
+                rank=r,
+                modality="oracle",
+                parent_id=p,
+                text_snippet=ocr_by_id.get(p, "")[:200],
+            )
             for r, p in enumerate(it["image_paths"], start=1)
         ]
         for it in items
     ]
-    oracle_preds, oracle_meta = _eval_v0_qa(rt, items, oracle_cands, path_by_rel, data_file.parent, group_name="oracle_qa_s", qa_mode="QA-S")
+    oracle_preds, oracle_meta = _eval_v0_qa(
+        rt, items, oracle_cands, path_by_rel, data_file.parent, group_name="oracle_qa_s", qa_mode="QA-S"
+    )
     oracle_by_qid = {r["question_id"]: r["anls"] for r in oracle_preds}
     print(f"[rag] oracle_done anls={summarize_qa_predictions(oracle_preds)['overall']['ANLS']}", flush=True)
 
@@ -756,10 +813,40 @@ def run_rag_ablation_suite(
     r1_k3 = [c[:3] for c in r1_cands]
     r2_k3 = [c[:3] for c in r2_cands]
 
-    v0_r0_preds, v0_r0_meta = _eval_v0_qa(rt, items, r0_k3, path_by_rel, data_file.parent, group_name="v0_r0_global_k3", qa_mode="QA-C0", oracle_by_qid=oracle_by_qid)
-    v0_r1_preds, v0_r1_meta = _eval_v0_qa(rt, items, r1_k3, path_by_rel, data_file.parent, group_name="v0_r1_bm25_k3", qa_mode="QA-C1", oracle_by_qid=oracle_by_qid)
-    v0_r2_k3_preds, v0_r2_k3_meta = _eval_v0_qa(rt, items, r2_k3, path_by_rel, data_file.parent, group_name="v0_r2_rrf_k3", qa_mode="QA-C1", oracle_by_qid=oracle_by_qid)
-    print(f"[rag] r0_r1_r2_done r0={summarize_qa_predictions(v0_r0_preds)['overall']['ANLS']} r1={summarize_qa_predictions(v0_r1_preds)['overall']['ANLS']} r2={summarize_qa_predictions(v0_r2_k3_preds)['overall']['ANLS']}", flush=True)
+    v0_r0_preds, v0_r0_meta = _eval_v0_qa(
+        rt,
+        items,
+        r0_k3,
+        path_by_rel,
+        data_file.parent,
+        group_name="v0_r0_global_k3",
+        qa_mode="QA-C0",
+        oracle_by_qid=oracle_by_qid,
+    )
+    v0_r1_preds, v0_r1_meta = _eval_v0_qa(
+        rt,
+        items,
+        r1_k3,
+        path_by_rel,
+        data_file.parent,
+        group_name="v0_r1_bm25_k3",
+        qa_mode="QA-C1",
+        oracle_by_qid=oracle_by_qid,
+    )
+    v0_r2_k3_preds, v0_r2_k3_meta = _eval_v0_qa(
+        rt,
+        items,
+        r2_k3,
+        path_by_rel,
+        data_file.parent,
+        group_name="v0_r2_rrf_k3",
+        qa_mode="QA-C1",
+        oracle_by_qid=oracle_by_qid,
+    )
+    print(
+        f"[rag] r0_r1_r2_done r0={summarize_qa_predictions(v0_r0_preds)['overall']['ANLS']} r1={summarize_qa_predictions(v0_r1_preds)['overall']['ANLS']} r2={summarize_qa_predictions(v0_r2_k3_preds)['overall']['ANLS']}",
+        flush=True,
+    )
 
     ret_ablation = {
         "R0_global_visual_k3": _evaluate_candidate_rankings(items, r0_cands, r0_k3),
@@ -771,8 +858,20 @@ def run_rag_ablation_suite(
     sel_policies: dict[str, tuple[list[list[EvidenceCandidate]], list[dict[str, Any]], dict[str, Any]]] = {}
     sel_policies["fixed_k3"] = (r2_k3, v0_r2_k3_preds, v0_r2_k3_meta)
     for pol in ("fixed_k2", "fixed_k4", "adaptive_score_ratio", "relevance_aware_rrf"):
-        feed = [select_candidates_by_policy(c, it["question"], policy=pol, ocr_by_id=ocr_by_id) for c, it in zip(r2_cands, items)]
-        p_rows, p_meta = _eval_v0_qa(rt, items, feed, path_by_rel, data_file.parent, group_name=f"v0_r2_{pol}", qa_mode="QA-C1", oracle_by_qid=oracle_by_qid)
+        feed = [
+            select_candidates_by_policy(c, it["question"], policy=pol, ocr_by_id=ocr_by_id)
+            for c, it in zip(r2_cands, items)
+        ]
+        p_rows, p_meta = _eval_v0_qa(
+            rt,
+            items,
+            feed,
+            path_by_rel,
+            data_file.parent,
+            group_name=f"v0_r2_{pol}",
+            qa_mode="QA-C1",
+            oracle_by_qid=oracle_by_qid,
+        )
         sel_policies[pol] = (feed, p_rows, p_meta)
         ret_ablation[f"R2_{pol}"] = _evaluate_candidate_rankings(items, r2_cands, feed)
         print(f"[rag] sel_policy_done {pol} anls={summarize_qa_predictions(p_rows)['overall']['ANLS']}", flush=True)
@@ -785,8 +884,12 @@ def run_rag_ablation_suite(
             "single_ANLS": sm["single"]["ANLS"],
             "multi_ANLS": sm["multi"]["ANLS"],
             "avg_images": round(sum(len(f) for f in feed) / max(len(feed), 1), 2),
-            "all_required_recall_at_feed": ret_ablation["R2_rrf_hybrid_k3" if pol == "fixed_k3" else f"R2_{pol}"]["all_required_recall_at_feed"],
-            "evidence_precision_at_feed": ret_ablation["R2_rrf_hybrid_k3" if pol == "fixed_k3" else f"R2_{pol}"]["evidence_precision_at_feed"],
+            "all_required_recall_at_feed": ret_ablation["R2_rrf_hybrid_k3" if pol == "fixed_k3" else f"R2_{pol}"][
+                "all_required_recall_at_feed"
+            ],
+            "evidence_precision_at_feed": ret_ablation["R2_rrf_hybrid_k3" if pol == "fixed_k3" else f"R2_{pol}"][
+                "evidence_precision_at_feed"
+            ],
             "meta": p_meta,
         }
 
@@ -804,13 +907,22 @@ def run_rag_ablation_suite(
     strategy_candidates = {
         "r0_global_visual": (r0_k3, v0_r0_preds, v0_r0_meta, "fixed_k3", "dense", 3),
         "r1_ocr_bm25": (r1_k3, v0_r1_preds, v0_r1_meta, "fixed_k3", "bm25", 3),
-        "r2_rrf_hybrid": (active_cands, active_preds, active_meta, winner_pol, "hybrid", int(round(selection_table[winner_pol]["avg_images"]))),
+        "r2_rrf_hybrid": (
+            active_cands,
+            active_preds,
+            active_meta,
+            winner_pol,
+            "hybrid",
+            int(round(selection_table[winner_pol]["avg_images"])),
+        ),
     }
     winner_strat = max(
         strategy_candidates.keys(),
         key=lambda s: summarize_qa_predictions(strategy_candidates[s][1])["overall"]["ANLS"],
     )
-    active_cands, active_preds, active_meta, winner_sel_pol, winner_mode, winner_top_k = strategy_candidates[winner_strat]
+    active_cands, active_preds, active_meta, winner_sel_pol, winner_mode, winner_top_k = strategy_candidates[
+        winner_strat
+    ]
     winner_top_k = 2 if winner_sel_pol == "fixed_k2" else (4 if winner_sel_pol == "fixed_k4" else 3)
 
     # 4. Paired Counterfactual Diagnostics on dev_60:
@@ -836,28 +948,57 @@ def run_rag_ablation_suite(
             rel_eval_cands.append(rel)
     if rel_eval_items:
         new_rel_preds, _ = _eval_v0_qa(
-            rt, rel_eval_items, rel_eval_cands, path_by_rel, data_file.parent,
-            group_name="cf_rel_only_no_distractors", qa_mode="QA-S", oracle_by_qid=oracle_by_qid,
+            rt,
+            rel_eval_items,
+            rel_eval_cands,
+            path_by_rel,
+            data_file.parent,
+            group_name="cf_rel_only_no_distractors",
+            qa_mode="QA-S",
+            oracle_by_qid=oracle_by_qid,
         )
         for pos, row in zip(rel_eval_idx, new_rel_preds):
             rel_only_preds[pos] = row
 
     # (4) Resolution budget counterfactual on identical retrieved evidence (0.8M vs 1.2M vs 1.8M).
     res_low_preds, res_low_meta = _eval_v0_qa(
-        rt, items, active_cands, path_by_rel, data_file.parent,
-        group_name="cf_res_0p8m", qa_mode="QA-C1", total_pixel_budget=800_000, oracle_by_qid=oracle_by_qid, return_logprobs=False,
+        rt,
+        items,
+        active_cands,
+        path_by_rel,
+        data_file.parent,
+        group_name="cf_res_0p8m",
+        qa_mode="QA-C1",
+        total_pixel_budget=800_000,
+        oracle_by_qid=oracle_by_qid,
+        return_logprobs=False,
     )
     res_high_preds, res_high_meta = _eval_v0_qa(
-        rt, items, active_cands, path_by_rel, data_file.parent,
-        group_name="cf_res_1p8m", qa_mode="QA-C1", total_pixel_budget=1_800_000, oracle_by_qid=oracle_by_qid, return_logprobs=False,
+        rt,
+        items,
+        active_cands,
+        path_by_rel,
+        data_file.parent,
+        group_name="cf_res_1p8m",
+        qa_mode="QA-C1",
+        total_pixel_budget=1_800_000,
+        oracle_by_qid=oracle_by_qid,
+        return_logprobs=False,
     )
-    print(f"[rag] counterfactuals_done res0p8={summarize_qa_predictions(res_low_preds)['overall']['ANLS']} res1p8={summarize_qa_predictions(res_high_preds)['overall']['ANLS']}", flush=True)
+    print(
+        f"[rag] counterfactuals_done res0p8={summarize_qa_predictions(res_low_preds)['overall']['ANLS']} res1p8={summarize_qa_predictions(res_high_preds)['overall']['ANLS']}",
+        flush=True,
+    )
 
     # 5. Verified negatives + missing evidence + Selective Answering (A0, A1, A2_fast, A2_full, A3_crc).
-    neg_pairs = _select_verified_negatives(items, prep["q_embs"], prep["gallery_embs"], gallery_ids, ocr_by_id, max_items=10)
+    neg_pairs = _select_verified_negatives(
+        items, prep["q_embs"], prep["gallery_embs"], gallery_ids, ocr_by_id, max_items=10
+    )
     neg_items = [x[0] for x in neg_pairs]
     neg_cands = [[x[1]] for x in neg_pairs]
-    neg_preds, _ = _eval_v0_qa(rt, neg_items, neg_cands, path_by_rel, data_file.parent, group_name="negative_verified", qa_mode="QA-C1")
+    neg_preds, _ = _eval_v0_qa(
+        rt, neg_items, neg_cands, path_by_rel, data_file.parent, group_name="negative_verified", qa_mode="QA-C1"
+    )
     for row, (_, _, meta) in zip(neg_preds, neg_pairs):
         row["negative_verification"] = meta
 
@@ -868,12 +1009,30 @@ def run_rag_ablation_suite(
             missing_refused += 1
 
     pos_sigs, a1_lats, a2_lats = _collect_verification_signals(
-        rt, items, active_cands, active_preds, prep["vis_top1"], prep["bm25_top1"], ocr_by_id, path_by_rel, data_file.parent, run_vlm_verify=True
+        rt,
+        items,
+        active_cands,
+        active_preds,
+        prep["vis_top1"],
+        prep["bm25_top1"],
+        ocr_by_id,
+        path_by_rel,
+        data_file.parent,
+        run_vlm_verify=True,
     )
     neg_vis = [(m["visual_sim"], 0.0) for _, _, m in neg_pairs]
     neg_bm25 = [float((prep["bm25_index"].search(it["question"], top_k=1) or [("", 0.0)])[0][1]) for it in neg_items]
     neg_sigs, _, _ = _collect_verification_signals(
-        rt, neg_items, neg_cands, neg_preds, neg_vis, neg_bm25, ocr_by_id, path_by_rel, data_file.parent, run_vlm_verify=True
+        rt,
+        neg_items,
+        neg_cands,
+        neg_preds,
+        neg_vis,
+        neg_bm25,
+        ocr_by_id,
+        path_by_rel,
+        data_file.parent,
+        run_vlm_verify=True,
     )
     for r, s in zip(active_preds, pos_sigs):
         r["signals"] = s
@@ -898,16 +1057,41 @@ def run_rag_ablation_suite(
     a1_rc = compute_risk_coverage(a1_eval_confs, eval_cand_bin)
 
     a2_fast_rep, a2_fast_export = _evaluate_selective_variant(
-        "a2_fast", _FAST_FEATURE_KEYS, fit_sigs, fit_y, cal_sigs, cal_y, cal_rows, eval_sigs, eval_y, eval_rows, missing_refused,
-        lock=lock, fit_split_label="dev_60_disjoint_fit",
+        "a2_fast",
+        _FAST_FEATURE_KEYS,
+        fit_sigs,
+        fit_y,
+        cal_sigs,
+        cal_y,
+        cal_rows,
+        eval_sigs,
+        eval_y,
+        eval_rows,
+        missing_refused,
+        lock=lock,
+        fit_split_label="dev_60_disjoint_fit",
     )
     a2_full_rep, a2_full_export = _evaluate_selective_variant(
-        "a2_full", _FULL_FEATURE_KEYS, fit_sigs, fit_y, cal_sigs, cal_y, cal_rows, eval_sigs, eval_y, eval_rows, missing_refused,
-        lock=lock, fit_split_label="dev_60_disjoint_fit",
+        "a2_full",
+        _FULL_FEATURE_KEYS,
+        fit_sigs,
+        fit_y,
+        cal_sigs,
+        cal_y,
+        cal_rows,
+        eval_sigs,
+        eval_y,
+        eval_rows,
+        missing_refused,
+        lock=lock,
+        fit_split_label="dev_60_disjoint_fit",
     )
 
     # Export both A2 candidates for honest promotion (prefer a2_fast if both meet refusal>=0.90 & cov>=0.85).
-    fast_ok = a2_fast_rep["eval_combined_refusal"] >= THRESHOLDS["refusal_acc_min"] and a2_fast_rep["eval_answerable_coverage"] >= THRESHOLDS["answerable_coverage_min"]
+    fast_ok = (
+        a2_fast_rep["eval_combined_refusal"] >= THRESHOLDS["refusal_acc_min"]
+        and a2_fast_rep["eval_answerable_coverage"] >= THRESHOLDS["answerable_coverage_min"]
+    )
     chosen_sel_rep, chosen_sel_export = (a2_fast_rep, a2_fast_export) if fast_ok else (a2_full_rep, a2_full_export)
     sel_policy_obj = SelectiveAnswerPolicy(
         weights=chosen_sel_export["weights"], bias=chosen_sel_export["bias"], threshold=chosen_sel_export["threshold"]
@@ -916,7 +1100,11 @@ def run_rag_ablation_suite(
 
     work_dir.mkdir(parents=True, exist_ok=True)
     (work_dir / "selective_policy_export.json").write_text(
-        json.dumps({"recommended": chosen_sel_export, "a2_fast": a2_fast_export, "a2_full": a2_full_export}, indent=2, ensure_ascii=False),
+        json.dumps(
+            {"recommended": chosen_sel_export, "a2_fast": a2_fast_export, "a2_full": a2_full_export},
+            indent=2,
+            ensure_ascii=False,
+        ),
         encoding="utf-8",
     )
 
@@ -937,9 +1125,15 @@ def run_rag_ablation_suite(
     r1_sum = summarize_qa_predictions(v0_r1_preds)
     r2_k3_sum = summarize_qa_predictions(v0_r2_k3_preds)
     active_sum = summarize_qa_predictions(active_preds)
-    paired_vs_r0 = compute_paired_bootstrap_ci([r["anls"] for r in active_preds], [r["anls"] for r in v0_r0_preds], seed=42)
-    paired_r2_vs_r0 = compute_paired_bootstrap_ci([r["anls"] for r in v0_r2_k3_preds], [r["anls"] for r in v0_r0_preds], seed=42)
-    paired_rel_vs_active = compute_paired_bootstrap_ci([r["anls"] for r in rel_only_preds], [r["anls"] for r in active_preds], seed=42)
+    paired_vs_r0 = compute_paired_bootstrap_ci(
+        [r["anls"] for r in active_preds], [r["anls"] for r in v0_r0_preds], seed=42
+    )
+    paired_r2_vs_r0 = compute_paired_bootstrap_ci(
+        [r["anls"] for r in v0_r2_k3_preds], [r["anls"] for r in v0_r0_preds], seed=42
+    )
+    paired_rel_vs_active = compute_paired_bootstrap_ci(
+        [r["anls"] for r in rel_only_preds], [r["anls"] for r in active_preds], seed=42
+    )
     active_ret_key = {
         "r0_global_visual": "R0_global_visual_k3",
         "r1_ocr_bm25": "R1_ocr_bm25_k3",
@@ -955,12 +1149,44 @@ def run_rag_ablation_suite(
             THRESHOLDS["evidence_recall5_min"],
             note=f"strategy={winner_strat}/{winner_sel_pol} key={active_ret_key}",
         ),
-        gate("rag_anls_min", active_sum["overall"]["ANLS"] >= THRESHOLDS["rag_anls_min"], active_sum["overall"]["ANLS"], THRESHOLDS["rag_anls_min"], note=f"winner={winner_strat}/{winner_sel_pol} vs R0_k3={r0_sum['overall']['ANLS']} delta={paired_vs_r0['mean_delta']:+.4f} CI95=[{paired_vs_r0['ci_low']:+.4f},{paired_vs_r0['ci_high']:+.4f}]"),
-        gate("oracle_qa_anls_vs_ref", oracle_sum["overall"]["ANLS"] >= 0.7004 - THRESHOLDS["max_oracle_anls_drop_pp"], oracle_sum["overall"]["ANLS"], round(0.7004 - THRESHOLDS["max_oracle_anls_drop_pp"], 4)),
-        gate("verified_negative_refusal_accuracy", chosen_sel_rep["eval_combined_refusal"] >= THRESHOLDS["refusal_acc_min"], chosen_sel_rep["eval_combined_refusal"], THRESHOLDS["refusal_acc_min"]),
-        gate("answerable_coverage_min", chosen_sel_rep["eval_answerable_coverage"] >= THRESHOLDS["answerable_coverage_min"], chosen_sel_rep["eval_answerable_coverage"], THRESHOLDS["answerable_coverage_min"]),
-        gate("rag_schema_valid_rate", active_sum["overall"]["schema_valid_rate"] >= THRESHOLDS["schema_valid_min"], active_sum["overall"]["schema_valid_rate"], THRESHOLDS["schema_valid_min"]),
-        gate("semantic_claim_support", None, "unannotated_not_evaluated", None, note="ViInfographicVQA lacks claim-level span annotations."),
+        gate(
+            "rag_anls_min",
+            active_sum["overall"]["ANLS"] >= THRESHOLDS["rag_anls_min"],
+            active_sum["overall"]["ANLS"],
+            THRESHOLDS["rag_anls_min"],
+            note=f"winner={winner_strat}/{winner_sel_pol} vs R0_k3={r0_sum['overall']['ANLS']} delta={paired_vs_r0['mean_delta']:+.4f} CI95=[{paired_vs_r0['ci_low']:+.4f},{paired_vs_r0['ci_high']:+.4f}]",
+        ),
+        gate(
+            "oracle_qa_anls_vs_ref",
+            oracle_sum["overall"]["ANLS"] >= 0.7004 - THRESHOLDS["max_oracle_anls_drop_pp"],
+            oracle_sum["overall"]["ANLS"],
+            round(0.7004 - THRESHOLDS["max_oracle_anls_drop_pp"], 4),
+        ),
+        gate(
+            "verified_negative_refusal_accuracy",
+            chosen_sel_rep["eval_combined_refusal"] >= THRESHOLDS["refusal_acc_min"],
+            chosen_sel_rep["eval_combined_refusal"],
+            THRESHOLDS["refusal_acc_min"],
+        ),
+        gate(
+            "answerable_coverage_min",
+            chosen_sel_rep["eval_answerable_coverage"] >= THRESHOLDS["answerable_coverage_min"],
+            chosen_sel_rep["eval_answerable_coverage"],
+            THRESHOLDS["answerable_coverage_min"],
+        ),
+        gate(
+            "rag_schema_valid_rate",
+            active_sum["overall"]["schema_valid_rate"] >= THRESHOLDS["schema_valid_min"],
+            active_sum["overall"]["schema_valid_rate"],
+            THRESHOLDS["schema_valid_min"],
+        ),
+        gate(
+            "semantic_claim_support",
+            None,
+            "unannotated_not_evaluated",
+            None,
+            note="ViInfographicVQA lacks claim-level span annotations.",
+        ),
     ]
     section = {
         "split_label": "dev_60_disjoint",
@@ -972,9 +1198,24 @@ def run_rag_ablation_suite(
         "ocr_backend_benchmark": ocr_bench,
         "retrieval_ablation": ret_ablation,
         "same_v0_strategy_comparison": {
-            "R0_global_visual_k3": {"summary": r0_sum["overall"], "single": r0_sum["single"]["ANLS"], "multi": r0_sum["multi"]["ANLS"], "meta": v0_r0_meta},
-            "R1_ocr_bm25_k3": {"summary": r1_sum["overall"], "single": r1_sum["single"]["ANLS"], "multi": r1_sum["multi"]["ANLS"], "meta": v0_r1_meta},
-            "R2_rrf_hybrid_k3": {"summary": r2_k3_sum["overall"], "single": r2_k3_sum["single"]["ANLS"], "multi": r2_k3_sum["multi"]["ANLS"], "meta": v0_r2_k3_meta},
+            "R0_global_visual_k3": {
+                "summary": r0_sum["overall"],
+                "single": r0_sum["single"]["ANLS"],
+                "multi": r0_sum["multi"]["ANLS"],
+                "meta": v0_r0_meta,
+            },
+            "R1_ocr_bm25_k3": {
+                "summary": r1_sum["overall"],
+                "single": r1_sum["single"]["ANLS"],
+                "multi": r1_sum["multi"]["ANLS"],
+                "meta": v0_r1_meta,
+            },
+            "R2_rrf_hybrid_k3": {
+                "summary": r2_k3_sum["overall"],
+                "single": r2_k3_sum["single"]["ANLS"],
+                "multi": r2_k3_sum["multi"]["ANLS"],
+                "meta": v0_r2_k3_meta,
+            },
             "paired_r2_k3_vs_r0_k3": paired_r2_vs_r0,
         },
         "selection_policy_comparison_r2": selection_table,
@@ -999,7 +1240,14 @@ def run_rag_ablation_suite(
         "paired_bootstrap_vs_r0": paired_vs_r0,
         "error_taxonomy": dict(Counter(r["error_type"] for r in active_preds)),
         "selective_answering": {
-            "split_sizes": {"fit_pos": len(fit_idx), "cal_pos": len(cal_idx), "eval_pos": len(eval_idx), "fit_neg": n_fit_neg, "cal_neg": n_cal_neg, "eval_neg": n_neg - n_fit_neg - n_cal_neg},
+            "split_sizes": {
+                "fit_pos": len(fit_idx),
+                "cal_pos": len(cal_idx),
+                "eval_pos": len(eval_idx),
+                "fit_neg": n_fit_neg,
+                "cal_neg": n_cal_neg,
+                "eval_neg": n_neg - n_fit_neg - n_cal_neg,
+            },
             "A0_always_answer_risk_bin": round(sum(eval_cand_bin) / max(len(eval_cand_bin), 1), 4),
             "A1_single_conf_aurc_bin": a1_rc["aurc"],
             "A2_fast": a2_fast_rep,
@@ -1017,7 +1265,16 @@ def run_rag_ablation_suite(
         "ocr_index_s": prep["ocr_meta"]["index_time_s"],
         "query_retrieval_latency": latency_stats(prep["q_lats_ms"]),
     }
-    all_preds = oracle_preds + v0_r0_preds + v0_r1_preds + active_preds + rel_only_preds + res_low_preds + res_high_preds + neg_preds
+    all_preds = (
+        oracle_preds
+        + v0_r0_preds
+        + v0_r1_preds
+        + active_preds
+        + rel_only_preds
+        + res_low_preds
+        + res_high_preds
+        + neg_preds
+    )
     for pol, (_f, p_rows, _m) in sel_policies.items():
         if pol != winner_sel_pol:
             all_preds.extend(p_rows)
@@ -1045,8 +1302,13 @@ def run_rag_regression_suite(
     ocr_backend = str(ocr_cfg.get("backend", "easyocr"))
 
     prep = _prepare_gallery_and_rankings(
-        rt, items, frozen_qa.parent, work_dir / f"ocr_cache_v3_frozen_50_{ocr_backend}.json",
-        ocr_backend=ocr_backend, max_gallery_images=250, gallery_seed=42,
+        rt,
+        items,
+        frozen_qa.parent,
+        work_dir / f"ocr_cache_v3_frozen_50_{ocr_backend}.json",
+        ocr_backend=ocr_backend,
+        max_gallery_images=250,
+        gallery_seed=42,
         rrf_k=int(ret_cfg.get("rrf_k", 60)),
         bm25_top_k=int(ret_cfg.get("bm25_top_k", 20)),
         visual_weight=float(ret_cfg.get("visual_weight", 1.0)),
@@ -1064,7 +1326,11 @@ def run_rag_regression_suite(
     chosen_ranked = ranked_map.get(sel_mode, prep["r2_cands"])
     active_feed = [
         select_candidates_by_policy(
-            c, it["question"], policy=sel_pol, top_k=top_k, ocr_by_id=ocr_by_id,
+            c,
+            it["question"],
+            policy=sel_pol,
+            top_k=top_k,
+            ocr_by_id=ocr_by_id,
             score_ratio_threshold=float(ret_cfg.get("score_ratio_threshold", 0.85)),
         )
         for c, it in zip(chosen_ranked, items)
@@ -1073,20 +1339,52 @@ def run_rag_regression_suite(
 
     oracle_cands = [
         [
-            EvidenceCandidate(evidence_id=p, source_id=p, score=1.0, rank=r, modality="oracle", parent_id=p, text_snippet=ocr_by_id.get(p, "")[:200])
+            EvidenceCandidate(
+                evidence_id=p,
+                source_id=p,
+                score=1.0,
+                rank=r,
+                modality="oracle",
+                parent_id=p,
+                text_snippet=ocr_by_id.get(p, "")[:200],
+            )
             for r, p in enumerate(it["image_paths"], start=1)
         ]
         for it in items
     ]
-    oracle_preds, oracle_meta = _eval_v0_qa(rt, items, oracle_cands, path_by_rel, frozen_qa.parent, group_name="oracle_qa_s", qa_mode="QA-S")
+    oracle_preds, oracle_meta = _eval_v0_qa(
+        rt, items, oracle_cands, path_by_rel, frozen_qa.parent, group_name="oracle_qa_s", qa_mode="QA-S"
+    )
     oracle_by_qid = {r["question_id"]: r["anls"] for r in oracle_preds}
-    v0_r0_preds, v0_r0_meta = _eval_v0_qa(rt, items, r0_k3, path_by_rel, frozen_qa.parent, group_name="v0_r0_global_k3", qa_mode="QA-C0", oracle_by_qid=oracle_by_qid)
-    active_preds, active_meta = _eval_v0_qa(rt, items, active_feed, path_by_rel, frozen_qa.parent, group_name=f"v0_frozen_{sel_mode}_{sel_pol}", qa_mode="QA-C1", oracle_by_qid=oracle_by_qid)
+    v0_r0_preds, v0_r0_meta = _eval_v0_qa(
+        rt,
+        items,
+        r0_k3,
+        path_by_rel,
+        frozen_qa.parent,
+        group_name="v0_r0_global_k3",
+        qa_mode="QA-C0",
+        oracle_by_qid=oracle_by_qid,
+    )
+    active_preds, active_meta = _eval_v0_qa(
+        rt,
+        items,
+        active_feed,
+        path_by_rel,
+        frozen_qa.parent,
+        group_name=f"v0_frozen_{sel_mode}_{sel_pol}",
+        qa_mode="QA-C1",
+        oracle_by_qid=oracle_by_qid,
+    )
 
-    neg_pairs = _select_verified_negatives(items, prep["q_embs"], prep["gallery_embs"], prep["gallery_ids"], ocr_by_id, max_items=10)
+    neg_pairs = _select_verified_negatives(
+        items, prep["q_embs"], prep["gallery_embs"], prep["gallery_ids"], ocr_by_id, max_items=10
+    )
     neg_items = [x[0] for x in neg_pairs]
     neg_cands = [[x[1]] for x in neg_pairs]
-    neg_preds, _ = _eval_v0_qa(rt, neg_items, neg_cands, path_by_rel, frozen_qa.parent, group_name="negative_verified", qa_mode="QA-C1")
+    neg_preds, _ = _eval_v0_qa(
+        rt, neg_items, neg_cands, path_by_rel, frozen_qa.parent, group_name="negative_verified", qa_mode="QA-C1"
+    )
 
     missing_refused = 0
     for _ in range(5):
@@ -1097,14 +1395,35 @@ def run_rag_regression_suite(
     # Apply frozen RuntimePolicy selective gate ZERO-TUNING!
     need_vlm = bool(rp and (rp.selective or {}).get("variant", "a2_full") != "a2_fast")
     pos_sigs, a1_lats, a2_lats = _collect_verification_signals(
-        rt, items, active_feed, active_preds, prep["vis_top1"], prep["bm25_top1"], ocr_by_id, path_by_rel, frozen_qa.parent, run_vlm_verify=need_vlm
+        rt,
+        items,
+        active_feed,
+        active_preds,
+        prep["vis_top1"],
+        prep["bm25_top1"],
+        ocr_by_id,
+        path_by_rel,
+        frozen_qa.parent,
+        run_vlm_verify=need_vlm,
     )
     neg_vis = [(m["visual_sim"], 0.0) for _, _, m in neg_pairs]
     neg_bm25 = [float((prep["bm25_index"].search(it["question"], top_k=1) or [("", 0.0)])[0][1]) for it in neg_items]
     neg_sigs, _, _ = _collect_verification_signals(
-        rt, neg_items, neg_cands, neg_preds, neg_vis, neg_bm25, ocr_by_id, path_by_rel, frozen_qa.parent, run_vlm_verify=need_vlm
+        rt,
+        neg_items,
+        neg_cands,
+        neg_preds,
+        neg_vis,
+        neg_bm25,
+        ocr_by_id,
+        path_by_rel,
+        frozen_qa.parent,
+        run_vlm_verify=need_vlm,
     )
-    sel_report: dict[str, Any] = {"calibration_mode": "frozen_runtime_policy_zero_tuning", "missing_refusal": round(missing_refused / 5.0, 4)}
+    sel_report: dict[str, Any] = {
+        "calibration_mode": "frozen_runtime_policy_zero_tuning",
+        "missing_refusal": round(missing_refused / 5.0, 4),
+    }
     if rt.selective_policy is not None:
         pos_probs = [rt.selective_policy.score(s) for s in pos_sigs]
         neg_probs = [rt.selective_policy.score(s) for s in neg_sigs]
@@ -1118,19 +1437,21 @@ def run_rag_regression_suite(
         all_y = [1] * len(pos_probs) + [0] * len(neg_probs)
         all_l = [1.0 if float(r["anls"]) < 0.5 else 0.0 for r in active_preds] + [1.0] * len(neg_probs)
         rc = compute_risk_coverage(all_p, all_l)
-        sel_report.update({
-            "policy_id": rp.policy_id if rp else None,
-            "policy_sha256": rp.selective.get("policy_sha256") if rp else None,
-            "variant": rp.selective.get("variant") if rp else None,
-            "threshold": thr,
-            "answerable_coverage": round(cov, 4),
-            "verified_neg_refusal": round(neg_ref, 4),
-            "combined_refusal": round(comb_ref, 4),
-            "risk_coverage_bin": rc,
-            "calibration": compute_ece_and_brier(all_p, all_y),
-            "a1_verify_latency": latency_stats(a1_lats),
-            "a2_verify_latency": latency_stats(a2_lats),
-        })
+        sel_report.update(
+            {
+                "policy_id": rp.policy_id if rp else None,
+                "policy_sha256": rp.selective.get("policy_sha256") if rp else None,
+                "variant": rp.selective.get("variant") if rp else None,
+                "threshold": thr,
+                "answerable_coverage": round(cov, 4),
+                "verified_neg_refusal": round(neg_ref, 4),
+                "combined_refusal": round(comb_ref, 4),
+                "risk_coverage_bin": rc,
+                "calibration": compute_ece_and_brier(all_p, all_y),
+                "a1_verify_latency": latency_stats(a1_lats),
+                "a2_verify_latency": latency_stats(a2_lats),
+            }
+        )
     else:
         cov = 1.0
         comb_ref = missing_refused / max(len(neg_sigs) + 5, 1)
@@ -1139,22 +1460,67 @@ def run_rag_regression_suite(
     r0_sum = summarize_qa_predictions(v0_r0_preds)
     active_sum = summarize_qa_predictions(active_preds)
     ret_active = _evaluate_candidate_rankings(items, chosen_ranked, active_feed)
-    paired_vs_r0 = compute_paired_bootstrap_ci([r["anls"] for r in active_preds], [r["anls"] for r in v0_r0_preds], seed=42)
+    paired_vs_r0 = compute_paired_bootstrap_ci(
+        [r["anls"] for r in active_preds], [r["anls"] for r in v0_r0_preds], seed=42
+    )
 
     gates = [
-        gate("evidence_recall_at_5_frozen", ret_active["recall_at_5"] >= THRESHOLDS["evidence_recall5_min"], ret_active["recall_at_5"], THRESHOLDS["evidence_recall5_min"]),
-        gate("rag_anls_min", active_sum["overall"]["ANLS"] >= THRESHOLDS["rag_anls_min"], active_sum["overall"]["ANLS"], THRESHOLDS["rag_anls_min"], note=f"policy={sel_mode}/{sel_pol} vs R0_k3={r0_sum['overall']['ANLS']} delta={paired_vs_r0['mean_delta']:+.4f} CI95=[{paired_vs_r0['ci_low']:+.4f},{paired_vs_r0['ci_high']:+.4f}]"),
-        gate("oracle_qa_anls_vs_g4", oracle_sum["overall"]["ANLS"] >= G4_REF["oracle_qa_anls"] - THRESHOLDS["max_oracle_anls_drop_pp"], oracle_sum["overall"]["ANLS"], round(G4_REF["oracle_qa_anls"] - THRESHOLDS["max_oracle_anls_drop_pp"], 4)),
-        gate("verified_negative_refusal_accuracy", comb_ref >= THRESHOLDS["refusal_acc_min"], round(comb_ref, 4), THRESHOLDS["refusal_acc_min"]),
-        gate("answerable_coverage_min", cov >= THRESHOLDS["answerable_coverage_min"], round(cov, 4), THRESHOLDS["answerable_coverage_min"]),
-        gate("rag_schema_valid_rate", active_sum["overall"]["schema_valid_rate"] >= THRESHOLDS["schema_valid_min"], active_sum["overall"]["schema_valid_rate"], THRESHOLDS["schema_valid_min"]),
-        gate("semantic_claim_support", None, "unannotated_not_evaluated", None, note="ViInfographicVQA lacks claim-level span annotations."),
+        gate(
+            "evidence_recall_at_5_frozen",
+            ret_active["recall_at_5"] >= THRESHOLDS["evidence_recall5_min"],
+            ret_active["recall_at_5"],
+            THRESHOLDS["evidence_recall5_min"],
+        ),
+        gate(
+            "rag_anls_min",
+            active_sum["overall"]["ANLS"] >= THRESHOLDS["rag_anls_min"],
+            active_sum["overall"]["ANLS"],
+            THRESHOLDS["rag_anls_min"],
+            note=f"policy={sel_mode}/{sel_pol} vs R0_k3={r0_sum['overall']['ANLS']} delta={paired_vs_r0['mean_delta']:+.4f} CI95=[{paired_vs_r0['ci_low']:+.4f},{paired_vs_r0['ci_high']:+.4f}]",
+        ),
+        gate(
+            "oracle_qa_anls_vs_g4",
+            oracle_sum["overall"]["ANLS"] >= G4_REF["oracle_qa_anls"] - THRESHOLDS["max_oracle_anls_drop_pp"],
+            oracle_sum["overall"]["ANLS"],
+            round(G4_REF["oracle_qa_anls"] - THRESHOLDS["max_oracle_anls_drop_pp"], 4),
+        ),
+        gate(
+            "verified_negative_refusal_accuracy",
+            comb_ref >= THRESHOLDS["refusal_acc_min"],
+            round(comb_ref, 4),
+            THRESHOLDS["refusal_acc_min"],
+        ),
+        gate(
+            "answerable_coverage_min",
+            cov >= THRESHOLDS["answerable_coverage_min"],
+            round(cov, 4),
+            THRESHOLDS["answerable_coverage_min"],
+        ),
+        gate(
+            "rag_schema_valid_rate",
+            active_sum["overall"]["schema_valid_rate"] >= THRESHOLDS["schema_valid_min"],
+            active_sum["overall"]["schema_valid_rate"],
+            THRESHOLDS["schema_valid_min"],
+        ),
+        gate(
+            "semantic_claim_support",
+            None,
+            "unannotated_not_evaluated",
+            None,
+            note="ViInfographicVQA lacks claim-level span annotations.",
+        ),
     ]
     section = {
         "split_label": "frozen_50_observed_regression_only",
         "is_regression_only_observed": True,
         "runtime_policy_id": rp.policy_id if rp else None,
-        "effective_config": {"strategy": sel_mode, "selection_policy": sel_pol, "top_k": top_k, "ocr_backend": ocr_backend, "patch_multiple": rt.effective_qa_config.patch_multiple},
+        "effective_config": {
+            "strategy": sel_mode,
+            "selection_policy": sel_pol,
+            "top_k": top_k,
+            "ocr_backend": ocr_backend,
+            "patch_multiple": rt.effective_qa_config.patch_multiple,
+        },
         "gallery_images_used": len(prep["gallery_ids"]),
         "ocr_cache": prep["ocr_meta"],
         "retrieval_metrics_active": ret_active,

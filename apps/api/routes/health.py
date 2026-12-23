@@ -1,4 +1,5 @@
 """Liveness, readiness, and minimal Prometheus-style metrics endpoints (no credentials exposed)."""
+
 from __future__ import annotations
 
 from fastapi import APIRouter, Request, Response, status

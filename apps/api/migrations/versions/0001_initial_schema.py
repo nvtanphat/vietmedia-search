@@ -4,6 +4,7 @@ Revision ID: 0001_initial_schema
 Revises:
 Create Date: 2026-12-22
 """
+
 from __future__ import annotations
 
 import sqlalchemy as sa
@@ -84,7 +85,9 @@ def upgrade() -> None:
     op.create_table(
         "segments",
         sa.Column("id", sa.String(36), primary_key=True),
-        sa.Column("asset_version_id", sa.String(36), sa.ForeignKey("asset_versions.id", ondelete="CASCADE"), nullable=False),
+        sa.Column(
+            "asset_version_id", sa.String(36), sa.ForeignKey("asset_versions.id", ondelete="CASCADE"), nullable=False
+        ),
         sa.Column("generation", sa.String(64), nullable=False),
         sa.Column("start_ms", sa.Integer(), nullable=True),
         sa.Column("end_ms", sa.Integer(), nullable=True),
@@ -129,7 +132,9 @@ def upgrade() -> None:
         sa.Column("id", sa.String(36), primary_key=True),
         sa.Column("workspace_id", sa.String(36), sa.ForeignKey("workspaces.id", ondelete="CASCADE"), nullable=False),
         sa.Column("asset_id", sa.String(36), sa.ForeignKey("assets.id", ondelete="CASCADE"), nullable=False),
-        sa.Column("asset_version_id", sa.String(36), sa.ForeignKey("asset_versions.id", ondelete="SET NULL"), nullable=True),
+        sa.Column(
+            "asset_version_id", sa.String(36), sa.ForeignKey("asset_versions.id", ondelete="SET NULL"), nullable=True
+        ),
         sa.Column("generation", sa.String(64), nullable=False),
         sa.Column("job_type", sa.String(32), nullable=False),
         sa.Column("state", sa.String(32), nullable=False),

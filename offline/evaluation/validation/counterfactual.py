@@ -9,6 +9,7 @@ real paired counterfactual evaluations (never speculative heuristics):
 5. ocr_perception_or_format   - answer-format mismatch vs numerical/cross-image reasoning errors.
 6. ok                         - retrieved ANLS >= 0.50.
 """
+
 from __future__ import annotations
 
 import json
@@ -132,9 +133,7 @@ def run_ocr_backend_benchmark(
             spans = adapter.extract_text(path_by_rel[gid])
             p_lats.append((time.perf_counter() - t0) * 1000.0)
             p_texts[gid] = format_ocr_context(spans, min_confidence=0.35, max_chars=2400)
-        paddle_sum = summarize_ocr_quality(
-            p_texts, qa_items, latency_ms_list=p_lats, backend="paddleocr", device="cpu"
-        )
+        paddle_sum = summarize_ocr_quality(p_texts, qa_items, latency_ms_list=p_lats, backend="paddleocr", device="cpu")
         out["paddleocr"] = paddle_sum
         out["paddleocr_status"] = "ok"
         cache_p = out_dir / "paddleocr_subset_cache.json"
@@ -143,7 +142,11 @@ def run_ocr_backend_benchmark(
         e_sum = out["easyocr"]
         # Pick winner strictly on downstream Vietnamese R1 BM25 R@5 + answer verbatim retention.
         e_score = (e_sum["downstream_bm25_r5"], e_sum["downstream_bm25_mrr10"], e_sum["answer_verbatim_in_gt_ocr_rate"])
-        p_score = (paddle_sum["downstream_bm25_r5"], paddle_sum["downstream_bm25_mrr10"], paddle_sum["answer_verbatim_in_gt_ocr_rate"])
+        p_score = (
+            paddle_sum["downstream_bm25_r5"],
+            paddle_sum["downstream_bm25_mrr10"],
+            paddle_sum["answer_verbatim_in_gt_ocr_rate"],
+        )
         if p_score > e_score:
             out["recommended_backend"] = "paddleocr"
             out["selection_reason"] = f"paddleocr beat easyocr on R1 BM25/OCR tuple {p_score} > {e_score}"
@@ -192,7 +195,7 @@ def attribute_counterfactual_gaps(
         r_anls = float(rag["anls"])
         ro_anls = float(rel_p["anls"])
         rh_anls = float(res_high_preds[idx]["anls"]) if res_high_preds else r_anls
-        abstained = (selective_flags is not None and not selective_flags[idx])
+        abstained = selective_flags is not None and not selective_flags[idx]
 
         # Mutually exclusive root-cause priority order grounded in paired counterfactuals.
         if abstained and o_anls >= 0.5:

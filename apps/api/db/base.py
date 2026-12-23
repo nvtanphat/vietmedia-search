@@ -1,4 +1,5 @@
 """SQLAlchemy 2.0 base, engine factory, and FastAPI session dependency."""
+
 from __future__ import annotations
 
 from collections.abc import Generator

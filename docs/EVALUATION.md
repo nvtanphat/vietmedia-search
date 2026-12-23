@@ -14,6 +14,8 @@ This document records the datasets, evaluation protocols, immutable acceptance t
 
 ## Pre-Declared Acceptance Thresholds (Immutable)
 
+Authoritative machine-readable protocol, baselines, and thresholds live in [configs/evaluation_protocol.json](../configs/evaluation_protocol.json) (loaded fail-closed by `offline/evaluation/validation/common.py`).
+
 | Domain | Gate | Threshold |
 |---|---|---|
 | Retrieval | `R@1` drop vs locked reference | `≤ 1.0 pp` |

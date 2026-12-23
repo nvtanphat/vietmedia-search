@@ -9,13 +9,15 @@ Inspired by Clockwork (OSDI 2020) predictable execution and DistServe (OSDI 2024
 - Slot decrement happens strictly inside the worker thread's own `finally:` block, so caller
   timeout NEVER releases a GPU slot while CUDA kernels are still executing.
 """
+
 from __future__ import annotations
 
 import threading
 import time
 from collections import deque
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Any, Callable, Generic, TypeVar
+from typing import Any, Generic, TypeVar
 
 T = TypeVar("T")
 
@@ -64,7 +66,9 @@ class RequestCostModel:
         "qa_verify": 2150.0,
     }
 
-    def __init__(self, safety_margin: float = 1.15, ema_alpha: float = 0.25, quantile: float = 0.90, window: int = 64) -> None:
+    def __init__(
+        self, safety_margin: float = 1.15, ema_alpha: float = 0.25, quantile: float = 0.90, window: int = 64
+    ) -> None:
         self._lock = threading.Lock()
         self._safety_margin = max(1.0, float(safety_margin))
         self._ema_alpha = min(1.0, max(0.01, float(ema_alpha)))
@@ -439,9 +443,7 @@ class DeadlineScheduler:
                     task.outcome = "timeout_exec"
                     self._counters["timeout_exec"] += 1
                 self._counters["slo_missed"] += 1
-            raise InferenceTimeoutError(
-                f"Inference timed out after {budget_s:.2f}s (started={started}, lane={lane})"
-            )
+            raise InferenceTimeoutError(f"Inference timed out after {budget_s:.2f}s (started={started}, lane={lane})")
 
         timing = {
             "lane": lane,
@@ -513,9 +515,7 @@ class DeadlineScheduler:
             self._shutdown = True
             # Fail any waiting queued requests cleanly instead of leaving callers hung.
             pending = (
-                list(self._retrieval_queue) + list(self._qa_queue)
-                if self._is_dual_lane()
-                else list(self._fifo_queue)
+                list(self._retrieval_queue) + list(self._qa_queue) if self._is_dual_lane() else list(self._fifo_queue)
             )
             self._retrieval_queue.clear()
             self._qa_queue.clear()

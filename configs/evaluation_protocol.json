@@ -1,0 +1,36 @@
+{
+  "schema_version": 1,
+  "protocol_id": "vms-eval-protocol-v1",
+  "reference_release_id": "vms-v2.1-g4-locked-fullcorpus-16119",
+  "reference_baselines": {
+    "openviic_t2i_r1": 0.3949,
+    "openviic_i2t_hit1": 0.584208,
+    "msvd_t2v_r1": 0.672,
+    "oracle_qa_anls": 0.7447
+  },
+  "thresholds": {
+    "max_r1_drop_pp": 0.01,
+    "max_oracle_anls_drop_pp": 0.01,
+    "ann_recall10_vs_exact_min": 0.98,
+    "warm_query_p95_ms_max": 500.0,
+    "evidence_recall5_min": 0.9,
+    "rag_anls_min": 0.68,
+    "multi_anls_min": 0.6,
+    "schema_valid_min": 0.99,
+    "ref_valid_min": 0.99,
+    "refusal_acc_min": 0.9,
+    "answerable_coverage_min": 0.85,
+    "peak_vram_reserved_ratio_max": 0.9,
+    "qa_c1_p95_ms_max": 15000.0,
+    "total_deadline_s_max": 60.0,
+    "shutdown_freed_ratio_min": 0.95,
+    "stress_min_duration_s": 900.0,
+    "operating_load_success_rate_min": 0.99,
+    "overload_rejection_rate_min": 1.0,
+    "memory_growth_ratio_max": 0.05
+  },
+  "notes": {
+    "openviic_i2t_hit1": "Historical G4 retrieval report logged I2T Hit@1 (any-of-5 relevant captions) under 'Recall@1'.",
+    "immutability": "Thresholds are pre-declared and immutable; never lower thresholds to force PASS."
+  }
+}

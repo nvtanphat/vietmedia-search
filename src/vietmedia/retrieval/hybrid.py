@@ -1,4 +1,5 @@
 """Vietnamese-aware inverted-index Okapi BM25, RRF fusion, parent-asset dedup, and query routing."""
+
 from __future__ import annotations
 
 import math

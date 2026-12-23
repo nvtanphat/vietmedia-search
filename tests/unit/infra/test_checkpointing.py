@@ -1,4 +1,5 @@
 """Regression tests for final training infrastructure hardening (atomic checkpoints, checksums, resume, time budget, metrics)."""
+
 from __future__ import annotations
 
 import hashlib
@@ -7,8 +8,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import MagicMock
 
-from offline.kaggle import cli as cli
 from offline.evaluation.qa_metrics import compute_anls, compute_exact_match, compute_paper_anls
+from offline.kaggle import cli as cli
 from offline.training import (
     CheckpointMetadata,
     SessionTimeBudget,
@@ -127,6 +128,7 @@ class TrainingInfraTests(unittest.TestCase):
 
     def test_validate_output_accepts_manifest_v2_and_dataset_hash_rejects_empty_sha_map(self):
         import json
+
         from offline.training import compute_dataset_hash
 
         out = self.root / "run_out"

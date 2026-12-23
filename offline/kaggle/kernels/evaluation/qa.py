@@ -7,6 +7,7 @@ Modes via env VMS_EVAL_MODE:
   - frozen (default): evaluates locked release_lock.json adapter on frozen_qa.json.
   - dev_val300_dev60: evaluates VMS_EVAL_ADAPTER on val_300 + dev_60 from canonical manifest.
 """
+
 from __future__ import annotations
 
 import hashlib
@@ -19,7 +20,6 @@ import time
 from pathlib import Path
 from typing import Any
 
-from src.vietmedia.config import LoRAAdapterSpec, QAConfig, ReleaseLock
 from offline.evaluation import (
     assert_eval_isolation,
     evaluate_qa_with_adapter,
@@ -29,13 +29,14 @@ from offline.evaluation import (
     write_json,
     write_jsonl,
 )
-from src.vietmedia.qa import Qwen3VLAdapter
 from offline.training import (
     build_canonical_unseen_manifest,
     collect_per_device_vram,
     download_viinfographic_annotations,
     load_jsonl,
 )
+from src.vietmedia.config import LoRAAdapterSpec, QAConfig, ReleaseLock
+from src.vietmedia.qa import Qwen3VLAdapter
 
 
 def _install_deps() -> None:
@@ -96,26 +97,44 @@ def main() -> None:
 
     if mode == "frozen":
         env_root = os.environ.get("VMS_VQA_TEST_ROOT", "").strip()
-        frozen_path = Path(env_root) / "frozen_qa.json" if env_root else _find_file("frozen_qa.json", require_images_dir=True)
+        frozen_path = (
+            Path(env_root) / "frozen_qa.json" if env_root else _find_file("frozen_qa.json", require_images_dir=True)
+        )
         items = normalize_qa_items(json.loads(frozen_path.read_text(encoding="utf-8")))
         summary, preds = evaluate_qa_with_adapter(adapter, items, frozen_path.parent)
         preds_path = out / "frozen_qa_preds.jsonl"
         write_jsonl(preds_path, preds)
         rp = out / "frozen_qa_report.json"
-        write_json(rp, {
-            "schema_version": 2, "kind": "g4_frozen_qa", "stage": stage, "run_id": run_id,
-            "release_id": release_id, "config_hash": config_hash,
-            "model_id": qa_cfg.model_id, "model_revision": qa_cfg.model_revision,
-            "qa_mode": qa_cfg.mode, "response_strategy": qa_cfg.response_strategy,
-            "dynamic_resolution": qa_cfg.dynamic_resolution, "total_pixel_budget": qa_cfg.total_pixel_budget,
-            "loaded_adapter_sha256": adapter.loaded_adapter_sha256,
-            "core_sha256": os.environ.get("VMS_CORE_SHA256"),
-            **summary, "per_device_vram": collect_per_device_vram(torch),
-            "elapsed_s": round(time.perf_counter() - t0, 2),
-            "python": platform.python_version(), "torch": torch.__version__,
-        })
+        write_json(
+            rp,
+            {
+                "schema_version": 2,
+                "kind": "g4_frozen_qa",
+                "stage": stage,
+                "run_id": run_id,
+                "release_id": release_id,
+                "config_hash": config_hash,
+                "model_id": qa_cfg.model_id,
+                "model_revision": qa_cfg.model_revision,
+                "qa_mode": qa_cfg.mode,
+                "response_strategy": qa_cfg.response_strategy,
+                "dynamic_resolution": qa_cfg.dynamic_resolution,
+                "total_pixel_budget": qa_cfg.total_pixel_budget,
+                "loaded_adapter_sha256": adapter.loaded_adapter_sha256,
+                "core_sha256": os.environ.get("VMS_CORE_SHA256"),
+                **summary,
+                "per_device_vram": collect_per_device_vram(torch),
+                "elapsed_s": round(time.perf_counter() - t0, 2),
+                "python": platform.python_version(),
+                "torch": torch.__version__,
+            },
+        )
         write_eval_manifest(
-            out, kind="g4_frozen_qa", stage=stage, run_id=run_id, source_sha256=source_sha,
+            out,
+            kind="g4_frozen_qa",
+            stage=stage,
+            run_id=run_id,
+            source_sha256=source_sha,
             file_paths=[rp, preds_path],
             extra_meta={"release_id": release_id, "config_hash": config_hash},
         )
@@ -138,16 +157,25 @@ def main() -> None:
     write_jsonl(dev_p, dev_preds)
     rp = out / "eval_report.json"
     report: dict[str, Any] = {
-        "schema_version": 2, "kind": "qa_eval", "stage": stage, "run_id": run_id,
-        "model_id": qa_cfg.model_id, "model_revision": qa_cfg.model_revision,
+        "schema_version": 2,
+        "kind": "qa_eval",
+        "stage": stage,
+        "run_id": run_id,
+        "model_id": qa_cfg.model_id,
+        "model_revision": qa_cfg.model_revision,
         "loaded_adapter_sha256": adapter.loaded_adapter_sha256,
-        "manifest_counts": built["counts"], "val_300": val_summary, "dev_60": dev_summary,
+        "manifest_counts": built["counts"],
+        "val_300": val_summary,
+        "dev_60": dev_summary,
         "per_device_vram": collect_per_device_vram(torch),
         "elapsed_s": round(time.perf_counter() - t0, 2),
-        "python": platform.python_version(), "torch": torch.__version__,
+        "python": platform.python_version(),
+        "torch": torch.__version__,
     }
     write_json(rp, report)
-    write_eval_manifest(out, kind="qa_eval", stage=stage, run_id=run_id, source_sha256=source_sha, file_paths=[rp, val_p, dev_p])
+    write_eval_manifest(
+        out, kind="qa_eval", stage=stage, run_id=run_id, source_sha256=source_sha, file_paths=[rp, val_p, dev_p]
+    )
 
 
 if __name__ == "__main__":

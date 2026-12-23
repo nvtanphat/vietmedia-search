@@ -1,4 +1,5 @@
 """Shared helpers for E0 vs E2 parity auditing (policy writing, OCR, selective audit, API contract)."""
+
 from __future__ import annotations
 
 import gc
@@ -9,7 +10,7 @@ from typing import Any
 import numpy as np
 from PIL import Image
 
-from offline.evaluation import score_qa_prediction, summarize_qa_predictions, write_json
+from offline.evaluation import load_ocr_cache_texts, score_qa_prediction, summarize_qa_predictions, write_json
 from src.vietmedia.grounding import EvidenceItem
 from src.vietmedia.perception import VietnameseOCRAdapter, format_ocr_context
 from src.vietmedia.qa import (
@@ -82,17 +83,10 @@ def find_e2_adapter_weights() -> Path:
     raise FileNotFoundError(f"Could not locate E2 candidate adapter ({E2_EXPECTED_SHA256[:12]}...) under /kaggle/input")
 
 
-def load_or_extract_ocr(img_ids: list[str], root: Path, backend: str, min_conf: float, max_chars: int) -> dict[str, str]:
-    ocr_map: dict[str, str] = {}
-    for p in sorted(Path("/kaggle/input").rglob("ocr_cache*.json")):
-        try:
-            payload = json.loads(p.read_text(encoding="utf-8"))
-            if isinstance(payload.get("texts"), dict):
-                for k, v in payload["texts"].items():
-                    if k in img_ids and str(v).strip():
-                        ocr_map[str(k)] = str(v)
-        except Exception:
-            continue
+def load_or_extract_ocr(
+    img_ids: list[str], root: Path, backend: str, min_conf: float, max_chars: int
+) -> dict[str, str]:
+    ocr_map = load_ocr_cache_texts(Path("/kaggle/input"), allowed_ids=set(img_ids), skip_empty=True)
     missing = [gid for gid in img_ids if gid not in ocr_map]
     if missing:
         ad = VietnameseOCRAdapter(lang="vi", backend=backend, max_side=1280)
@@ -105,7 +99,9 @@ def load_or_extract_ocr(img_ids: list[str], root: Path, backend: str, min_conf: 
     return {gid: ocr_map.get(gid, "") for gid in img_ids}
 
 
-def build_verified_neg_pairs(items: list[dict[str, Any]], gal_ids: list[str], ocr_by_id: dict[str, str], bm25: Any, limit: int = 16) -> list[dict[str, Any]]:
+def build_verified_neg_pairs(
+    items: list[dict[str, Any]], gal_ids: list[str], ocr_by_id: dict[str, str], bm25: Any, limit: int = 16
+) -> list[dict[str, Any]]:
     """Construct verified cross-topic negatives with zero GT overlap and zero BM25 top-15 hit."""
     out: list[dict[str, Any]] = []
     for it in items:
@@ -124,7 +120,14 @@ def build_verified_neg_pairs(items: list[dict[str, Any]], gal_ids: list[str], oc
                 if len(picked) == 2:
                     break
         if len(picked) == 2:
-            out.append({"question_id": f"neg_{it['question_id']}", "question": it["question"], "image_paths": picked, "is_negative": True})
+            out.append(
+                {
+                    "question_id": f"neg_{it['question_id']}",
+                    "question": it["question"],
+                    "image_paths": picked,
+                    "is_negative": True,
+                }
+            )
     return out
 
 
@@ -144,8 +147,14 @@ def eval_split_rag_cached(
         "R1_ocr_bm25_k3": [[d for d, _ in bm25.search(it["question"], top_k=20)][:3] for it in items],
         "R0_visual_E0_k3": [r["top_k_docs"][:3] for r in pq_e0],
         "R0_visual_E2_k3": [r["top_k_docs"][:3] for r in pq_e2],
-        "R2_rrf_E0_k3": [[d for d, _ in hybrid_retrieve_rrf(it["question"], r["top_k_docs"][:20], bm25, rrf_k=60, top_n=10)][:3] for it, r in zip(items, pq_e0)],
-        "R2_rrf_E2_k3": [[d for d, _ in hybrid_retrieve_rrf(it["question"], r["top_k_docs"][:20], bm25, rrf_k=60, top_n=10)][:3] for it, r in zip(items, pq_e2)],
+        "R2_rrf_E0_k3": [
+            [d for d, _ in hybrid_retrieve_rrf(it["question"], r["top_k_docs"][:20], bm25, rrf_k=60, top_n=10)][:3]
+            for it, r in zip(items, pq_e0)
+        ],
+        "R2_rrf_E2_k3": [
+            [d for d, _ in hybrid_retrieve_rrf(it["question"], r["top_k_docs"][:20], bm25, rrf_k=60, top_n=10)][:3]
+            for it, r in zip(items, pq_e2)
+        ],
     }
     gen_cache: dict[tuple[str, tuple[str, ...]], tuple[Any, float]] = {}
     out_metrics: dict[str, Any] = {}
@@ -157,13 +166,25 @@ def eval_split_rag_cached(
             ck = (str(it["question_id"]), tuple(chosen))
             if ck not in gen_cache:
                 imgs = [Image.open(root / rel).convert("RGB") for rel in chosen]
-                ev = [EvidenceItem(f"ev_{k}", rel, "image", ocr_text=ocr_m.get(rel) or None) for k, rel in enumerate(chosen)]
-                resp = rt.answer_qa(question_vi=it["question"], images=imgs, evidence=ev, qa_mode="QA-S" if stag == "oracle" else "QA-C0", return_logprobs=True)
+                ev = [
+                    EvidenceItem(f"ev_{k}", rel, "image", ocr_text=ocr_m.get(rel) or None)
+                    for k, rel in enumerate(chosen)
+                ]
+                resp = rt.answer_qa(
+                    question_vi=it["question"],
+                    images=imgs,
+                    evidence=ev,
+                    qa_mode="QA-S" if stag == "oracle" else "QA-C0",
+                    return_logprobs=True,
+                )
                 gen_cache[ck] = (resp, float(resp.latency_ms))
             resp, lt = gen_cache[ck]
             aud = resp.grounding_audit
             sc = score_qa_prediction(
-                it, pred_answer=resp.answer_vi, status=resp.status, latency_ms=lt,
+                it,
+                pred_answer=resp.answer_vi,
+                status=resp.status,
+                latency_ms=lt,
                 validation_error=resp.validation_error,
                 citation_reference_valid=bool(aud.citation_reference_valid) if aud else False,
                 citation_complete=bool(aud.citation_complete) if aud else False,
@@ -202,19 +223,29 @@ def audit_selective_e0_vs_e2(
         ck = (str(it["question_id"]), tuple(chosen), ans)
         if ck not in ver_cache:
             imgs = [Image.open(root / rel).convert("RGB") for rel in chosen]
-            s_lbl, v_lbl, _, _ = rt.verify_evidence_labels(question_vi=it["question"], candidate_answer=ans, images=imgs, ocr_snippets=o_snips)
+            s_lbl, v_lbl, _, _ = rt.verify_evidence_labels(
+                question_vi=it["question"], candidate_answer=ans, images=imgs, ocr_snippets=o_snips
+            )
             ver_cache[ck] = (s_lbl, v_lbl)
         s_lbl, v_lbl = ver_cache[ck]
         bm_hits = bm25.search(it["question"], top_k=3)
         bm_top1 = float(bm_hits[0][1]) if bm_hits else 0.0
         for ver, sim_m in (("E0", sim_e0), ("E2", sim_e2)):
             row_s = np.sort(sim_m[idx])[::-1]
-            rsig = {"top1_visual": float(row_s[0]) if row_s.size else 0.0, "visual_margin": float(row_s[0] - row_s[1]) if row_s.size > 1 else 0.0, "bm25_top1": bm_top1}
+            rsig = {
+                "top1_visual": float(row_s[0]) if row_s.size else 0.0,
+                "visual_margin": float(row_s[0] - row_s[1]) if row_s.size > 1 else 0.0,
+                "bm25_top1": bm_top1,
+            }
             sigs_by_ver[ver].append(
                 build_selective_signal(
-                    question_vi=it["question"], ocr_snippets=o_snips, retrieval_signals=rsig,
-                    source_count=len(chosen), mean_logprob=pr.get("mean_logprob"),
-                    sufficiency_label=s_lbl, verification_label=v_lbl,
+                    question_vi=it["question"],
+                    ocr_snippets=o_snips,
+                    retrieval_signals=rsig,
+                    source_count=len(chosen),
+                    mean_logprob=pr.get("mean_logprob"),
+                    sufficiency_label=s_lbl,
+                    verification_label=v_lbl,
                 )
             )
         anls = float(pr.get("anls", 0.0))
@@ -226,25 +257,47 @@ def audit_selective_e0_vs_e2(
         chosen = neg["image_paths"]
         imgs = [Image.open(root / rel).convert("RGB") for rel in chosen]
         o_snips = [ocr_m.get(rel, "") for rel in chosen]
-        resp_n = rt.answer_qa(question_vi=neg["question"], images=imgs, evidence=[EvidenceItem(f"ev_{k}", r, "image") for k, r in enumerate(chosen)], qa_mode="QA-C0", return_logprobs=True)
-        s_lbl, v_lbl, _, _ = rt.verify_evidence_labels(question_vi=neg["question"], candidate_answer=resp_n.answer_vi, images=imgs, ocr_snippets=o_snips)
+        resp_n = rt.answer_qa(
+            question_vi=neg["question"],
+            images=imgs,
+            evidence=[EvidenceItem(f"ev_{k}", r, "image") for k, r in enumerate(chosen)],
+            qa_mode="QA-C0",
+            return_logprobs=True,
+        )
+        s_lbl, v_lbl, _, _ = rt.verify_evidence_labels(
+            question_vi=neg["question"], candidate_answer=resp_n.answer_vi, images=imgs, ocr_snippets=o_snips
+        )
         sig_n = build_selective_signal(
-            question_vi=neg["question"], ocr_snippets=o_snips,
+            question_vi=neg["question"],
+            ocr_snippets=o_snips,
             retrieval_signals={"top1_visual": 0.12, "visual_margin": 0.01, "bm25_top1": 0.0},
-            source_count=len(chosen), mean_logprob=resp_n.mean_logprob,
-            sufficiency_label=s_lbl, verification_label=v_lbl,
+            source_count=len(chosen),
+            mean_logprob=resp_n.mean_logprob,
+            sufficiency_label=s_lbl,
+            verification_label=v_lbl,
         )
         for ver in ("E0", "E2"):
             neg_sigs[ver].append(sig_n)
 
-    def _score_pol(pol: SelectiveAnswerPolicy, pos_s: list[dict[str, Any]], neg_s: list[dict[str, Any]]) -> dict[str, Any]:
+    def _score_pol(
+        pol: SelectiveAnswerPolicy, pos_s: list[dict[str, Any]], neg_s: list[dict[str, Any]]
+    ) -> dict[str, Any]:
         pos_p = [pol.score(s) for s in pos_s]
         neg_p = [pol.score(s) for s in neg_s]
         cov = sum(1 for p in pos_p if p >= pol.threshold) / max(len(pos_p), 1)
         ref = sum(1 for p in neg_p if p < pol.threshold) / max(len(neg_p), 1)
         rc = compute_risk_coverage(pos_p + neg_p, losses + [1.0] * len(neg_p))
         cal = compute_ece_and_brier(pos_p + neg_p, labels + [0] * len(neg_p))
-        return {"threshold": pol.threshold, "answerable_coverage": round(cov, 4), "verified_neg_refusal": round(ref, 4), "aurc": rc["aurc"], "ece": cal["ece"], "brier": cal["brier"], "n_pos": len(pos_p), "n_neg": len(neg_p)}
+        return {
+            "threshold": pol.threshold,
+            "answerable_coverage": round(cov, 4),
+            "verified_neg_refusal": round(ref, 4),
+            "aurc": rc["aurc"],
+            "ece": cal["ece"],
+            "brier": cal["brier"],
+            "n_pos": len(pos_p),
+            "n_neg": len(neg_p),
+        }
 
     frozen_pol = rt.selective_policy
     summary = {
@@ -270,8 +323,12 @@ def check_serving_api_contract(
     from fastapi.testclient import TestClient
 
     api_cfg = ServingSettings(
-        release_lock_path=lock_path, runtime_policy_path=policy_path, release_base_dir=base_dir,
-        ai_service_url="http://testserver", ai_verify_adapter_files=False, ai_enable_local_load=False,
+        release_lock_path=lock_path,
+        runtime_policy_path=policy_path,
+        release_base_dir=base_dir,
+        ai_service_url="http://testserver",
+        ai_verify_adapter_files=False,
+        ai_enable_local_load=False,
     )
     with TestClient(create_serving_app(api_cfg, runtime=rt)) as client:
         remote = RemoteAIRuntime(api_cfg, http_client=client)
@@ -281,13 +338,18 @@ def check_serving_api_contract(
         emb_i = remote.encode_pil_images([Image.open(probe_image_path).convert("RGB")])
         s_img = Image.open(sample_root / sample_item["image_paths"][0]).convert("RGB")
         qa_api = remote.answer_qa(
-            question_vi=sample_item["question"], images=[s_img],
+            question_vi=sample_item["question"],
+            images=[s_img],
             evidence=[EvidenceItem("ev_0", sample_item["image_paths"][0], "image")],
-            qa_mode="QA-S", return_logprobs=True,
+            qa_mode="QA-S",
+            return_logprobs=True,
         )
         sel_api = remote.evaluate_selective_gate(
-            question_vi=sample_item["question"], candidate_answer=qa_api.answer_vi, images=[s_img],
-            ocr_snippets=[sample_ocr], retrieval_signals={"top1_visual": 0.5, "visual_margin": 0.05, "bm25_top1": 4.0},
+            question_vi=sample_item["question"],
+            candidate_answer=qa_api.answer_vi,
+            images=[s_img],
+            ocr_snippets=[sample_ocr],
+            retrieval_signals={"top1_visual": 0.5, "visual_margin": 0.05, "bm25_top1": 4.0},
             mean_logprob=qa_api.mean_logprob,
         )
         return {

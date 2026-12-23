@@ -4,6 +4,7 @@ Enables reproducible full-corpus continuation training on any host (local or clo
 from the pinned Hugging Face annotation JSONs plus dev_60.jsonl and train_pilot_1600.jsonl,
 verifying zero connected-image-group overlap with dev_60, val_300, and official test.
 """
+
 from __future__ import annotations
 
 import hashlib

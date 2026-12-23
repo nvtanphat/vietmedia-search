@@ -1,4 +1,5 @@
 """Thin Celery task wrappers delegating fenced lifecycle logic to apps.api.services.jobs."""
+
 from __future__ import annotations
 
 import logging
@@ -6,7 +7,6 @@ from typing import Any
 
 from apps.api.config import get_settings
 from apps.api.db import Asset, AssetVersion, Job, get_session_factory
-from src.vietmedia.serving.client import build_runtime
 from apps.api.services.indexing import preprocess_and_index_asset
 from apps.api.services.jobs import (
     JobSupersededError,
@@ -19,6 +19,7 @@ from apps.api.services.jobs import (
 )
 from apps.api.storage import ObjectStore, QdrantStore
 from apps.worker.celery_app import celery_app
+from src.vietmedia.serving.client import build_runtime
 
 logger = logging.getLogger(__name__)
 _RUNTIME: Any = None

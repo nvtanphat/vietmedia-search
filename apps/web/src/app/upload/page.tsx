@@ -2,7 +2,8 @@
 
 import { useState } from "react";
 import { UploadCloud } from "lucide-react";
-import { api, getStoredWorkspaceId, putBlobWithProgress } from "@/lib/api";
+import { api, putBlobWithProgress } from "@/lib/api";
+import { getStoredWorkspaceId } from "@/lib/storage";
 import { formatBytes, sha256Hex } from "@/lib/hash";
 import type { JobStatus } from "@/lib/types";
 

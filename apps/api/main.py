@@ -1,4 +1,5 @@
 """FastAPI application entrypoint with structured request-ID logging, CORS, and DI."""
+
 from __future__ import annotations
 
 import logging
@@ -11,11 +12,11 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from apps.api.routes import assets, auth, health, jobs, qa, search, workspaces
 from apps.api.config import Settings, get_settings
 from apps.api.db import create_db_engine
-from src.vietmedia.serving.client import build_runtime
+from apps.api.routes import assets, auth, health, jobs, qa, search, workspaces
 from apps.api.storage import ObjectStore, QdrantStore
+from src.vietmedia.serving.client import build_runtime
 
 logger = logging.getLogger("vietmedia.api")
 
@@ -76,7 +77,14 @@ def create_app(
             return JSONResponse(status_code=500, content={"detail": "internal_server_error", "request_id": req_id})
         response.headers["X-Request-ID"] = req_id
         elapsed_ms = (time.perf_counter() - t0) * 1000.0
-        logger.info("req_id=%s method=%s path=%s status=%s ms=%.1f", req_id, request.method, request.url.path, response.status_code, elapsed_ms)
+        logger.info(
+            "req_id=%s method=%s path=%s status=%s ms=%.1f",
+            req_id,
+            request.method,
+            request.url.path,
+            response.status_code,
+            elapsed_ms,
+        )
         return response
 
     app.include_router(health.router)

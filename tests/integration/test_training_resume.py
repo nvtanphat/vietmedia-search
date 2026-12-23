@@ -4,6 +4,7 @@ Proves EXACT bit-for-bit parity between uninterrupted training and interrupted +
 using a real PyTorch model, real AdamW optimizer, real cosine LR scheduler, and whole-directory
 atomic checkpoints (zero MagicMock shortcuts).
 """
+
 from __future__ import annotations
 
 import tempfile
@@ -159,7 +160,9 @@ class TrainingEngineIntegrationTests(unittest.TestCase):
         (ckpt / "optimizer.pt").write_bytes(b"o")
         (ckpt / "scheduler.pt").write_bytes(b"s")
         (ckpt / "rng.pt").write_bytes(b"r")
-        import hashlib, json
+        import hashlib
+        import json
+
         (ckpt / "checkpoint_metadata.json").write_text(
             json.dumps(
                 {

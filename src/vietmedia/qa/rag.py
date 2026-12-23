@@ -6,6 +6,7 @@ Grounded in:
   and combine signals via a lightweight calibrated gate tuned strictly on an independent calibration split.
 - Strictly zero GT leakage: NO selector or confidence feature may inspect ground-truth answers or image counts.
 """
+
 from __future__ import annotations
 
 import math
@@ -138,7 +139,13 @@ def select_evidence_adaptive(
 ) -> dict[str, Any]:
     """GT-free adaptive evidence selector (R4) respecting image count, pixel, token, and redundancy caps."""
     if not candidate_ids:
-        return {"selected_ids": [], "selected_scores": [], "dropped_redundant": [], "ocr_tokens_used": 0, "effective_k_cap": 0}
+        return {
+            "selected_ids": [],
+            "selected_scores": [],
+            "dropped_redundant": [],
+            "ocr_tokens_used": 0,
+            "effective_k_cap": 0,
+        }
 
     # Cap by pixel feasibility so every chosen image keeps at least per_image_min_pixels.
     pixel_cap = max(1, total_pixel_budget // max(per_image_min_pixels, 1))
@@ -154,7 +161,7 @@ def select_evidence_adaptive(
     dropped_redundant: list[str] = []
     ocr_tokens_used = 0
 
-    for cid, sc in zip(candidate_ids, candidate_scores):
+    for cid, sc in zip(candidate_ids, candidate_scores, strict=True):
         if len(selected_ids) >= effective_max:
             break
         fsc = float(sc)
@@ -164,9 +171,7 @@ def select_evidence_adaptive(
         if embeddings_by_id is not None and cid in embeddings_by_id and selected_ids:
             v_cur = embeddings_by_id[cid]
             max_sim = max(
-                float(np.dot(v_cur, embeddings_by_id[sid]))
-                for sid in selected_ids
-                if sid in embeddings_by_id
+                float(np.dot(v_cur, embeddings_by_id[sid])) for sid in selected_ids if sid in embeddings_by_id
             )
             if max_sim >= redundancy_cosine_threshold and len(selected_ids) >= target_min:
                 dropped_redundant.append(cid)
@@ -287,7 +292,7 @@ class SelectiveAnswerPolicy:
         steps: int = 300,
         min_coverage: float = 0.85,
         target_refusal_rate: float = 0.90,
-    ) -> "SelectiveAnswerPolicy":
+    ) -> SelectiveAnswerPolicy:
         """Fit L2-regularized logistic scorer strictly on calibration split (pure NumPy, deterministic)."""
         if len(signals) != len(labels) or not signals:
             raise ValueError("signals and labels must be non-empty and same length")
@@ -322,7 +327,11 @@ class SelectiveAnswerPolicy:
             if obj > best_score:
                 best_score = obj
                 best_thr = float(round(thr, 4))
-        return cls(weights={k: round(float(val), 6) for k, val in zip(keys, w)}, bias=round(b, 6), threshold=best_thr)
+        return cls(
+            weights={k: round(float(val), 6) for k, val in zip(keys, w, strict=True)},
+            bias=round(b, 6),
+            threshold=best_thr,
+        )
 
 
 def compute_risk_coverage(confidences: list[float], candidate_losses: list[float]) -> dict[str, Any]:
@@ -346,7 +355,9 @@ def compute_risk_coverage(confidences: list[float], candidate_losses: list[float
         risks.append(risk)
         coverages.append(cov)
         if k == n or k % max(1, n // 10) == 0:
-            points.append({"coverage": round(cov, 4), "risk": round(risk, 4), "threshold": round(float(confidences[idx]), 4)})
+            points.append(
+                {"coverage": round(cov, 4), "risk": round(risk, 4), "threshold": round(float(confidences[idx]), 4)}
+            )
 
     risk_at_cov: dict[str, float] = {}
     for target_c in (0.5, 0.7, 0.8, 0.85, 0.9, 1.0):
@@ -355,7 +366,7 @@ def compute_risk_coverage(confidences: list[float], candidate_losses: list[float
 
     cov_at_risk: dict[str, float] = {}
     for target_r in (0.1, 0.2, 0.3, 0.4):
-        valid = [c for c, r in zip(coverages, risks) if r <= target_r + 1e-9]
+        valid = [c for c, r in zip(coverages, risks, strict=True) if r <= target_r + 1e-9]
         cov_at_risk[f"{target_r:.2f}"] = round(max(valid), 4) if valid else 0.0
 
     return {
@@ -371,12 +382,16 @@ def compute_ece_and_brier(probs: list[float], labels: list[int], num_bins: int =
     if len(probs) != len(labels) or not probs:
         return {"ece": 0.0, "brier": 0.0}
     n = len(probs)
-    brier = sum((float(p) - float(y)) ** 2 for p, y in zip(probs, labels)) / n
+    brier = sum((float(p) - float(y)) ** 2 for p, y in zip(probs, labels, strict=True)) / n
     ece = 0.0
     for b in range(num_bins):
         lo = b / num_bins
         hi = (b + 1) / num_bins
-        bucket = [(float(p), float(y)) for p, y in zip(probs, labels) if (lo <= float(p) < hi or (b == num_bins - 1 and float(p) == 1.0))]
+        bucket = [
+            (float(p), float(y))
+            for p, y in zip(probs, labels, strict=True)
+            if (lo <= float(p) < hi or (b == num_bins - 1 and float(p) == 1.0))
+        ]
         if not bucket:
             continue
         avg_p = sum(p for p, _ in bucket) / len(bucket)
@@ -401,7 +416,14 @@ def fit_conformal_risk_threshold(
     """
     n = len(cal_confidences)
     if n == 0 or n != len(cal_losses):
-        return {"threshold": 1.0, "alpha": alpha, "n_cal": 0, "empirical_risk": 1.0, "crc_bound": 1.0, "feasible": False}
+        return {
+            "threshold": 1.0,
+            "alpha": alpha,
+            "n_cal": 0,
+            "empirical_risk": 1.0,
+            "crc_bound": 1.0,
+            "feasible": False,
+        }
     candidates = sorted({round(float(c), 6) for c in cal_confidences})
     best_thr = 1.01
     best_emp = 0.0
@@ -409,7 +431,7 @@ def fit_conformal_risk_threshold(
     feasible = False
     for lam in candidates:
         # Accepted predictions incur their true loss; abstained incur 0 for the controlled false-answer loss.
-        loss_sum = sum(float(lv) for cv, lv in zip(cal_confidences, cal_losses) if float(cv) >= lam)
+        loss_sum = sum(float(lv) for cv, lv in zip(cal_confidences, cal_losses, strict=True) if float(cv) >= lam)
         emp_r = loss_sum / n
         crc_r = (loss_sum + bound_b) / (n + 1.0)
         if crc_r <= alpha + 1e-12:

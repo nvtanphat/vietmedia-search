@@ -3,6 +3,7 @@
 Zero hardcoded secrets or sample paths. Consumes configs/releases/release_lock.json
 (or portable release bundle) as the single source of truth for model revisions and adapters.
 """
+
 from __future__ import annotations
 
 from functools import lru_cache
@@ -10,6 +11,10 @@ from pathlib import Path
 
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+from src.vietmedia.serving.runtime import ServingSettings
+
+_SERVING_DEFAULTS = ServingSettings()
 
 
 class Settings(BaseSettings):
@@ -48,17 +53,23 @@ class Settings(BaseSettings):
     auth_token_ttl_s: int = Field(default=86400, ge=300, le=7 * 86400)
 
     # Locked AI release bundle, versioned runtime policy & single-owner serving
-    release_lock_path: Path = Path("configs/releases/release_lock.json")
-    runtime_policy_path: Path | None = Path("configs/releases/runtime_policy.json")
-    release_base_dir: Path = Path(".")
-    ai_service_url: str = ""
-    ai_service_token: str = ""
-    ai_device: str = "cuda"
-    ai_inference_timeout_s: float = Field(default=60.0, gt=0.0)
-    ai_gpu_concurrency: int = Field(default=1, ge=1, le=8)
-    ai_queue_max_size: int = Field(default=8, ge=0, le=256)
-    ai_verify_adapter_files: bool = True
-    ai_enable_local_load: bool = True
+    # Defaults derive from ServingSettings so API and ai-service cannot drift.
+    release_lock_path: Path = _SERVING_DEFAULTS.release_lock_path
+    runtime_policy_path: Path | None = _SERVING_DEFAULTS.runtime_policy_path
+    release_base_dir: Path = _SERVING_DEFAULTS.release_base_dir
+    ai_service_url: str = _SERVING_DEFAULTS.ai_service_url
+    ai_service_token: str = _SERVING_DEFAULTS.ai_service_token
+    ai_device: str = _SERVING_DEFAULTS.ai_device
+    ai_inference_timeout_s: float = Field(default=_SERVING_DEFAULTS.ai_inference_timeout_s, gt=0.0)
+    ai_gpu_concurrency: int = Field(default=_SERVING_DEFAULTS.ai_gpu_concurrency, ge=1, le=8)
+    ai_queue_max_size: int = Field(default=_SERVING_DEFAULTS.ai_queue_max_size, ge=0, le=256)
+    ai_scheduler_policy: str = _SERVING_DEFAULTS.ai_scheduler_policy
+    ai_anti_starvation_max_retrieval: int = Field(
+        default=_SERVING_DEFAULTS.ai_anti_starvation_max_retrieval, ge=1, le=64
+    )
+    ai_verify_adapter_files: bool = _SERVING_DEFAULTS.ai_verify_adapter_files
+    ai_enable_local_load: bool = _SERVING_DEFAULTS.ai_enable_local_load
+    ai_preload_models: bool = _SERVING_DEFAULTS.ai_preload_models
 
     # Optional derived extraction (disabled by default until OCR quality is benchmarked)
     enable_ocr: bool = False

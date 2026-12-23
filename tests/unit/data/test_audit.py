@@ -150,19 +150,24 @@ class G0AuditTests(unittest.TestCase):
     def test_download_file_rejects_html_and_verifies_sha(self):
         class _FakeResp(io.BytesIO):
             status = 200
+
             def __enter__(self):
                 return self
+
             def __exit__(self, *args):
                 self.close()
 
         dest = self.root / "dl" / "sample.bin"
-        with patch.object(audit.urllib.request, "urlopen", return_value=_FakeResp(b"<!DOCTYPE html>login")):
-            with self.assertRaisesRegex(ValueError, "HTML response"):
-                audit.download_file("https://example.com/file.zip", dest)
+        with (
+            patch.object(audit.urllib.request, "urlopen", return_value=_FakeResp(b"<!DOCTYPE html>login")),
+            self.assertRaisesRegex(ValueError, "HTML response"),
+        ):
+            audit.download_file("https://example.com/file.zip", dest)
         self.assertFalse(dest.exists())
 
         payload = b"valid-binary-data"
         import hashlib
+
         digest = hashlib.sha256(payload).hexdigest()
         with patch.object(audit.urllib.request, "urlopen", return_value=_FakeResp(payload)):
             audit.download_file("https://example.com/file.zip", dest, expected_sha256=digest)

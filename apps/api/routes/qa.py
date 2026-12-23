@@ -1,14 +1,15 @@
 """Grounded Visual QA endpoint returning strict answers + source citations."""
+
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy.orm import Session
 
-from apps.api.schemas import QARequest, QAResponseOut
 from apps.api.db import get_db
-from src.vietmedia.serving.runtime import InferenceQueueFullError, InferenceTimeoutError
+from apps.api.schemas import QARequest, QAResponseOut
 from apps.api.services.auth import Principal, get_current_principal, require_workspace_role
 from apps.api.services.qa import execute_grounded_qa
+from src.vietmedia.serving.runtime import InferenceQueueFullError, InferenceTimeoutError
 
 router = APIRouter(prefix="/v1/qa", tags=["qa"])
 

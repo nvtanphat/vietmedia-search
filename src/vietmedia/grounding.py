@@ -6,6 +6,7 @@ Explicitly separates:
 - source_correctness: Do cited source IDs match independently annotated relevant sources?
 - semantic_claim_support: Reported as NOT EVALUATED unless reliable claim-level labels exist.
 """
+
 from __future__ import annotations
 
 from dataclasses import dataclass, field

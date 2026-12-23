@@ -1,4 +1,5 @@
 """Shared validation constants, integrity checks, paired bootstrap CI, and reporting helpers."""
+
 from __future__ import annotations
 
 import hashlib
@@ -10,6 +11,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -26,36 +28,83 @@ from src.vietmedia.retrieval import (
 )
 from src.vietmedia.serving.runtime import AIRuntime, ServingSettings
 
-# Frozen pre-execution G4 reference baselines (immutable historical lock).
-G4_REF: dict[str, float] = {
-    "openviic_t2i_r1": 0.3949,
-    # G4 g4_retrieval_test_report.json logged I2T Hit@1 (any-of-5 relevant captions) under 'Recall@1'.
-    "openviic_i2t_hit1": 0.584208,
-    "msvd_t2v_r1": 0.6720,
-    "oracle_qa_anls": 0.7447,
-}
+_REQUIRED_REFERENCE_KEYS = ("openviic_t2i_r1", "openviic_i2t_hit1", "msvd_t2v_r1", "oracle_qa_anls")
+_REQUIRED_THRESHOLD_KEYS = (
+    "max_r1_drop_pp",
+    "max_oracle_anls_drop_pp",
+    "ann_recall10_vs_exact_min",
+    "warm_query_p95_ms_max",
+    "evidence_recall5_min",
+    "rag_anls_min",
+    "multi_anls_min",
+    "schema_valid_min",
+    "ref_valid_min",
+    "refusal_acc_min",
+    "answerable_coverage_min",
+    "peak_vram_reserved_ratio_max",
+    "qa_c1_p95_ms_max",
+    "total_deadline_s_max",
+    "shutdown_freed_ratio_min",
+    "stress_min_duration_s",
+    "operating_load_success_rate_min",
+    "overload_rejection_rate_min",
+    "memory_growth_ratio_max",
+)
 
-# Pre-declared production acceptance thresholds (NEVER lowered to pass a failing run).
-THRESHOLDS: dict[str, float] = {
-    "max_r1_drop_pp": 0.01,
-    "max_oracle_anls_drop_pp": 0.01,
-    "ann_recall10_vs_exact_min": 0.98,
-    "warm_query_p95_ms_max": 500.0,
-    "evidence_recall5_min": 0.90,
-    "rag_anls_min": 0.68,
-    "schema_valid_min": 0.99,
-    "ref_valid_min": 0.99,
-    "refusal_acc_min": 0.90,
-    "answerable_coverage_min": 0.85,
-    "peak_vram_reserved_ratio_max": 0.90,
-    "qa_c1_p95_ms_max": 15000.0,
-    "total_deadline_s_max": 60.0,
-    "shutdown_freed_ratio_min": 0.95,
-    "stress_min_duration_s": 900.0,
-    "operating_load_success_rate_min": 0.99,
-    "overload_rejection_rate_min": 1.0,
-    "memory_growth_ratio_max": 0.05,
-}
+
+@dataclass(frozen=True)
+class EvaluationProtocol:
+    """Versioned immutable evaluation protocol loaded from configs/evaluation_protocol.json."""
+
+    protocol_id: str
+    reference_release_id: str
+    reference_baselines: dict[str, float]
+    thresholds: dict[str, float]
+
+
+def _default_protocol_path() -> Path:
+    candidates = [
+        Path("configs/evaluation_protocol.json"),
+        Path(__file__).resolve().parents[3] / "configs" / "evaluation_protocol.json",
+    ]
+    for p in candidates:
+        if p.is_file():
+            return p
+    return candidates[0]
+
+
+def load_evaluation_protocol(path: Path | None = None) -> EvaluationProtocol:
+    """Load and validate evaluation protocol JSON (fail-closed on missing or invalid fields)."""
+    target = path if path is not None else _default_protocol_path()
+    if not target.is_file():
+        raise FileNotFoundError(f"Missing required evaluation protocol: {target}")
+    raw = json.loads(target.read_text(encoding="utf-8"))
+    if raw.get("schema_version") != 1:
+        raise ValueError(f"Unsupported evaluation protocol schema_version: {raw.get('schema_version')!r}")
+    refs = raw.get("reference_baselines")
+    thrs = raw.get("thresholds")
+    if not isinstance(refs, dict) or not isinstance(thrs, dict):
+        raise ValueError("evaluation_protocol.json must contain dict 'reference_baselines' and 'thresholds'")
+    missing_refs = [k for k in _REQUIRED_REFERENCE_KEYS if k not in refs]
+    missing_thrs = [k for k in _REQUIRED_THRESHOLD_KEYS if k not in thrs]
+    if missing_refs or missing_thrs:
+        raise ValueError(f"Incomplete evaluation_protocol.json: missing refs={missing_refs}, thresholds={missing_thrs}")
+    parsed_refs = {str(k): float(v) for k, v in refs.items()}
+    parsed_thrs = {str(k): float(v) for k, v in thrs.items()}
+    if not all(np.isfinite(list(parsed_refs.values()))) or not all(np.isfinite(list(parsed_thrs.values()))):
+        raise ValueError("evaluation_protocol.json contains non-finite numeric values")
+    return EvaluationProtocol(
+        protocol_id=str(raw["protocol_id"]),
+        reference_release_id=str(raw["reference_release_id"]),
+        reference_baselines=parsed_refs,
+        thresholds=parsed_thrs,
+    )
+
+
+EVAL_PROTOCOL: EvaluationProtocol = load_evaluation_protocol()
+# Exported immutable aliases from configs/evaluation_protocol.json for backwards compatibility inside offline/.
+G4_REF: dict[str, float] = dict(EVAL_PROTOCOL.reference_baselines)
+THRESHOLDS: dict[str, float] = dict(EVAL_PROTOCOL.thresholds)
 
 
 def sha256_file(path: Path) -> str:
@@ -276,11 +325,24 @@ def check_adapter_corruption_guards(lock: ReleaseLock, base_dir: Path) -> dict[s
             raw = bytearray(src_w.read_bytes())
             raw[0] ^= 0xFF
             (bad_d / "adapter_model.safetensors").write_bytes(bytes(raw))
-            ad_bad = LoRAAdapterSpec(path=str(bad_d / "adapter_model.safetensors"), sha256=spec.adapter.sha256, base_model_id=spec.model_id)
+            ad_bad = LoRAAdapterSpec(
+                path=str(bad_d / "adapter_model.safetensors"), sha256=spec.adapter.sha256, base_model_id=spec.model_id
+            )
             cfg_b = (
-                cfg_cls(model_id=spec.model_id, model_revision=spec.model_revision, processor_revision=spec.processor_revision, adapter=ad_bad)
+                cfg_cls(
+                    model_id=spec.model_id,
+                    model_revision=spec.model_revision,
+                    processor_revision=spec.processor_revision,
+                    adapter=ad_bad,
+                )
                 if tag == "retrieval"
-                else cfg_cls(model_id=spec.model_id, model_revision=spec.model_revision, processor_revision=spec.processor_revision, mode="qlora", adapter=ad_bad)
+                else cfg_cls(
+                    model_id=spec.model_id,
+                    model_revision=spec.model_revision,
+                    processor_revision=spec.processor_revision,
+                    mode="qlora",
+                    adapter=ad_bad,
+                )
             )
             try:
                 (loader_cls(cfg_b, device="cpu") if tag == "retrieval" else loader_cls(cfg_b)).load()
@@ -291,11 +353,24 @@ def check_adapter_corruption_guards(lock: ReleaseLock, base_dir: Path) -> dict[s
             no_d = tmp / f"nocfg_{tag}"
             no_d.mkdir()
             shutil.copy2(src_w, no_d / "adapter_model.safetensors")
-            ad_n = LoRAAdapterSpec(path=str(no_d / "adapter_model.safetensors"), sha256=spec.adapter.sha256, base_model_id=spec.model_id)
+            ad_n = LoRAAdapterSpec(
+                path=str(no_d / "adapter_model.safetensors"), sha256=spec.adapter.sha256, base_model_id=spec.model_id
+            )
             cfg_n = (
-                cfg_cls(model_id=spec.model_id, model_revision=spec.model_revision, processor_revision=spec.processor_revision, adapter=ad_n)
+                cfg_cls(
+                    model_id=spec.model_id,
+                    model_revision=spec.model_revision,
+                    processor_revision=spec.processor_revision,
+                    adapter=ad_n,
+                )
                 if tag == "retrieval"
-                else cfg_cls(model_id=spec.model_id, model_revision=spec.model_revision, processor_revision=spec.processor_revision, mode="qlora", adapter=ad_n)
+                else cfg_cls(
+                    model_id=spec.model_id,
+                    model_revision=spec.model_revision,
+                    processor_revision=spec.processor_revision,
+                    mode="qlora",
+                    adapter=ad_n,
+                )
             )
             try:
                 (loader_cls(cfg_n, device="cpu") if tag == "retrieval" else loader_cls(cfg_n)).load()
@@ -308,7 +383,9 @@ def check_adapter_corruption_guards(lock: ReleaseLock, base_dir: Path) -> dict[s
         bad_lp = tmp / "bad_lock.json"
         bad_lp.write_text(json.dumps(tampered), encoding="utf-8")
         try:
-            rt_bad = AIRuntime(ServingSettings(release_lock_path=bad_lp, release_base_dir=base_dir, ai_verify_adapter_files=True))
+            rt_bad = AIRuntime(
+                ServingSettings(release_lock_path=bad_lp, release_base_dir=base_dir, ai_verify_adapter_files=True)
+            )
             rt_bad.shutdown()
             results["airuntime_tampered_lock_rejected"] = False
         except ValueError:
@@ -360,7 +437,9 @@ def write_validation_bundle(
         "workload_seed": workload_seed,
         "cuda_visible_devices": os.environ.get("CUDA_VISIBLE_DEVICES", "all"),
         "gpu_count": torch_mod.cuda.device_count() if torch_mod is not None else 0,
-        "gpu_name": torch_mod.cuda.get_device_name(0) if torch_mod is not None and torch_mod.cuda.is_available() else "cpu",
+        "gpu_name": torch_mod.cuda.get_device_name(0)
+        if torch_mod is not None and torch_mod.cuda.is_available()
+        else "cpu",
         "python": platform.python_version(),
         "torch": torch_mod.__version__ if torch_mod is not None else "unknown",
         "thresholds": THRESHOLDS,
@@ -382,7 +461,9 @@ def write_validation_bundle(
         "not_evaluated_gate_names": [g["gate"] for g in not_eval_gates],
         "failed_gates": failed_gates,
         "not_evaluated_gates": not_eval_gates,
-        "failure_reasons": {g["gate"]: g.get("note") or f"actual={g['actual']} vs threshold={g['threshold']}" for g in failed_gates},
+        "failure_reasons": {
+            g["gate"]: g.get("note") or f"actual={g['actual']} vs threshold={g['threshold']}" for g in failed_gates
+        },
         **(extra_failure_details or {}),
     }
     rp = out / "benchmark_report.json"

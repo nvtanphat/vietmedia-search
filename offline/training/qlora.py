@@ -3,6 +3,7 @@
 Uses verified answer-level Vietnamese QA supervision (item['images'] / item['messages'])
 instead of fabricated claim-level citation targets.
 """
+
 from __future__ import annotations
 
 import json
@@ -11,8 +12,9 @@ import time
 from pathlib import Path
 from typing import Any
 
-from src.vietmedia.config import canonical_json_sha256, file_sha256
 from offline.evaluation.qa_metrics import compute_anls, compute_exact_match, compute_token_f1
+from offline.training.checkpoint import CheckpointMetadata, validate_resumable_checkpoint
+from src.vietmedia.config import canonical_json_sha256, file_sha256
 from src.vietmedia.grounding import EvidenceItem
 from src.vietmedia.qa.contracts import build_grounded_qa_prompt, parse_structured_qa_output
 from src.vietmedia.qa.preprocessing import (
@@ -20,7 +22,6 @@ from src.vietmedia.qa.preprocessing import (
     resize_image_max_side,
     resize_images_dynamic,
 )
-from offline.training.checkpoint import CheckpointMetadata, validate_resumable_checkpoint
 
 
 def load_jsonl(path: Path) -> list[dict[str, Any]]:
@@ -197,7 +198,7 @@ def evaluate_qa_subset(
         inputs = {k: v.to(model.device) if hasattr(v, "to") else v for k, v in inputs.items()}
         with torch.inference_mode():
             gen = model.generate(**inputs, max_new_tokens=max_new_tokens, do_sample=False)
-        trimmed = [o[len(i):] for i, o in zip(inputs["input_ids"], gen)]
+        trimmed = [o[len(i) :] for i, o in zip(inputs["input_ids"], gen)]
         raw_text = processor.batch_decode(trimmed, skip_special_tokens=True)[0].strip()
         latency_ms = (time.perf_counter() - t0) * 1000.0
 
@@ -281,7 +282,9 @@ def evaluate_qa_subset(
 class SessionTimeBudget:
     """Graceful wall-clock stop guard so long sessions checkpoint cleanly before remote timeout."""
 
-    def __init__(self, max_seconds: float, safety_margin_seconds: float = 900.0, start_time: float | None = None) -> None:
+    def __init__(
+        self, max_seconds: float, safety_margin_seconds: float = 900.0, start_time: float | None = None
+    ) -> None:
         if max_seconds <= 0:
             raise ValueError("max_seconds must be positive")
         if safety_margin_seconds < 0 or safety_margin_seconds >= max_seconds:
@@ -396,13 +399,9 @@ def restore_resumable_checkpoint(
     """Validate and restore optimizer, scheduler, Python/NumPy/Torch/CUDA RNG states."""
     meta = validate_resumable_checkpoint(ckpt_dir)
     if expected_dataset_hash and meta.dataset_hash != expected_dataset_hash:
-        raise ValueError(
-            f"Checkpoint dataset_hash mismatch: expected {expected_dataset_hash}, got {meta.dataset_hash}"
-        )
+        raise ValueError(f"Checkpoint dataset_hash mismatch: expected {expected_dataset_hash}, got {meta.dataset_hash}")
     if expected_config_hash and meta.config_hash != expected_config_hash:
-        raise ValueError(
-            f"Checkpoint config_hash mismatch: expected {expected_config_hash}, got {meta.config_hash}"
-        )
+        raise ValueError(f"Checkpoint config_hash mismatch: expected {expected_config_hash}, got {meta.config_hash}")
     if expected_base_model_revision and meta.base_model_revision != expected_base_model_revision:
         raise ValueError(
             f"Checkpoint base_model_revision mismatch: expected {expected_base_model_revision}, got {meta.base_model_revision}"

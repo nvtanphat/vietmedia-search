@@ -4,9 +4,11 @@ Zero duplicate configuration class: uses src.vietmedia.config.QAConfig directly.
 Supports explicit 'base' and 'qlora' modes with strict SHA-256 verification
 and zero silent fallback from a required LoRA adapter to the base model.
 """
+
 from __future__ import annotations
 
 import contextlib
+import logging
 import threading
 import time
 from pathlib import Path
@@ -14,6 +16,8 @@ from typing import Any
 
 from src.vietmedia.config import QAConfig
 from src.vietmedia.grounding import EvidenceItem
+
+logger = logging.getLogger(__name__)
 
 from .contracts import (
     QAResponse,
@@ -78,9 +82,7 @@ class Qwen3VLAdapter:
             bnb_4bit_use_double_quant=self.config.bnb_4bit_use_double_quant,
         )
         t0 = time.perf_counter()
-        self.processor = AutoProcessor.from_pretrained(
-            self.config.model_id, revision=self.config.processor_revision
-        )
+        self.processor = AutoProcessor.from_pretrained(self.config.model_id, revision=self.config.processor_revision)
         # Respect single-GPU placement when CUDA_VISIBLE_DEVICES restricts visibility to one GPU.
         # On 1x T4, device_map={"": 0} avoids accidental CPU offloading inside Transformers/accelerate.
         if torch.cuda.is_available() and torch.cuda.device_count() == 1:
@@ -96,7 +98,7 @@ class Qwen3VLAdapter:
             device_map=device_map,
         )
         if adapter_path is not None:
-            from peft import PeftModel  # type: ignore[import-not-found]
+            from peft import PeftModel
 
             self.model = PeftModel.from_pretrained(base_model, str(adapter_path.parent))
             if not getattr(self.model, "peft_config", None):
@@ -187,8 +189,8 @@ class Qwen3VLAdapter:
                     "total_pixels": total_pixels,
                     "spatial_factor": grid_factor,
                 }
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.warning("processor token estimation failed, using fallback: %s", exc)
         # Pre-load fallback strictly before processor is initialized; flagged exact=False.
         est_vis = 0
         tot_px = 0
@@ -247,9 +249,11 @@ class Qwen3VLAdapter:
 
         stop_list = None
         if cancel_event is not None:
+            _ev = cancel_event
+
             class _EventStop(StoppingCriteria):
                 def __call__(self, input_ids: Any, scores: Any, **kwargs: Any) -> bool:
-                    return cancel_event.is_set()
+                    return _ev.is_set()
 
             stop_list = StoppingCriteriaList([_EventStop()])
 
@@ -276,16 +280,16 @@ class Qwen3VLAdapter:
         if return_logprobs:
             sequences = gen_out.sequences
             scores = list(gen_out.scores or ())
-            trimmed = [out[len(inp):] for inp, out in zip(inputs["input_ids"], sequences)]
+            trimmed = [out[len(inp) :] for inp, out in zip(inputs["input_ids"], sequences, strict=True)]
             if scores and trimmed and len(trimmed[0]) > 0:
                 tok_lps: list[float] = []
-                for step_logits, tok_id in zip(scores, trimmed[0].tolist()):
+                for step_logits, tok_id in zip(scores, trimmed[0].tolist(), strict=False):
                     lp = F.log_softmax(step_logits[0].float(), dim=-1)[tok_id].item()
                     tok_lps.append(float(lp))
                 if tok_lps:
                     mean_logprob = round(sum(tok_lps) / len(tok_lps), 6)
         else:
-            trimmed = [out[len(inp):] for inp, out in zip(inputs["input_ids"], gen_out)]
+            trimmed = [out[len(inp) :] for inp, out in zip(inputs["input_ids"], gen_out, strict=True)]
 
         output_tokens = int(len(trimmed[0])) if trimmed else 0
         raw_text = self.processor.batch_decode(trimmed, skip_special_tokens=True)[0]

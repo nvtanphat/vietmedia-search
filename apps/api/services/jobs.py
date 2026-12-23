@@ -1,8 +1,9 @@
 """Reusable DB-backed job lifecycle with fencing tokens, outbox dispatch, lease recovery, and full purge."""
+
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from sqlalchemy import delete, or_, select, update
@@ -44,7 +45,7 @@ def claim_job_atomic(db: Session, job_id: str, *, lease_seconds: int, now: datet
 
     Single atomic round-trip safe across concurrent workers on PostgreSQL and SQLite 3.35+.
     """
-    ts = now or datetime.now(timezone.utc)
+    ts = now or datetime.now(UTC)
     lease_until = ts + timedelta(seconds=lease_seconds)
     stmt = (
         update(Job)
@@ -79,7 +80,7 @@ def complete_job_fenced(
     now: datetime | None = None,
 ) -> bool:
     """Mark a job READY only if this worker still holds the exact fencing token and active state."""
-    ts = now or datetime.now(timezone.utc)
+    ts = now or datetime.now(UTC)
     res = db.execute(
         update(Job)
         .where(
@@ -111,7 +112,7 @@ def fail_job_fenced(
     now: datetime | None = None,
 ) -> bool:
     """Record job failure ONLY if this worker still holds the active fence (never clobbers newer attempts)."""
-    ts = now or datetime.now(timezone.utc)
+    ts = now or datetime.now(UTC)
     res = db.execute(
         update(Job)
         .where(
@@ -135,7 +136,7 @@ def fail_job_fenced(
 
 def cancel_active_asset_jobs(db: Session, asset_id: str, *, reason: str = "asset_deleted") -> int:
     """Immediately fence out any in-flight ingest/reindex jobs for a tombstoned asset."""
-    ts = datetime.now(timezone.utc)
+    ts = datetime.now(UTC)
     res = db.execute(
         update(Job)
         .where(
@@ -173,16 +174,12 @@ def assert_job_fence_and_asset_live(
     if job_id is not None and fence_attempt is not None:
         row = db.execute(select(Job.state, Job.attempt).where(Job.id == job_id)).first()
         if row is None or int(row.attempt) != fence_attempt or row.state not in ACTIVE_JOB_STATES:
-            raise JobSupersededError(
-                f"Job {job_id} superseded (expected attempt={fence_attempt}, got={row})"
-            )
+            raise JobSupersededError(f"Job {job_id} superseded (expected attempt={fence_attempt}, got={row})")
 
 
-def recover_expired_job_leases(
-    db: Session, *, max_attempts: int, now: datetime | None = None
-) -> dict[str, int]:
+def recover_expired_job_leases(db: Session, *, max_attempts: int, now: datetime | None = None) -> dict[str, int]:
     """Requeue expired in-flight jobs (or mark terminal after max_attempts) via durable outbox."""
-    ts = now or datetime.now(timezone.utc)
+    ts = now or datetime.now(UTC)
     expired = list(
         db.scalars(
             select(Job).where(
@@ -252,7 +249,7 @@ def dispatch_outbox_batch(
     now: datetime | None = None,
 ) -> int:
     """Atomically claim and publish unpublished outbox rows one by one."""
-    ts = now or datetime.now(timezone.utc)
+    ts = now or datetime.now(UTC)
     lock_until = ts + timedelta(seconds=lock_seconds)
     sel = (
         select(OutboxEvent.id)

@@ -8,6 +8,7 @@ Uses shared core:
 Note: Uses dev splits mounted at /kaggle/input to verify R0 baseline, gradient flow,
 SIGROT stability, and controlled R1 (text LoRA) pilot. Never touches frozen test.
 """
+
 from __future__ import annotations
 
 import json
@@ -46,7 +47,14 @@ SEED = 42
 
 
 def _install_deps() -> None:
-    pkgs = ["transformers>=4.49.0", "peft>=0.14.0", "accelerate>=1.0.0", "sentencepiece", "pillow", "opencv-python-headless"]
+    pkgs = [
+        "transformers>=4.49.0",
+        "peft>=0.14.0",
+        "accelerate>=1.0.0",
+        "sentencepiece",
+        "pillow",
+        "opencv-python-headless",
+    ]
     subprocess.run([sys.executable, "-m", "pip", "install", "-q", *pkgs], check=True)
 
 
@@ -98,7 +106,13 @@ def _encode_dev(
         normed = [normalize_query_vi(t, lowercase=True) for t in texts]
         chunks = []
         for i in range(0, len(normed), batch_size * 2):
-            inp = processor(text=normed[i : i + batch_size * 2], padding="max_length", max_length=64, truncation=True, return_tensors="pt").to(device)
+            inp = processor(
+                text=normed[i : i + batch_size * 2],
+                padding="max_length",
+                max_length=64,
+                truncation=True,
+                return_tensors="pt",
+            ).to(device)
             with torch.inference_mode():
                 feat = unwrap_feature_tensor(model.get_text_features(**inp)).float()
                 feat = torch.nn.functional.normalize(feat, p=2, dim=-1)
@@ -159,12 +173,30 @@ def main() -> None:
     vision_params = sum(p.numel() for n, p in model.named_parameters() if "vision" in n.lower())
     text_params = sum(p.numel() for n, p in model.named_parameters() if "text" in n.lower())
     total_params = sum(p.numel() for p in model.parameters())
-    print(f"Loaded {MODEL_ID}@{MODEL_REV[:12]} total={total_params} vision={vision_params} text={text_params}", flush=True)
+    print(
+        f"Loaded {MODEL_ID}@{MODEL_REV[:12]} total={total_params} vision={vision_params} text={text_params}", flush=True
+    )
 
     # 1. R0 baseline (optional skip when already verified in run d1b30f970ceb4763)
     skip_r0 = os.environ.get("VMS_SKIP_R0", "0").strip().lower() in ("1", "true", "yes")
-    r0: dict[str, Any] = {"skipped": True, "ref_run_id": "d1b30f970ceb4763"} if skip_r0 else _encode_dev(
-        model, processor, device, ov_root, ov_ids, ov_texts, ov_qids, ov_qrels, ms_root, ms_ids, ms_texts, ms_qids, ms_qrels
+    r0: dict[str, Any] = (
+        {"skipped": True, "ref_run_id": "d1b30f970ceb4763"}
+        if skip_r0
+        else _encode_dev(
+            model,
+            processor,
+            device,
+            ov_root,
+            ov_ids,
+            ov_texts,
+            ov_qids,
+            ov_qrels,
+            ms_root,
+            ms_ids,
+            ms_texts,
+            ms_qids,
+            ms_qrels,
+        )
     )
     print(f"[R0_baseline] {r0}", flush=True)
 
@@ -177,13 +209,21 @@ def main() -> None:
     img_txts = [ov_texts[i] for i in range(4)]
     img_txt_mids = [next(iter(ov_qrels[ov_qids[i]])) for i in range(4)]
     inp_v = processor(images=img_batch, return_tensors="pt").to(device)
-    inp_t = processor(text=[normalize_query_vi(x, lowercase=True) for x in img_txts], padding="max_length", max_length=64, truncation=True, return_tensors="pt").to(device)
+    inp_t = processor(
+        text=[normalize_query_vi(x, lowercase=True) for x in img_txts],
+        padding="max_length",
+        max_length=64,
+        truncation=True,
+        return_tensors="pt",
+    ).to(device)
 
     with torch.amp.autocast(device_type="cuda", dtype=torch.float16, enabled=(device == "cuda")):
         v_emb = unwrap_feature_tensor(model.get_image_features(**inp_v))
         t_emb = unwrap_feature_tensor(model.get_text_features(**inp_t))
     mp_res = multi_positive_sigmoid_loss(v_emb, t_emb, img_sample_ids, img_txt_mids, logit_scale, logit_bias)
-    sigrot_res = sigrot_unbalanced_ot_loss(v_emb, t_emb[:2], v_emb.detach(), t_emb[:2].detach(), eps=0.05, reg_m=0.5, max_iter=50)
+    sigrot_res = sigrot_unbalanced_ot_loss(
+        v_emb, t_emb[:2], v_emb.detach(), t_emb[:2].detach(), eps=0.05, reg_m=0.5, max_iter=50
+    )
     total_loss = 0.1 * mp_res["loss"] + sigrot_res["loss"]
     if not torch.isfinite(total_loss):
         raise RuntimeError(f"Non-finite smoke loss: {total_loss.item()}")
@@ -200,7 +240,9 @@ def main() -> None:
         vf_emb = unwrap_feature_tensor(model.get_image_features(**inp_vf)).view(1, 4, -1)
     pool = build_temporal_attention_pool(vf_emb.shape[-1]).to(device)
     clip_emb = pool(vf_emb)
-    vid_loss = multi_positive_sigmoid_loss(clip_emb, t_emb.detach()[:1], vid_ids_s, vid_ids_s, logit_scale, logit_bias)["loss"]
+    vid_loss = multi_positive_sigmoid_loss(clip_emb, t_emb.detach()[:1], vid_ids_s, vid_ids_s, logit_scale, logit_bias)[
+        "loss"
+    ]
     vid_loss.backward()
     pool_grad_norm = float(pool.score_proj.weight.grad.norm().item())
 

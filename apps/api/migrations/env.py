@@ -1,4 +1,5 @@
 """Alembic migration environment consuming apps.api.config.Settings."""
+
 from __future__ import annotations
 
 from logging.config import fileConfig
@@ -6,9 +7,9 @@ from logging.config import fileConfig
 from alembic import context
 from sqlalchemy import engine_from_config, pool
 
+import apps.api.db.models  # noqa: F401
 from apps.api.config import get_settings
 from apps.api.db.base import Base
-import apps.api.db.models  # noqa: F401
 
 config = context.config
 if config.config_file_name is not None:
@@ -20,7 +21,9 @@ target_metadata = Base.metadata
 
 def run_migrations_offline() -> None:
     url = config.get_main_option("sqlalchemy.url")
-    context.configure(url=url, target_metadata=target_metadata, literal_binds=True, dialect_opts={"paramstyle": "named"})
+    context.configure(
+        url=url, target_metadata=target_metadata, literal_binds=True, dialect_opts={"paramstyle": "named"}
+    )
     with context.begin_transaction():
         context.run_migrations()
 

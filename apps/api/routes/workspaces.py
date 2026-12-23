@@ -1,11 +1,12 @@
 """Workspace creation and listing with server-side membership enforcement."""
+
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, status
 from sqlalchemy.orm import Session
 
-from apps.api.schemas import WorkspaceCreate, WorkspaceOut
 from apps.api.db import Membership, Workspace, get_db
+from apps.api.schemas import WorkspaceCreate, WorkspaceOut
 from apps.api.services.auth import Principal, get_current_principal, list_user_workspaces
 
 router = APIRouter(prefix="/v1/workspaces", tags=["workspaces"])

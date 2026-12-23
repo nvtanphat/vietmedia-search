@@ -1,4 +1,5 @@
 """NB01-QA — Thin Kaggle orchestrator for Qwen3-VL-8B smoke (uses src.vietmedia)."""
+
 from __future__ import annotations
 
 import os
@@ -7,8 +8,8 @@ import subprocess
 import sys
 from pathlib import Path
 
-from src.vietmedia.config import QAConfig
 from offline.evaluation import write_eval_manifest, write_json
+from src.vietmedia.config import QAConfig
 from src.vietmedia.qa import Qwen3VLAdapter, run_qa_s
 
 
@@ -33,7 +34,21 @@ def main() -> None:
     out = Path(os.environ["VMS_OUTPUT_DIR"])
     out.mkdir(parents=True, exist_ok=True)
 
-    subprocess.run([sys.executable, "-m", "pip", "install", "-q", "transformers>=4.57.0", "bitsandbytes>=0.45.0", "accelerate>=1.0.0", "pillow", "qwen-vl-utils"], check=True)
+    subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pip",
+            "install",
+            "-q",
+            "transformers>=4.57.0",
+            "bitsandbytes>=0.45.0",
+            "accelerate>=1.0.0",
+            "pillow",
+            "qwen-vl-utils",
+        ],
+        check=True,
+    )
     import torch
 
     if not torch.cuda.is_available():
@@ -48,8 +63,18 @@ def main() -> None:
 
     cases = [
         ("single_image_ocr_vi", "Tổng doanh thu năm 2025 trong ảnh là bao nhiêu?", [img1], ["fixture_1.png"]),
-        ("multi_image_reasoning_vi", "So sánh tổng doanh thu và chi phí vận hành năm 2025.", [img1, img2], ["fixture_1.png", "fixture_2.png"]),
-        ("insufficient_evidence_refusal", "Số lượng nhân viên tại chi nhánh Đà Nẵng năm 2020 là bao nhiêu?", [img1], ["fixture_1.png"]),
+        (
+            "multi_image_reasoning_vi",
+            "So sánh tổng doanh thu và chi phí vận hành năm 2025.",
+            [img1, img2],
+            ["fixture_1.png", "fixture_2.png"],
+        ),
+        (
+            "insufficient_evidence_refusal",
+            "Số lượng nhân viên tại chi nhánh Đà Nẵng năm 2020 là bao nhiêu?",
+            [img1],
+            ["fixture_1.png"],
+        ),
     ]
     results = []
     for name, q, imgs, ids in cases:

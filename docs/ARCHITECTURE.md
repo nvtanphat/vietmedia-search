@@ -42,7 +42,7 @@ flowchart LR
 
 | Service | Package | Runtime | Primary Responsibility |
 |---|---|---|---|
-| **Web UI** | `apps/web` | Node.js / Next.js | Auth, workspace switching, upload progress, media library, semantic search, playback, Visual QA with citations |
+| **Web UI** | `apps/web` | Node.js / Next.js | Auth, workspace switching, upload progress, media library, semantic search, playback, Visual QA with citations (`src/lib/{api,storage,types}.ts`) |
 | **API** | `apps/api` | CPU (FastAPI) | JWT auth, RBAC, upload intents, job creation/retry, hybrid search orchestration, grounded QA orchestration, health/metrics |
 | **Worker** | `apps/worker` | CPU (Celery) | Asynchronous media probing, keyframe/OCR extraction, embedding calls to `ai-service`, Qdrant upserts, outbox dispatch, lease recovery, delete/purge |
 | **AI Service** | `src/vietmedia/serving` | GPU (1× Tesla T4) | Sole owner of `SigLIP-2` and `Qwen3-VL-8B`; bounded deadline scheduling, adapter SHA-256 verification, optional model preloading |

@@ -1,4 +1,5 @@
 """Versioned Qdrant vector store adapter with workspace + generation isolation."""
+
 from __future__ import annotations
 
 import uuid

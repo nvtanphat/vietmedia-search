@@ -6,18 +6,25 @@ from pathlib import Path
 
 import numpy as np
 
-from offline.kaggle.package_core import build_core_bundle
-from src.vietmedia.config import LoRAAdapterSpec, QAConfig, ReleaseLock
 from offline.evaluation.qa_metrics import compute_exact_match, normalize_answer_vi
+from offline.kaggle.package_core import build_core_bundle
+from offline.training import CheckpointMetadata, restore_resumable_checkpoint, validate_resumable_checkpoint
+from src.vietmedia.config import LoRAAdapterSpec, QAConfig, ReleaseLock
 from src.vietmedia.grounding import EvidenceItem, QAClaim, validate_claims
-from src.vietmedia.qa import AdapterVerificationError, Qwen3VLAdapter, parse_structured_qa_output, run_qa_c0, run_qa_c1, run_qa_s
+from src.vietmedia.qa import (
+    AdapterVerificationError,
+    Qwen3VLAdapter,
+    parse_structured_qa_output,
+    run_qa_c0,
+    run_qa_c1,
+    run_qa_s,
+)
 from src.vietmedia.retrieval import (
     chunked_exact_topk,
     normalize_query_vi,
     validate_and_normalize_embeddings,
     validate_unique_ids,
 )
-from offline.training import CheckpointMetadata, restore_resumable_checkpoint, validate_resumable_checkpoint
 
 
 class CoreRefactorTests(unittest.TestCase):
@@ -35,6 +42,7 @@ class CoreRefactorTests(unittest.TestCase):
         self.assertIsNotNone(lock.qa.adapter)
 
         import dataclasses
+
         draft_lock = dataclasses.replace(lock, status="draft")
         draft_lock.validate(require_locked=False)
         with self.assertRaisesRegex(ValueError, "status='locked'"):
@@ -150,6 +158,7 @@ class CoreRefactorTests(unittest.TestCase):
         class _FakeStateObj:
             def __init__(self):
                 self.state = None
+
             def load_state_dict(self, s):
                 self.state = s
 
@@ -157,14 +166,17 @@ class CoreRefactorTests(unittest.TestCase):
             @staticmethod
             def is_available():
                 return False
+
             @staticmethod
             def set_rng_state_all(s):
                 pass
 
         class _FakeTorch:
             cuda = _FakeCuda()
+
             def __init__(self):
                 self.rng = None
+
             def load(self, path, map_location="cpu", weights_only=True):
                 name = Path(path).name
                 if name == "optimizer.pt":
@@ -172,6 +184,7 @@ class CoreRefactorTests(unittest.TestCase):
                 if name == "scheduler.pt":
                     return {"last_epoch": 10}
                 return {"torch_cpu": "cpu-rng-10"}
+
             def set_rng_state(self, s):
                 self.rng = s
 
@@ -222,8 +235,14 @@ class CoreRefactorTests(unittest.TestCase):
         self.assertEqual(reader.last_evidence[0].source_image_id, "right.jpg")
 
         resp_c1, _, _ = run_qa_c1(
-            reader, "Tỷ lệ?", q_emb, c_embs, c_ids,
-            image_loader=lambda x: f"IMG({x})", ocr_by_id={"right.jpg": "Tỷ lệ 10,5%"}, top_k=1
+            reader,
+            "Tỷ lệ?",
+            q_emb,
+            c_embs,
+            c_ids,
+            image_loader=lambda x: f"IMG({x})",
+            ocr_by_id={"right.jpg": "Tỷ lệ 10,5%"},
+            top_k=1,
         )
         self.assertEqual(resp_c1.qa_mode, "QA-C1")
         self.assertEqual(reader.last_evidence[0].ocr_text, "Tỷ lệ 10,5%")

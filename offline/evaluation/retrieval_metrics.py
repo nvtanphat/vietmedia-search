@@ -1,4 +1,5 @@
 """Reusable, deterministic exact retrieval evaluation metrics (NumPy only)."""
+
 from __future__ import annotations
 
 import math

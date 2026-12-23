@@ -1,4 +1,5 @@
 """NB05 — Thin Kaggle orchestrator for G3 retrieval dev ablations (uses src.vietmedia)."""
+
 from __future__ import annotations
 
 import csv
@@ -10,7 +11,6 @@ from pathlib import Path
 
 import numpy as np
 
-from src.vietmedia.config import RetrievalConfig
 from offline.evaluation import (
     compute_similarity_matrix,
     evaluate_rankings,
@@ -18,6 +18,7 @@ from offline.evaluation import (
     load_openviic_split,
     write_eval_manifest,
 )
+from src.vietmedia.config import RetrievalConfig
 from src.vietmedia.retrieval import SiglipRetrievalEncoder, aggregate_frame_embeddings
 
 MODEL_REVISIONS = {
@@ -54,7 +55,21 @@ def main() -> None:
     out = Path(os.environ["VMS_OUTPUT_DIR"])
     out.mkdir(parents=True, exist_ok=True)
 
-    subprocess.run([sys.executable, "-m", "pip", "install", "-q", "transformers>=4.49.0", "accelerate", "sentencepiece", "pillow", "opencv-python-headless"], check=True)
+    subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pip",
+            "install",
+            "-q",
+            "transformers>=4.49.0",
+            "accelerate",
+            "sentencepiece",
+            "pillow",
+            "opencv-python-headless",
+        ],
+        check=True,
+    )
     ov_root = _find_dir("VMS_OPENVIIC_ROOT", "dev.json", "images")
     ms_root = _find_dir("VMS_MSVD_ROOT", "rows.json", "videos")
 
@@ -75,7 +90,11 @@ def main() -> None:
         ms_f = enc.encode_videos([ms_root / cid for cid in ms_ids], num_frames=4)
         ms_clip = np.stack([aggregate_frame_embeddings(ms_f[i], method="mean") for i in range(len(ms_ids))])
 
-        for pad, lower, label in ((True, False, "pad_dynamic_orig"), ("max_length", False, "pad_max64_orig"), ("max_length", True, "pad_max64_lower")):
+        for pad, lower, label in (
+            (True, False, "pad_dynamic_orig"),
+            ("max_length", False, "pad_max64_orig"),
+            ("max_length", True, "pad_max64_lower"),
+        ):
             ov_t = enc.encode_texts(ov_texts, padding=pad, lowercase=lower)
             ov_sim = compute_similarity_matrix(ov_t, ov_img)
             m_ov, _ = evaluate_rankings(ov_sim, ov_qids, ov_ids, ov_qrels)
@@ -90,11 +109,14 @@ def main() -> None:
             if label == "pad_max64_lower":
                 best_sims["msvd_vi_dev"][model_id] = ms_sim
 
-    for ds, qids, dids, qrels in (("openviic_dev", ov_qids, ov_ids, ov_qrels), ("msvd_vi_dev", ms_qids, ms_ids, ms_qrels)):
+    for ds, qids, dids, qrels in (
+        ("openviic_dev", ov_qids, ov_ids, ov_qrels),
+        ("msvd_vi_dev", ms_qids, ms_ids, ms_qrels),
+    ):
         sa, sb = best_sims[ds][models[0]], best_sims[ds][models[1]]
         for w in (0.5, 0.7):
             m, _ = evaluate_rankings(w * sa + (1.0 - w) * sb, qids, dids, qrels)
-            rows.append({"dataset": ds, "variant": f"cos_fusion_w{int(w*10)}", "model_id": "siglip2+siglip", **m})
+            rows.append({"dataset": ds, "variant": f"cos_fusion_w{int(w * 10)}", "model_id": "siglip2+siglip", **m})
         m_rrf, _ = evaluate_rankings(_rrf_fuse(sa, sb), qids, dids, qrels)
         rows.append({"dataset": ds, "variant": "rrf_k60", "model_id": "siglip2+siglip", **m_rrf})
 

@@ -1,4 +1,5 @@
 """HTTP client delegating inference to the single-GPU-owner ai-service process."""
+
 from __future__ import annotations
 
 import base64
@@ -17,7 +18,9 @@ from src.vietmedia.serving.runtime import (
     AIRuntime,
     InferenceQueueFullError,
     InferenceTimeoutError,
+    ServingConfigProtocol,
     TextEmbeddingCache,
+    resolve_effective_configs,
 )
 
 
@@ -30,7 +33,7 @@ def _encode_pil_png_b64(img: Any) -> str:
 class RemoteAIRuntime:
     """Drop-in client matching AIRuntime's interface without loading any model weights locally."""
 
-    def __init__(self, settings: Any, *, http_client: httpx.Client | None = None) -> None:
+    def __init__(self, settings: ServingConfigProtocol, *, http_client: httpx.Client | None = None) -> None:
         self.settings = settings
         self.base_url = settings.ai_service_url.rstrip("/")
         self.lock_spec = ReleaseLock.from_file(settings.release_lock_path)
@@ -42,12 +45,9 @@ class RemoteAIRuntime:
         self.runtime_policy: RuntimePolicy | None = load_runtime_policy(
             settings, self.lock_spec, Path(settings.release_lock_path)
         )
-        if self.runtime_policy is not None:
-            self.effective_retrieval_config = self.runtime_policy.effective_retrieval_config(self.lock_spec)
-            self.effective_qa_config = self.runtime_policy.effective_qa_config(self.lock_spec)
-        else:
-            self.effective_retrieval_config = self.lock_spec.retrieval
-            self.effective_qa_config = self.lock_spec.qa
+        self.effective_retrieval_config, self.effective_qa_config = resolve_effective_configs(
+            self.lock_spec, self.runtime_policy
+        )
         headers: dict[str, str] = {}
         if settings.ai_service_token:
             headers["X-Internal-Token"] = settings.ai_service_token
@@ -93,7 +93,11 @@ class RemoteAIRuntime:
             return False, {"status": "ai_service_unreachable", "error": str(exc)[:200]}
         remote_hash = body.get("config_hash")
         if remote_hash and remote_hash != self.lock_spec.config_hash():
-            return False, {"status": "config_hash_mismatch", "expected": self.lock_spec.config_hash(), "got": remote_hash}
+            return False, {
+                "status": "config_hash_mismatch",
+                "expected": self.lock_spec.config_hash(),
+                "got": remote_hash,
+            }
         local_policy_ck = self.runtime_policy.checksum() if self.runtime_policy is not None else None
         remote_policy_ck = body.get("runtime_policy_checksum")
         if local_policy_ck is not None and remote_policy_ck is not None and remote_policy_ck != local_policy_ck:

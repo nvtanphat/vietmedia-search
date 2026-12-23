@@ -7,4 +7,33 @@ dependencies = []
 
 [project.optional-dependencies]
 kaggle = ["kaggle==2.2.5", "six==1.17.0"]
-dev = ["ruff>=0.8.0"]
+dev = ["ruff>=0.8.0", "mypy>=1.11.0"]
+
+[tool.ruff]
+target-version = "py311"
+line-length = 120
+
+[tool.ruff.lint]
+select = ["F", "E", "W", "B", "UP", "I", "SIM"]
+ignore = [
+    "E501",  # Prompt strings and table-like test literals are wrapped semantically.
+    "B008",  # FastAPI Depends/Query/Header calls in route signatures are idiomatic.
+    "E402",  # Kaggle entrypoints adjust sys.path / CUDA_VISIBLE_DEVICES before imports.
+]
+
+[tool.ruff.lint.per-file-ignores]
+"offline/kaggle/kernels/**" = ["E402", "B905"]
+"offline/**" = ["B905"]
+"tests/**" = ["B905"]
+
+[tool.ruff.format]
+quote-style = "double"
+indent-style = "space"
+
+[tool.mypy]
+python_version = "3.11"
+explicit_package_bases = true
+ignore_missing_imports = true
+follow_imports = "silent"
+warn_unused_ignores = true
+check_untyped_defs = true

@@ -1,4 +1,5 @@
 """Shared production retrieval engine, SigLIP-2 encoder, BM25, RRF fusion, and routing."""
+
 from .engine import (
     aggregate_frame_embeddings,
     chunked_exact_topk,

@@ -2,6 +2,7 @@
 
 Kept strictly outside production `src/vietmedia/` for offline ablation reproducibility.
 """
+
 from __future__ import annotations
 
 import json
@@ -17,11 +18,40 @@ from src.vietmedia.retrieval.hybrid import VietnameseBM25Index, tokenize_vi
 DIGIT_RE = re.compile(r"\d+(?:[.,]\d+)?")
 _YEAR_RE = re.compile(r"\b(?:19|20)\d{2}\b")
 _DATE_RE = re.compile(r"\b\d{1,2}/\d{1,2}(?:/\d{2,4})?\b")
-_STOP_VI = frozenset({
-    "là", "gì", "của", "trong", "và", "các", "những", "có", "được", "cho",
-    "về", "theo", "từ", "đến", "ở", "tại", "nào", "bao", "nhiêu", "một",
-    "hai", "ba", "này", "đó", "hình", "ảnh", "với", "trên", "dưới", "khi",
-})
+_STOP_VI = frozenset(
+    {
+        "là",
+        "gì",
+        "của",
+        "trong",
+        "và",
+        "các",
+        "những",
+        "có",
+        "được",
+        "cho",
+        "về",
+        "theo",
+        "từ",
+        "đến",
+        "ở",
+        "tại",
+        "nào",
+        "bao",
+        "nhiêu",
+        "một",
+        "hai",
+        "ba",
+        "này",
+        "đó",
+        "hình",
+        "ảnh",
+        "với",
+        "trên",
+        "dưới",
+        "khi",
+    }
+)
 _DECOMP_CUES = (
     " và ",
     "so sánh",
@@ -83,7 +113,7 @@ def build_decomposition_prompt(question_vi: str) -> str:
         "YÊU CẦU:\n"
         "- Giữ NGUYÊN thực thể, con số, ngày tháng và đơn vị từ câu hỏi gốc.\n"
         "- TUYỆT ĐỐI không bịa thêm số liệu hay sự kiện không có trong câu hỏi.\n"
-        "- Chỉ trả về JSON array các chuỗi, ví dụ: [\"truy vấn 1\", \"truy vấn 2\"].\n"
+        '- Chỉ trả về JSON array các chuỗi, ví dụ: ["truy vấn 1", "truy vấn 2"].\n'
         f"Câu hỏi: {question_vi}"
     )
 
@@ -91,7 +121,9 @@ def build_decomposition_prompt(question_vi: str) -> str:
 def _deterministic_clause_split(question_vi: str) -> list[str]:
     """Conservative rule-based fallback splitting only on explicit conjunctions/semicolons."""
     q = " ".join(str(question_vi or "").split())
-    parts = [p.strip(" ,;?.") for p in re.split(r"\s+(?:và|so với|hay)\s+|;", q, flags=re.IGNORECASE) if len(p.strip()) >= 8]
+    parts = [
+        p.strip(" ,;?.") for p in re.split(r"\s+(?:và|so với|hay)\s+|;", q, flags=re.IGNORECASE) if len(p.strip()) >= 8
+    ]
     return parts[:2] if len(parts) >= 2 else []
 
 
@@ -152,6 +184,84 @@ def parse_subqueries(
     }
 
 
+def _score_subqueries(
+    qs: list[str],
+    visual_ranked_by_query: dict[str, list[str]],
+    bm25_index: VietnameseBM25Index | None,
+    *,
+    use_visual: bool,
+    rrf_k: int,
+    bm25_top_k: int,
+    top_n: int,
+) -> tuple[dict[str, float], list[set[str]]]:
+    q0 = qs[0]
+    per_q_scores: list[dict[str, float]] = []
+    per_q_top_docs: list[set[str]] = []
+    all_docs: set[str] = set()
+    vis_w = 1.0 if use_visual else 0.0
+    bm_w = 1.0 if bm25_index is not None else 0.0
+    for q in qs:
+        vis_ids = visual_ranked_by_query.get(q, visual_ranked_by_query.get(q0, [])) if use_visual else []
+        ranked = hybrid_retrieve_rrf(
+            q,
+            vis_ids,
+            bm25_index if bm_w > 0 else None,
+            rrf_k=rrf_k,
+            top_n=max(top_n, 20),
+            bm25_top_k=bm25_top_k,
+            visual_weight=vis_w,
+            bm25_weight=bm_w,
+        )
+        smap = {d: float(s) for d, s in ranked}
+        per_q_scores.append(smap)
+        per_q_top_docs.append({d for d, _ in ranked[:3]})
+        all_docs.update(smap)
+
+    has_subqs = len(qs) > 1
+    base_rel: dict[str, float] = {}
+    for d in all_docs:
+        s0 = per_q_scores[0].get(d, 0.0)
+        if has_subqs:
+            sub_max = max((m.get(d, 0.0) for m in per_q_scores[1:]), default=0.0)
+            base_rel[d] = 0.65 * s0 + 0.35 * sub_max
+        else:
+            base_rel[d] = s0
+    return base_rel, per_q_top_docs
+
+
+def _is_redundant_doc(
+    doc_id: str,
+    selected_ids: list[str],
+    embeddings_by_id: dict[str, np.ndarray] | None,
+    threshold: float,
+) -> bool:
+    if embeddings_by_id is None or doc_id not in embeddings_by_id or not selected_ids:
+        return False
+    v_cur = embeddings_by_id[doc_id]
+    sims = [float(np.dot(v_cur, embeddings_by_id[sid])) for sid in selected_ids if sid in embeddings_by_id]
+    return bool(sims) and max(sims) >= threshold
+
+
+def _pick_next_candidate(
+    remaining: list[str],
+    base_rel: dict[str, float],
+    per_q_top_docs: list[set[str]],
+    subq_indices: list[int],
+    covered_qs: set[int],
+    coverage_bonus: float,
+) -> tuple[str | None, float]:
+    best_doc: str | None = None
+    best_util = -1.0
+    best_rel = 0.0
+    for d in remaining:
+        rel = base_rel[d]
+        new_cov = sum(1 for qi in subq_indices if qi not in covered_qs and d in per_q_top_docs[qi])
+        util = rel * (1.0 + coverage_bonus * new_cov)
+        if util > best_util or (abs(util - best_util) < 1e-9 and rel > best_rel):
+            best_util, best_doc, best_rel = util, d, rel
+    return best_doc, best_rel
+
+
 def retrieve_evidence_aware(
     query_vi: str,
     subqueries: list[str] | None,
@@ -175,43 +285,19 @@ def retrieve_evidence_aware(
     per_image_min_pixels: int = 200_704,
 ) -> dict[str, Any]:
     """Multi-subquery hybrid retrieval with greedy coverage selection & sharp-margin pruning."""
-    del ocr_by_id  # Reserved for caller parity; lexical retrieval uses bm25_index.
-    qs = list(dict.fromkeys([q for q in (subqueries or [query_vi]) if q and q.strip()])) or [query_vi]
-    q0 = qs[0]
+    del ocr_by_id
+    qs = list(dict.fromkeys(q for q in (subqueries or [query_vi]) if q and q.strip())) or [query_vi]
     has_subqs = len(qs) > 1
-    is_multi_cue = has_subqs or is_multi_image_query_cue(q0)
-
-    per_q_scores: list[dict[str, float]] = []
-    per_q_top_docs: list[set[str]] = []
-    all_docs: set[str] = set()
-    for q in qs:
-        vis_ids = visual_ranked_by_query.get(q, visual_ranked_by_query.get(q0, [])) if use_visual else []
-        vis_w = 1.0 if use_visual else 0.0
-        bm_w = 1.0 if bm25_index is not None else 0.0
-        ranked = hybrid_retrieve_rrf(
-            q,
-            vis_ids,
-            bm25_index if bm_w > 0 else None,
-            rrf_k=rrf_k,
-            top_n=max(top_n, 20),
-            bm25_top_k=bm25_top_k,
-            visual_weight=vis_w,
-            bm25_weight=bm_w,
-        )
-        smap = {d: float(s) for d, s in ranked}
-        per_q_scores.append(smap)
-        per_q_top_docs.append({d for d, _ in ranked[:3]})
-        all_docs.update(smap.keys())
-
-    base_rel: dict[str, float] = {}
-    for d in all_docs:
-        s0 = per_q_scores[0].get(d, 0.0)
-        if has_subqs:
-            sub_max = max((m.get(d, 0.0) for m in per_q_scores[1:]), default=0.0)
-            base_rel[d] = 0.65 * s0 + 0.35 * sub_max
-        else:
-            base_rel[d] = s0
-
+    is_multi_cue = has_subqs or is_multi_image_query_cue(qs[0])
+    base_rel, per_q_top_docs = _score_subqueries(
+        qs,
+        visual_ranked_by_query,
+        bm25_index,
+        use_visual=use_visual,
+        rrf_k=rrf_k,
+        bm25_top_k=bm25_top_k,
+        top_n=top_n,
+    )
     ranked_pool = sorted(base_rel.items(), key=lambda x: (-x[1], x[0]))
     top1_rel = ranked_pool[0][1] if ranked_pool else 0.0
     pixel_cap = max(1, total_pixel_budget // max(per_image_min_pixels, 1))
@@ -229,36 +315,24 @@ def retrieve_evidence_aware(
     margin_ratio = multi_margin_ratio if is_multi_cue else single_margin_ratio
 
     while remaining and len(selected_ids) < effective_max:
-        best_doc = None
-        best_util = -1.0
-        best_rel = 0.0
-        for d in remaining:
-            rel = base_rel[d]
-            new_cov = sum(1 for qi in subq_indices if qi not in covered_qs and d in per_q_top_docs[qi])
-            util = rel * (1.0 + coverage_bonus * new_cov)
-            if util > best_util or (abs(util - best_util) < 1e-9 and rel > best_rel):
-                best_util, best_doc, best_rel = util, d, rel
+        best_doc, best_rel = _pick_next_candidate(
+            remaining, base_rel, per_q_top_docs, subq_indices, covered_qs, coverage_bonus
+        )
         if best_doc is None:
             break
         remaining.remove(best_doc)
-
         if enable_distractor_suppression and len(selected_ids) >= target_min and top1_rel > 0.0:
-            covers_new_subq = any(qi not in covered_qs and best_doc in per_q_top_docs[qi] for qi in subq_indices)
-            if best_rel < top1_rel * margin_ratio and not covers_new_subq:
+            covers_new = any(qi not in covered_qs and best_doc in per_q_top_docs[qi] for qi in subq_indices)
+            if best_rel < top1_rel * margin_ratio and not covers_new:
                 continue
-
-        if embeddings_by_id is not None and best_doc in embeddings_by_id and selected_ids:
-            v_cur = embeddings_by_id[best_doc]
-            max_sim = max(float(np.dot(v_cur, embeddings_by_id[sid])) for sid in selected_ids if sid in embeddings_by_id)
-            if max_sim >= redundancy_cosine_threshold and len(selected_ids) >= target_min:
-                dropped_redundant.append(best_doc)
-                continue
-
+        if len(selected_ids) >= target_min and _is_redundant_doc(
+            best_doc, selected_ids, embeddings_by_id, redundancy_cosine_threshold
+        ):
+            dropped_redundant.append(best_doc)
+            continue
         selected_ids.append(best_doc)
         selected_scores.append(round(best_rel, 6))
-        for qi in subq_indices:
-            if best_doc in per_q_top_docs[qi]:
-                covered_qs.add(qi)
+        covered_qs.update(qi for qi in subq_indices if best_doc in per_q_top_docs[qi])
 
     if not selected_ids and ranked_pool:
         selected_ids.append(ranked_pool[0][0])

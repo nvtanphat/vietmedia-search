@@ -3,8 +3,10 @@
 Starts real PostgreSQL 16, Redis, Qdrant v1.12.4, MinIO RELEASE.2024-12-18T13-15-44Z,
 uvicorn ai-service (sole GPU owner), uvicorn api (CPU), celery worker-cpu, and celery beat.
 """
+
 from __future__ import annotations
 
+import contextlib
 import os
 import shutil
 import socket
@@ -19,8 +21,17 @@ QDRANT_URL = "https://github.com/qdrant/qdrant/releases/download/v1.12.4/qdrant-
 MINIO_URL = "https://github.com/minio/minio/releases/download/RELEASE.2024-12-18T13-15-44Z/minio.linux-amd64.RELEASE.2024-12-18T13-15-44Z"
 
 
-def run_cmd(cmd: list[str], *, input_text: str | None = None, env: dict[str, str] | None = None, cwd: Path | None = None, timeout: int = 180) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(cmd, input=input_text, env=env, cwd=str(cwd) if cwd else None, capture_output=True, text=True, timeout=timeout)
+def run_cmd(
+    cmd: list[str],
+    *,
+    input_text: str | None = None,
+    env: dict[str, str] | None = None,
+    cwd: Path | None = None,
+    timeout: int = 180,
+) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        cmd, input=input_text, env=env, cwd=str(cwd) if cwd else None, capture_output=True, text=True, timeout=timeout
+    )
 
 
 def wait_http(url: str, timeout_s: float = 60.0) -> bool:
@@ -45,7 +56,9 @@ def port_open(port: int) -> bool:
 
 def nvidia_smi_mb() -> tuple[float, float]:
     """Return (used_mb, total_mb) for GPU 0 via nvidia-smi."""
-    p = run_cmd(["nvidia-smi", "--id=0", "--query-gpu=memory.used,memory.total", "--format=csv,noheader,nounits"], timeout=10)
+    p = run_cmd(
+        ["nvidia-smi", "--id=0", "--query-gpu=memory.used,memory.total", "--format=csv,noheader,nounits"], timeout=10
+    )
     if p.returncode != 0 or not p.stdout.strip():
         return 0.0, 0.0
     used_s, total_s = [x.strip() for x in p.stdout.strip().splitlines()[0].split(",")[:2]]
@@ -65,7 +78,10 @@ class NativeStack:
 
     def install_infra_and_deps(self) -> dict[str, Any]:
         run_cmd(["apt-get", "update", "-qq"], timeout=120)
-        r_apt = run_cmd(["bash", "-lc", "DEBIAN_FRONTEND=noninteractive apt-get install -y -qq postgresql redis-server"], timeout=180)
+        r_apt = run_cmd(
+            ["bash", "-lc", "DEBIAN_FRONTEND=noninteractive apt-get install -y -qq postgresql redis-server"],
+            timeout=180,
+        )
         if r_apt.returncode != 0:
             raise RuntimeError(f"apt install postgres/redis failed: {r_apt.stderr[-400:]}")
         self.pg_ctl = shutil.which("pg_ctl") or str(next(Path("/usr/lib/postgresql").glob("*/bin/pg_ctl")))
@@ -90,11 +106,28 @@ class NativeStack:
 
         # Pin qdrant-client==1.12.2 to match server v1.12.4 cleanly.
         pkgs = [
-            "transformers>=4.57.0", "bitsandbytes>=0.45.0", "accelerate>=1.0.0", "peft>=0.14.0",
-            "sentencepiece", "pillow", "opencv-python-headless", "qwen-vl-utils", "easyocr",
-            "fastapi", "uvicorn", "pydantic>=2.7", "pydantic-settings", "httpx",
-            "python-multipart", "sqlalchemy>=2.0", "alembic", "psycopg[binary]",
-            "boto3", "qdrant-client==1.12.2", "celery", "redis",
+            "transformers>=4.57.0",
+            "bitsandbytes>=0.45.0",
+            "accelerate>=1.0.0",
+            "peft>=0.14.0",
+            "sentencepiece",
+            "pillow",
+            "opencv-python-headless",
+            "qwen-vl-utils",
+            "easyocr",
+            "fastapi",
+            "uvicorn",
+            "pydantic>=2.7",
+            "pydantic-settings",
+            "httpx",
+            "python-multipart",
+            "sqlalchemy>=2.0",
+            "alembic",
+            "psycopg[binary]",
+            "boto3",
+            "qdrant-client==1.12.2",
+            "celery",
+            "redis",
         ]
         r_pip = run_cmd([sys.executable, "-m", "pip", "install", "-q", *pkgs], timeout=300)
         if r_pip.returncode != 0:
@@ -102,7 +135,9 @@ class NativeStack:
         run_cmd([sys.executable, "-m", "pip", "uninstall", "-y", "-q", "torchao"], timeout=60)
         return {"pg_ctl": self.pg_ctl, "qdrant_bin": str(qd_dir / "qdrant"), "minio_bin": str(mn_dir / "minio")}
 
-    def _spawn(self, name: str, cmd: list[str], *, env: dict[str, str] | None = None, cwd: Path | None = None) -> subprocess.Popen[Any]:
+    def _spawn(
+        self, name: str, cmd: list[str], *, env: dict[str, str] | None = None, cwd: Path | None = None
+    ) -> subprocess.Popen[Any]:
         lf = (self.log_dir / f"{name}.log").open("w", encoding="utf-8")
         p = subprocess.Popen(cmd, env=env, cwd=str(cwd) if cwd else None, stdout=lf, stderr=subprocess.STDOUT)
         self.procs[name] = p
@@ -120,14 +155,31 @@ class NativeStack:
             shutil.rmtree(pg_dir, ignore_errors=True)
         pg_dir.mkdir(parents=True)
         run_cmd(["chown", "-R", "postgres:postgres", str(pg_dir)])
-        r_init = run_cmd(["su", "-s", "/bin/bash", "postgres", "-c", f"{self.initdb} -D /tmp/vms_pg --auth=trust -U postgres"], timeout=60)
+        r_init = run_cmd(
+            ["su", "-s", "/bin/bash", "postgres", "-c", f"{self.initdb} -D /tmp/vms_pg --auth=trust -U postgres"],
+            timeout=60,
+        )
         if r_init.returncode != 0:
             raise RuntimeError(f"postgres initdb failed: {r_init.stderr[-400:]}")
-        r_start = run_cmd(["su", "-s", "/bin/bash", "postgres", "-c", f"{self.pg_ctl} -D /tmp/vms_pg -l /tmp/vms_pg/postgres.log -o '-p 5432 -h 127.0.0.1' start"], timeout=30)
+        r_start = run_cmd(
+            [
+                "su",
+                "-s",
+                "/bin/bash",
+                "postgres",
+                "-c",
+                f"{self.pg_ctl} -D /tmp/vms_pg -l /tmp/vms_pg/postgres.log -o '-p 5432 -h 127.0.0.1' start",
+            ],
+            timeout=30,
+        )
         if r_start.returncode != 0:
             raise RuntimeError(f"postgres start failed: {r_start.stderr[-400:]}")
         sql = "CREATE USER vietmedia WITH PASSWORD 'vietmedia' SUPERUSER;\nCREATE DATABASE vietmedia OWNER vietmedia;\n"
-        r_sql = run_cmd(["su", "-s", "/bin/bash", "postgres", "-c", "psql -h 127.0.0.1 -U postgres -v ON_ERROR_STOP=1"], input_text=sql, timeout=20)
+        r_sql = run_cmd(
+            ["su", "-s", "/bin/bash", "postgres", "-c", "psql -h 127.0.0.1 -U postgres -v ON_ERROR_STOP=1"],
+            input_text=sql,
+            timeout=20,
+        )
         pg_ok = r_sql.returncode == 0 and port_open(5432)
 
         # 3. Qdrant v1.12.4
@@ -137,18 +189,45 @@ class NativeStack:
         # 4. MinIO
         mn_data = Path("/tmp/vms_minio_data")
         mn_data.mkdir(parents=True, exist_ok=True)
-        env_m = {**os.environ, "MINIO_ROOT_USER": self.base_env["VMS_S3_ACCESS_KEY"], "MINIO_ROOT_PASSWORD": self.base_env["VMS_S3_SECRET_KEY"]}
-        self._spawn("minio", ["/tmp/vms_minio/minio", "server", str(mn_data), "--address", "127.0.0.1:9000", "--console-address", "127.0.0.1:9001"], env=env_m)
+        env_m = {
+            **os.environ,
+            "MINIO_ROOT_USER": self.base_env["VMS_S3_ACCESS_KEY"],
+            "MINIO_ROOT_PASSWORD": self.base_env["VMS_S3_SECRET_KEY"],
+        }
+        self._spawn(
+            "minio",
+            [
+                "/tmp/vms_minio/minio",
+                "server",
+                str(mn_data),
+                "--address",
+                "127.0.0.1:9000",
+                "--console-address",
+                "127.0.0.1:9001",
+            ],
+            env=env_m,
+        )
         minio_ok = wait_http("http://127.0.0.1:9000/minio/health/live", 30.0)
         if minio_ok:
             import boto3
 
-            s3 = boto3.client("s3", endpoint_url=self.base_env["VMS_S3_ENDPOINT_URL"], aws_access_key_id=self.base_env["VMS_S3_ACCESS_KEY"], aws_secret_access_key=self.base_env["VMS_S3_SECRET_KEY"], region_name="us-east-1")
+            s3 = boto3.client(
+                "s3",
+                endpoint_url=self.base_env["VMS_S3_ENDPOINT_URL"],
+                aws_access_key_id=self.base_env["VMS_S3_ACCESS_KEY"],
+                aws_secret_access_key=self.base_env["VMS_S3_SECRET_KEY"],
+                region_name="us-east-1",
+            )
             s3.create_bucket(Bucket=self.base_env["VMS_S3_BUCKET"])
         return {"redis": redis_ok, "postgres": pg_ok, "qdrant": qdrant_ok, "minio": minio_ok}
 
     def run_migrations(self) -> bool:
-        r = run_cmd(["alembic", "-c", "apps/api/migrations/alembic.ini", "upgrade", "head"], env=self.base_env, cwd=self.work_root, timeout=60)
+        r = run_cmd(
+            ["alembic", "-c", "apps/api/migrations/alembic.ini", "upgrade", "head"],
+            env=self.base_env,
+            cwd=self.work_root,
+            timeout=60,
+        )
         if r.returncode != 0:
             raise RuntimeError(f"Alembic migration failed: {r.stderr[-500:]}")
         return True
@@ -161,18 +240,89 @@ class NativeStack:
             "VMS_AI_VERIFY_ADAPTER_FILES": "true",
             "VMS_AI_PRELOAD_MODELS": "true",
         }
-        self._spawn("ai_service", [sys.executable, "-m", "uvicorn", "src.vietmedia.serving.app:get_serving_app", "--factory", "--host", "127.0.0.1", "--port", "8100"], env=env, cwd=self.work_root)
+        self._spawn(
+            "ai_service",
+            [
+                sys.executable,
+                "-m",
+                "uvicorn",
+                "src.vietmedia.serving.app:get_serving_app",
+                "--factory",
+                "--host",
+                "127.0.0.1",
+                "--port",
+                "8100",
+            ],
+            env=env,
+            cwd=self.work_root,
+        )
         return wait_http("http://127.0.0.1:8100/health/live", 420.0)
 
     def start_api(self) -> bool:
-        env = {**self.base_env, "CUDA_VISIBLE_DEVICES": "", "VMS_AI_ENABLE_LOCAL_LOAD": "false", "VMS_AI_SERVICE_URL": "http://127.0.0.1:8100"}
-        self._spawn("api", [sys.executable, "-m", "uvicorn", "apps.api.main:get_app", "--factory", "--host", "127.0.0.1", "--port", "8000"], env=env, cwd=self.work_root)
+        env = {
+            **self.base_env,
+            "CUDA_VISIBLE_DEVICES": "",
+            "VMS_AI_ENABLE_LOCAL_LOAD": "false",
+            "VMS_AI_SERVICE_URL": "http://127.0.0.1:8100",
+        }
+        self._spawn(
+            "api",
+            [
+                sys.executable,
+                "-m",
+                "uvicorn",
+                "apps.api.main:get_app",
+                "--factory",
+                "--host",
+                "127.0.0.1",
+                "--port",
+                "8000",
+            ],
+            env=env,
+            cwd=self.work_root,
+        )
         return wait_http("http://127.0.0.1:8000/health/live", 45.0)
 
     def start_worker_and_beat(self) -> None:
-        env = {**self.base_env, "CUDA_VISIBLE_DEVICES": "", "VMS_AI_ENABLE_LOCAL_LOAD": "false", "VMS_AI_SERVICE_URL": "http://127.0.0.1:8100"}
-        self._spawn("worker_cpu", [sys.executable, "-m", "celery", "-A", "apps.worker.celery_app:celery_app", "worker", "-Q", "cpu", "--concurrency=1", "--loglevel=INFO"], env=env, cwd=self.work_root)
-        self._spawn("beat", [sys.executable, "-m", "celery", "-A", "apps.worker.celery_app:celery_app", "beat", "--loglevel=INFO", "-s", "/tmp/celerybeat-schedule"], env=env, cwd=self.work_root)
+        env = {
+            **self.base_env,
+            "CUDA_VISIBLE_DEVICES": "",
+            "VMS_AI_ENABLE_LOCAL_LOAD": "false",
+            "VMS_AI_SERVICE_URL": "http://127.0.0.1:8100",
+        }
+        self._spawn(
+            "worker_cpu",
+            [
+                sys.executable,
+                "-m",
+                "celery",
+                "-A",
+                "apps.worker.celery_app:celery_app",
+                "worker",
+                "-Q",
+                "cpu",
+                "--concurrency=1",
+                "--loglevel=INFO",
+            ],
+            env=env,
+            cwd=self.work_root,
+        )
+        self._spawn(
+            "beat",
+            [
+                sys.executable,
+                "-m",
+                "celery",
+                "-A",
+                "apps.worker.celery_app:celery_app",
+                "beat",
+                "--loglevel=INFO",
+                "-s",
+                "/tmp/celerybeat-schedule",
+            ],
+            env=env,
+            cwd=self.work_root,
+        )
         time.sleep(3.0)
 
     def stop_process(self, name: str, timeout_s: float = 10.0) -> None:
@@ -182,12 +332,12 @@ class NativeStack:
         try:
             p.terminate()
             p.wait(timeout=timeout_s)
-        except Exception:
+        except (OSError, subprocess.TimeoutExpired):
             try:
                 p.kill()
                 p.wait(timeout=3.0)
-            except Exception:
-                pass
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                print(f"[native] failed to reap process {name}: {exc}", flush=True)
 
     def restart_api(self) -> bool:
         self.stop_process("api")
@@ -198,10 +348,11 @@ class NativeStack:
         for name in ("beat", "worker_cpu", "api", "ai_service", "minio", "qdrant", "redis"):
             self.stop_process(name)
         if self.pg_ctl:
-            run_cmd(["su", "-s", "/bin/bash", "postgres", "-c", f"{self.pg_ctl} -D /tmp/vms_pg -m immediate stop"], timeout=15)
+            run_cmd(
+                ["su", "-s", "/bin/bash", "postgres", "-c", f"{self.pg_ctl} -D /tmp/vms_pg -m immediate stop"],
+                timeout=15,
+            )
         pg_log = Path("/tmp/vms_pg/postgres.log")
         if pg_log.is_file():
-            try:
+            with contextlib.suppress(OSError):
                 shutil.copy2(pg_log, self.log_dir / "postgres.log")
-            except OSError:
-                pass

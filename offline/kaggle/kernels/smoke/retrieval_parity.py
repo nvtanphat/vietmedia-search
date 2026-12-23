@@ -5,6 +5,7 @@ Verifies:
 2. Output text and image embeddings match direct PeftModel evaluation (min cosine >= 0.9999 for fp32).
 3. Base R0 vs LoRA embeddings diverge meaningfully (proves adapter weights are genuinely active).
 """
+
 from __future__ import annotations
 
 import json
@@ -17,8 +18,8 @@ from pathlib import Path
 
 import numpy as np
 
-from src.vietmedia.config import LoRAAdapterSpec, RetrievalConfig
 from offline.evaluation import sha256_file
+from src.vietmedia.config import LoRAAdapterSpec, RetrievalConfig
 from src.vietmedia.retrieval import SiglipRetrievalEncoder
 
 MODEL_ID = "google/siglip2-so400m-patch14-384"
@@ -40,7 +41,20 @@ def main() -> None:
     out.mkdir(parents=True, exist_ok=True)
     expected_sha = os.environ["VMS_EXPECTED_ADAPTER_SHA256"].strip()
 
-    subprocess.run([sys.executable, "-m", "pip", "install", "-q", "transformers>=4.49.0", "peft>=0.14.0", "sentencepiece", "pillow"], check=True)
+    subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pip",
+            "install",
+            "-q",
+            "transformers>=4.49.0",
+            "peft>=0.14.0",
+            "sentencepiece",
+            "pillow",
+        ],
+        check=True,
+    )
     subprocess.run([sys.executable, "-m", "pip", "uninstall", "-y", "-q", "torchao"], check=False)
     from PIL import Image
 
@@ -59,7 +73,13 @@ def main() -> None:
 
         spec = LoRAAdapterSpec(path=str(adapter_path), sha256=expected_sha, base_model_id=MODEL_ID)
         enc_base = SiglipRetrievalEncoder(
-            RetrievalConfig(model_id=MODEL_ID, model_revision=MODEL_REV, processor_revision=MODEL_REV, precision="float16", adapter=None),
+            RetrievalConfig(
+                model_id=MODEL_ID,
+                model_revision=MODEL_REV,
+                processor_revision=MODEL_REV,
+                precision="float16",
+                adapter=None,
+            ),
             device="cuda",
         )
         enc_base.load()
@@ -68,7 +88,13 @@ def main() -> None:
         enc_base.unload()
 
         enc_fp16 = SiglipRetrievalEncoder(
-            RetrievalConfig(model_id=MODEL_ID, model_revision=MODEL_REV, processor_revision=MODEL_REV, precision="float16", adapter=spec),
+            RetrievalConfig(
+                model_id=MODEL_ID,
+                model_revision=MODEL_REV,
+                processor_revision=MODEL_REV,
+                precision="float16",
+                adapter=spec,
+            ),
             device="cuda",
         )
         enc_fp16.load()
@@ -78,7 +104,13 @@ def main() -> None:
         enc_fp16.unload()
 
         enc_fp32 = SiglipRetrievalEncoder(
-            RetrievalConfig(model_id=MODEL_ID, model_revision=MODEL_REV, processor_revision=MODEL_REV, precision="float32", adapter=spec),
+            RetrievalConfig(
+                model_id=MODEL_ID,
+                model_revision=MODEL_REV,
+                processor_revision=MODEL_REV,
+                precision="float32",
+                adapter=spec,
+            ),
             device="cuda",
         )
         enc_fp32.load()

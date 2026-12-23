@@ -1,4 +1,5 @@
 """Regression tests for validation engineering, GT-free RAG primitives, and honest gate aggregation."""
+
 from __future__ import annotations
 
 import json
@@ -113,7 +114,9 @@ class TestValidationAndRag(unittest.TestCase):
         self.assertEqual(aggregate_gate_status([gate("a", None, None, 0.9)]), "NOT_EVALUATED")
         mixed = [gate("ok", True, 1.0, 0.99), gate("missing", None, None, 0.90)]
         self.assertEqual(aggregate_gate_status(mixed, require_all_evaluated=True), "NOT_EVALUATED")
-        self.assertEqual(aggregate_gate_status(mixed + [gate("bad", False, 0.5, 0.9)], require_all_evaluated=True), "FAIL")
+        self.assertEqual(
+            aggregate_gate_status(mixed + [gate("bad", False, 0.5, 0.9)], require_all_evaluated=True), "FAIL"
+        )
         self.assertEqual(aggregate_gate_status([gate("a", True, 1.0, 0.9)], require_all_evaluated=True), "PASS")
 
     def test_hybrid_rrf_and_adaptive_selection_are_gt_free(self) -> None:
@@ -153,8 +156,28 @@ class TestValidationAndRag(unittest.TestCase):
         self.assertEqual(parse_verification_label("CONTRADICTED"), "contradicted")
         self.assertEqual(parse_verification_label("SUPPORTED"), "supported")
 
-        pos = [{"top1_visual": 0.4, "visual_margin": 0.1, "ocr_overlap": 0.9, "bm25_top1": 8.0, "sufficiency_label": "sufficient", "verification_label": "supported"} for _ in range(10)]
-        neg = [{"top1_visual": 0.1, "visual_margin": 0.0, "ocr_overlap": 0.0, "bm25_top1": 0.5, "sufficiency_label": "insufficient", "verification_label": "insufficient"} for _ in range(10)]
+        pos = [
+            {
+                "top1_visual": 0.4,
+                "visual_margin": 0.1,
+                "ocr_overlap": 0.9,
+                "bm25_top1": 8.0,
+                "sufficiency_label": "sufficient",
+                "verification_label": "supported",
+            }
+            for _ in range(10)
+        ]
+        neg = [
+            {
+                "top1_visual": 0.1,
+                "visual_margin": 0.0,
+                "ocr_overlap": 0.0,
+                "bm25_top1": 0.5,
+                "sufficiency_label": "insufficient",
+                "verification_label": "insufficient",
+            }
+            for _ in range(10)
+        ]
         pol = SelectiveAnswerPolicy.fit_logistic_calibrated(pos + neg, [1] * 10 + [0] * 10)
         ok_p, score_p = pol.should_answer(pos[0])
         ok_n, score_n = pol.should_answer(neg[0])
@@ -166,12 +189,38 @@ class TestValidationAndRag(unittest.TestCase):
         self.assertAlmostEqual(rc["aurc"], 5.0 / 24.0, places=4)
 
     def test_error_taxonomy_and_paired_bootstrap(self) -> None:
-        self.assertEqual(classify_rag_error(kind="single", gt_set={"a"}, supplied_set={"b"}, status="answered", anls=0.0), "retrieval_miss")
-        self.assertEqual(classify_rag_error(kind="multi", gt_set={"a", "b"}, supplied_set={"a", "c"}, status="answered", anls=0.3), "partial_evidence")
-        self.assertEqual(classify_rag_error(kind="single", gt_set={"a"}, supplied_set={"a", "b"}, status="answered", anls=0.0, oracle_anls=1.0), "irrelevant_evidence")
-        self.assertEqual(classify_rag_error(kind="single", gt_set={"a"}, supplied_set={"a"}, status="answered", anls=0.0, oracle_anls=0.0), "reader_error")
-        self.assertEqual(classify_rag_error(kind="multi", gt_set={"a", "b"}, supplied_set={"a", "b"}, status="answered", anls=0.2, oracle_anls=0.2), "cross_image_reasoning")
-        self.assertEqual(classify_rag_error(kind="single", gt_set={"a"}, supplied_set={"a"}, status="insufficient_evidence", anls=0.0), "false_abstention")
+        self.assertEqual(
+            classify_rag_error(kind="single", gt_set={"a"}, supplied_set={"b"}, status="answered", anls=0.0),
+            "retrieval_miss",
+        )
+        self.assertEqual(
+            classify_rag_error(kind="multi", gt_set={"a", "b"}, supplied_set={"a", "c"}, status="answered", anls=0.3),
+            "partial_evidence",
+        )
+        self.assertEqual(
+            classify_rag_error(
+                kind="single", gt_set={"a"}, supplied_set={"a", "b"}, status="answered", anls=0.0, oracle_anls=1.0
+            ),
+            "irrelevant_evidence",
+        )
+        self.assertEqual(
+            classify_rag_error(
+                kind="single", gt_set={"a"}, supplied_set={"a"}, status="answered", anls=0.0, oracle_anls=0.0
+            ),
+            "reader_error",
+        )
+        self.assertEqual(
+            classify_rag_error(
+                kind="multi", gt_set={"a", "b"}, supplied_set={"a", "b"}, status="answered", anls=0.2, oracle_anls=0.2
+            ),
+            "cross_image_reasoning",
+        )
+        self.assertEqual(
+            classify_rag_error(
+                kind="single", gt_set={"a"}, supplied_set={"a"}, status="insufficient_evidence", anls=0.0
+            ),
+            "false_abstention",
+        )
 
         ci = compute_paired_bootstrap_ci([0.8, 0.9, 0.7, 1.0], [0.5, 0.6, 0.7, 0.8], seed=42)
         self.assertGreater(ci["mean_delta"], 0.0)

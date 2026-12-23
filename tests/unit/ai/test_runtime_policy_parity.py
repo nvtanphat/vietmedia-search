@@ -1,4 +1,5 @@
 """Regression tests for RuntimePolicy, exact token-estimation contract, and un-hardcoded RAG parity."""
+
 from __future__ import annotations
 
 import hashlib
@@ -113,10 +114,38 @@ class RuntimePolicyParityTests(unittest.TestCase):
 
     def test_selective_fast_feature_subset_fitting(self) -> None:
         sigs = [
-            {"top1_visual": 0.9, "visual_margin": 0.2, "ocr_overlap": 0.8, "bm25_top1": 8.0, "mean_logprob": -0.05, "source_coverage": 0.5},
-            {"top1_visual": 0.8, "visual_margin": 0.1, "ocr_overlap": 0.7, "bm25_top1": 6.0, "mean_logprob": -0.1, "source_coverage": 1.0},
-            {"top1_visual": 0.1, "visual_margin": 0.0, "ocr_overlap": 0.0, "bm25_top1": 0.0, "mean_logprob": -0.9, "source_coverage": 0.5},
-            {"top1_visual": 0.2, "visual_margin": 0.01, "ocr_overlap": 0.0, "bm25_top1": 0.2, "mean_logprob": -0.8, "source_coverage": 0.5},
+            {
+                "top1_visual": 0.9,
+                "visual_margin": 0.2,
+                "ocr_overlap": 0.8,
+                "bm25_top1": 8.0,
+                "mean_logprob": -0.05,
+                "source_coverage": 0.5,
+            },
+            {
+                "top1_visual": 0.8,
+                "visual_margin": 0.1,
+                "ocr_overlap": 0.7,
+                "bm25_top1": 6.0,
+                "mean_logprob": -0.1,
+                "source_coverage": 1.0,
+            },
+            {
+                "top1_visual": 0.1,
+                "visual_margin": 0.0,
+                "ocr_overlap": 0.0,
+                "bm25_top1": 0.0,
+                "mean_logprob": -0.9,
+                "source_coverage": 0.5,
+            },
+            {
+                "top1_visual": 0.2,
+                "visual_margin": 0.01,
+                "ocr_overlap": 0.0,
+                "bm25_top1": 0.2,
+                "mean_logprob": -0.8,
+                "source_coverage": 0.5,
+            },
         ]
         pol = SelectiveAnswerPolicy.fit_logistic_calibrated(
             sigs,
@@ -144,13 +173,28 @@ class RuntimePolicyParityTests(unittest.TestCase):
         self.assertEqual([c.source_id for c in rel_aw], ["a.png", "b.png", "c.png"])
 
         items = [
-            {"question_id": "q1", "kind": "single", "answer": "50%", "answer_source": "image-span", "image_paths": ["a.png"]},
-            {"question_id": "q2", "kind": "single", "answer": "tăng", "answer_source": "non-extractive", "image_paths": ["z.png"]},
+            {
+                "question_id": "q1",
+                "kind": "single",
+                "answer": "50%",
+                "answer_source": "image-span",
+                "image_paths": ["a.png"],
+            },
+            {
+                "question_id": "q2",
+                "kind": "single",
+                "answer": "tăng",
+                "answer_source": "non-extractive",
+                "image_paths": ["z.png"],
+            },
         ]
         cf = attribute_counterfactual_gaps(
             items,
             oracle_preds=[{"anls": 1.0}, {"anls": 1.0}],
-            rag_preds=[{"anls": 0.2, "token_f1": 0.1, "supplied_images": ["a.png", "b.png"]}, {"anls": 0.0, "token_f1": 0.0, "supplied_images": ["a.png"]}],
+            rag_preds=[
+                {"anls": 0.2, "token_f1": 0.1, "supplied_images": ["a.png", "b.png"]},
+                {"anls": 0.0, "token_f1": 0.0, "supplied_images": ["a.png"]},
+            ],
             rel_only_preds=[{"anls": 1.0}, {"anls": 0.0}],
         )
         self.assertEqual(cf["cause_by_qid"]["q1"], "distractor_interference")
@@ -158,11 +202,13 @@ class RuntimePolicyParityTests(unittest.TestCase):
         self.assertAlmostEqual(cf["total_oracle_to_rag_gap"], -0.9, places=3)
 
     def test_independent_sustainable_rps_calculation(self) -> None:
-        rps = compute_independent_sustainable_rps({
-            "retrieval_text_uncached": {"avg_ms": 40.0},
-            "qa_single_1img": {"latency": {"avg_ms": 3500.0}},
-            "qa_multi_2img": {"latency": {"avg_ms": 4500.0}},
-        })
+        rps = compute_independent_sustainable_rps(
+            {
+                "retrieval_text_uncached": {"avg_ms": 40.0},
+                "qa_single_1img": {"latency": {"avg_ms": 3500.0}},
+                "qa_multi_2img": {"latency": {"avg_ms": 4500.0}},
+            }
+        )
         self.assertGreater(rps, 0.30)
         self.assertLess(rps, 0.40)
 
@@ -245,7 +291,9 @@ class RuntimePolicyParityTests(unittest.TestCase):
         self.assertAlmostEqual(resp.mean_logprob or 0.0, -0.1234, places=4)
 
     def test_clean_ocr_bm25_parity_and_bm25_visual_signals_and_e2e_latency(self) -> None:
-        engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool, future=True)
+        engine = create_engine(
+            "sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool, future=True
+        )
         Base.metadata.create_all(engine)
         Session = sessionmaker(bind=engine, autoflush=False, autocommit=False, expire_on_commit=False)
 
@@ -271,6 +319,7 @@ class RuntimePolicyParityTests(unittest.TestCase):
                 embedding_dim = 4
                 lock_spec = lock
                 runtime_policy = rp
+                effective_qa_config = lock.qa
 
                 def encode_query_text(self, q: str):
                     return np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float32), False
@@ -287,17 +336,51 @@ class RuntimePolicyParityTests(unittest.TestCase):
 
                 def evaluate_selective_gate(self, **kwargs):
                     captured_sel_kwargs.update(kwargs)
-                    return {"enabled": True, "should_answer": True, "score": 0.91, "threshold": 0.7755, "verify_latency_ms": 120.5}
+                    return {
+                        "enabled": True,
+                        "should_answer": True,
+                        "score": 0.91,
+                        "threshold": 0.7755,
+                        "verify_latency_ms": 120.5,
+                    }
 
             class _Qdrant:
                 def search_vectors(self, **kwargs):
                     return [
-                        {"point_id": "pt1", "score": 0.82, "payload": {"workspace_id": "ws1", "asset_id": "a1", "segment_id": "s1"}},
-                        {"point_id": "pt2", "score": 0.61, "payload": {"workspace_id": "ws1", "asset_id": "a2", "segment_id": "s2"}},
+                        {
+                            "point_id": "pt1",
+                            "score": 0.82,
+                            "payload": {"workspace_id": "ws1", "asset_id": "a1", "segment_id": "s1"},
+                        },
+                        {
+                            "point_id": "pt2",
+                            "score": 0.61,
+                            "payload": {"workspace_id": "ws1", "asset_id": "a2", "segment_id": "s2"},
+                        },
                     ]
 
-            clean_a = format_ocr_context([{"text": "Doanh thu quý 1 tăng 15%", "confidence": 0.9, "polygon": [[0, 0], [10, 0], [10, 10], [0, 10]]}], source_image_id=None, min_confidence=0.25)
-            clean_b = format_ocr_context([{"text": "Thời tiết hôm nay nắng đẹp", "confidence": 0.9, "polygon": [[0, 0], [10, 0], [10, 10], [0, 10]]}], source_image_id=None, min_confidence=0.25)
+            clean_a = format_ocr_context(
+                [
+                    {
+                        "text": "Doanh thu quý 1 tăng 15%",
+                        "confidence": 0.9,
+                        "polygon": [[0, 0], [10, 0], [10, 10], [0, 10]],
+                    }
+                ],
+                source_image_id=None,
+                min_confidence=0.25,
+            )
+            clean_b = format_ocr_context(
+                [
+                    {
+                        "text": "Thời tiết hôm nay nắng đẹp",
+                        "confidence": 0.9,
+                        "polygon": [[0, 0], [10, 0], [10, 10], [0, 10]],
+                    }
+                ],
+                source_image_id=None,
+                min_confidence=0.25,
+            )
             self.assertFalse(clean_a.startswith("["))
 
             with Session() as db:
@@ -305,24 +388,89 @@ class RuntimePolicyParityTests(unittest.TestCase):
                     ("a1", "s1", "pt1", "chart_alpha.png", clean_a, "thời tiết"),
                     ("a2", "s2", "pt2", "doanh_thu_quy_1_tang_15.png", clean_b, "doanh thu quý 1 tăng 15%"),
                 ]:
-                    db.add(Asset(id=aid, workspace_id="ws1", kind="image", filename=fname, status="READY", active_generation="g_test000000000000"))
-                    db.add(AssetVersion(id=f"v_{aid}", asset_id=aid, blob_key=f"{aid}.png", mime="image/png", bytes=10, sha256="0" * 64))
-                    db.add(Segment(id=sid, asset_version_id=f"v_{aid}", generation="g_test000000000000", kind="image", thumbnail_key=f"{aid}.png", feature_state="ready"))
-                    db.add(EmbeddingRef(segment_id=sid, generation="g_test000000000000", vector_name=QdrantStore.VECTOR_NAME, point_id=pid, embedding_hash="1" * 64))
-                    db.add(Artifact(segment_id=sid, modality="ocr", text_content=ocr_txt, confidence=0.9, producer_version="easyocr-vi", source_hash="0" * 64))
-                    db.add(Artifact(segment_id=sid, modality="caption", text_content=cap_txt, confidence=0.9, producer_version="cap", source_hash="0" * 64))
+                    db.add(
+                        Asset(
+                            id=aid,
+                            workspace_id="ws1",
+                            kind="image",
+                            filename=fname,
+                            status="READY",
+                            active_generation="g_test000000000000",
+                        )
+                    )
+                    db.add(
+                        AssetVersion(
+                            id=f"v_{aid}",
+                            asset_id=aid,
+                            blob_key=f"{aid}.png",
+                            mime="image/png",
+                            bytes=10,
+                            sha256="0" * 64,
+                        )
+                    )
+                    db.add(
+                        Segment(
+                            id=sid,
+                            asset_version_id=f"v_{aid}",
+                            generation="g_test000000000000",
+                            kind="image",
+                            thumbnail_key=f"{aid}.png",
+                            feature_state="ready",
+                        )
+                    )
+                    db.add(
+                        EmbeddingRef(
+                            segment_id=sid,
+                            generation="g_test000000000000",
+                            vector_name=QdrantStore.VECTOR_NAME,
+                            point_id=pid,
+                            embedding_hash="1" * 64,
+                        )
+                    )
+                    db.add(
+                        Artifact(
+                            segment_id=sid,
+                            modality="ocr",
+                            text_content=ocr_txt,
+                            confidence=0.9,
+                            producer_version="easyocr-vi",
+                            source_hash="0" * 64,
+                        )
+                    )
+                    db.add(
+                        Artifact(
+                            segment_id=sid,
+                            modality="caption",
+                            text_content=cap_txt,
+                            confidence=0.9,
+                            producer_version="cap",
+                            source_hash="0" * 64,
+                        )
+                    )
                 db.commit()
 
                 # Clean OCR-BM25 parity: must match offline build_ocr_bm25_index and ignore filename/caption!
                 offline_bm25 = build_ocr_bm25_index({"s1": clean_a, "s2": clean_b})
                 off_top = offline_bm25.search("doanh thu quý 1 tăng 15%", top_k=2)[0]
-                prod_res = execute_search(db, _MemStore(), _Qdrant(), _RT(), workspace_id="ws1", query_vi="doanh thu quý 1 tăng 15%", top_k=2, mode="bm25", lexical_only_ocr=True)
+                prod_res = execute_search(
+                    db,
+                    _MemStore(),
+                    _Qdrant(),
+                    _RT(),
+                    workspace_id="ws1",
+                    query_vi="doanh thu quý 1 tăng 15%",
+                    top_k=2,
+                    mode="bm25",
+                    lexical_only_ocr=True,
+                )
                 self.assertEqual(prod_res["results"][0]["segment_id"], off_top[0])
                 self.assertAlmostEqual(prod_res["results"][0]["ranking_score"], off_top[1], places=5)
                 self.assertEqual(prod_res["lexical_sources"], ["ocr"])
 
                 # QA end-to-end: gets real top1_visual/visual_margin, mean_logprob, and includes verify latency!
-                out = execute_grounded_qa(db, _MemStore(), _Qdrant(), _RT(), workspace_id="ws1", question_vi="doanh thu quý 1 tăng 15%")
+                out = execute_grounded_qa(
+                    db, _MemStore(), _Qdrant(), _RT(), workspace_id="ws1", question_vi="doanh thu quý 1 tăng 15%"
+                )
                 self.assertTrue(captured_qa_kwargs.get("return_logprobs"))
                 self.assertAlmostEqual(captured_sel_kwargs.get("mean_logprob") or 0.0, -0.08, places=4)
                 rsig = captured_sel_kwargs.get("retrieval_signals") or {}
@@ -378,7 +526,9 @@ class RuntimePolicyParityTests(unittest.TestCase):
         try:
             self.assertNotEqual(rt_base.active_generation, rt_pol.active_generation)
             # Default production policy keeps E0 (no unpromoted E2 default).
-            self.assertEqual(rt_pol.effective_retrieval_config.adapter.sha256, rt_base.lock_spec.retrieval.adapter.sha256)
+            self.assertEqual(
+                rt_pol.effective_retrieval_config.adapter.sha256, rt_base.lock_spec.retrieval.adapter.sha256
+            )
             self.assertEqual(rt_pol.runtime_policy.retrieval.get("mode"), "bm25")
         finally:
             rt_base.shutdown()
@@ -474,7 +624,11 @@ class RuntimePolicyParityTests(unittest.TestCase):
                 self._pol_ck = pol_ck
 
             def ready(self):
-                return True, {"status": "ok", "active_generation": self.active_generation, "runtime_policy_checksum": self._pol_ck}
+                return True, {
+                    "status": "ok",
+                    "active_generation": self.active_generation,
+                    "runtime_policy_checksum": self._pol_ck,
+                }
 
             def shutdown(self):
                 return None

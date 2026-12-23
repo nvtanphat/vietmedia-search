@@ -108,6 +108,14 @@ export interface CitationItem {
   end_ms: number | null;
 }
 
+export interface QALatencyBreakdown {
+  retrieval_ms: number;
+  media_load_ms: number;
+  qa_inference_ms: number;
+  selective_verify_ms: number;
+  total_ms: number;
+}
+
 export interface QAResponse {
   request_id: string;
   status: "answered" | "insufficient_evidence" | "refused" | "invalid_output" | "generation_error";
@@ -120,4 +128,5 @@ export interface QAResponse {
   model_version: string;
   adapter_sha256: string | null;
   latency_ms: number;
+  latency_breakdown_ms?: QALatencyBreakdown;
 }

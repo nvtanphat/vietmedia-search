@@ -1,4 +1,5 @@
 """Regression tests for strict LoRA adapter integrity, compatibility, and G4 entrypoint parity."""
+
 from __future__ import annotations
 
 import hashlib
@@ -14,7 +15,9 @@ from src.vietmedia.qa import AdapterVerificationError, Qwen3VLAdapter
 from src.vietmedia.retrieval import RetrievalAdapterError, SiglipRetrievalEncoder
 
 
-def _make_fake_adapter(dirpath: Path, base_model_id: str, weights: bytes = b"fake-safetensors-bytes") -> LoRAAdapterSpec:
+def _make_fake_adapter(
+    dirpath: Path, base_model_id: str, weights: bytes = b"fake-safetensors-bytes"
+) -> LoRAAdapterSpec:
     dirpath.mkdir(parents=True, exist_ok=True)
     wp = dirpath / "adapter_model.safetensors"
     wp.write_bytes(weights)

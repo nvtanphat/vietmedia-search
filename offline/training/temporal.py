@@ -1,4 +1,5 @@
 """Temporal pooling modules for SigLIP-2 video clip retrieval."""
+
 from __future__ import annotations
 
 from typing import Any

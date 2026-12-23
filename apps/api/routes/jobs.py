@@ -1,11 +1,12 @@
 """Job status polling and safe retry endpoints."""
+
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 
-from apps.api.schemas import JobOut
 from apps.api.db import Job, OutboxEvent, get_db
+from apps.api.schemas import JobOut
 from apps.api.services.auth import Principal, get_current_principal, require_workspace_role
 
 router = APIRouter(prefix="/v1/jobs", tags=["jobs"])
@@ -42,6 +43,16 @@ def retry_job(
     job.stage = "QUEUED"
     job.last_error = None
     event_type = "asset.delete" if job.job_type == "delete" else "asset.reindex"
-    db.add(OutboxEvent(event_type=event_type, payload={"job_id": job.id, "workspace_id": workspace_id, "asset_id": job.asset_id, "generation": job.generation}))
+    db.add(
+        OutboxEvent(
+            event_type=event_type,
+            payload={
+                "job_id": job.id,
+                "workspace_id": workspace_id,
+                "asset_id": job.asset_id,
+                "generation": job.generation,
+            },
+        )
+    )
     db.commit()
     return JobOut.from_model(job)

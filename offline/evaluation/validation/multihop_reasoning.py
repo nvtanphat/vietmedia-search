@@ -2,6 +2,7 @@
 
 Kept strictly outside production `src/vietmedia/` for offline ablation reproducibility.
 """
+
 from __future__ import annotations
 
 import ast
@@ -55,9 +56,7 @@ def build_evidence_extract_prompt(question_vi: str, evidence_ids: list[str]) -> 
         "Với MỖI ảnh, ghi đúng 1 dòng ngắn gọn trích số liệu/thông tin trực tiếp trả lời câu hỏi, "
         "hoặc ghi `KHÔNG CÓ` nếu ảnh không liên quan.\n"
         "Nếu cần tính toán số học, thêm dòng cuối: `EXPR: <biểu thức chỉ gồm số và + - * / ()>`.\n"
-        "Không bịa số. Định dạng:\n"
-        + "\n".join(f"[{eid}]: ..." for eid in evidence_ids)
-        + f"\nCâu hỏi: {question_vi}"
+        "Không bịa số. Định dạng:\n" + "\n".join(f"[{eid}]: ..." for eid in evidence_ids) + f"\nCâu hỏi: {question_vi}"
     )
 
 

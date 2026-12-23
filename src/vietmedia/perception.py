@@ -1,4 +1,5 @@
 """Video perception & derived-feature extraction (shot detection, adaptive keyframes, OCR/ASR adapters)."""
+
 from __future__ import annotations
 
 import hashlib
@@ -33,7 +34,10 @@ def compute_frame_deltas(frames: list[np.ndarray]) -> list[float]:
     for frame in frames:
         arr = np.asarray(frame, dtype=np.uint8)
         # Lightweight 16-bin per-channel histogram (pure NumPy, deterministic)
-        ch_hists = [np.histogram(arr[..., c], bins=16, range=(0, 256))[0].astype(np.float32) for c in range(min(3, arr.shape[-1]))]
+        ch_hists = [
+            np.histogram(arr[..., c], bins=16, range=(0, 256))[0].astype(np.float32)
+            for c in range(min(3, arr.shape[-1]))
+        ]
         vec = np.concatenate(ch_hists)
         total = float(vec.sum())
         hists.append(vec / total if total > 0.0 else vec)
@@ -94,7 +98,7 @@ def probe_media_metadata(media_path: Path) -> dict[str, Any]:
                 "has_audio_stream": has_audio,
             }
 
-    import cv2  # type: ignore[import-not-found]
+    import cv2
 
     cap = cv2.VideoCapture(str(media_path))
     if not cap.isOpened():
@@ -250,7 +254,8 @@ class VietnameseOCRAdapter:
     def load(self) -> None:
         if self.backend == "paddleocr":
             import inspect
-            from paddleocr import PaddleOCR  # type: ignore[import-not-found]
+
+            from paddleocr import PaddleOCR
 
             sig_params = inspect.signature(PaddleOCR.__init__).parameters
             if "show_log" in sig_params:
@@ -263,7 +268,7 @@ class VietnameseOCRAdapter:
                     kwargs["use_textline_orientation"] = True
                 self._engine = PaddleOCR(**kwargs)
         else:
-            import easyocr  # type: ignore[import-not-found]
+            import easyocr
 
             langs = ["vi", "en"] if self.lang == "vi" else [self.lang]
             self._engine = easyocr.Reader(langs, gpu=self.gpu, verbose=False)
@@ -278,7 +283,11 @@ class VietnameseOCRAdapter:
                 results = list(self._engine.predict(str(image_path)) or [])
                 spans: list[dict[str, Any]] = []
                 for res in results:
-                    data = res.json if hasattr(res, "json") and isinstance(res.json, dict) else (res if isinstance(res, dict) else {})
+                    data = (
+                        res.json
+                        if hasattr(res, "json") and isinstance(res.json, dict)
+                        else (res if isinstance(res, dict) else {})
+                    )
                     inner = data.get("res", data) if isinstance(data, dict) else {}
                     texts = inner.get("rec_texts") or getattr(res, "rec_texts", None) or []
                     scores = inner.get("rec_scores") or getattr(res, "rec_scores", None) or []
@@ -289,7 +298,10 @@ class VietnameseOCRAdapter:
                             continue
                         sc = float(scores[i]) if i < len(scores) else 0.0
                         poly_raw = polys[i] if i < len(polys) else []
-                        poly = [[round(float(pt[0]), 1), round(float(pt[1]), 1)] for pt in (poly_raw.tolist() if hasattr(poly_raw, "tolist") else poly_raw)]
+                        poly = [
+                            [round(float(pt[0]), 1), round(float(pt[1]), 1)]
+                            for pt in (poly_raw.tolist() if hasattr(poly_raw, "tolist") else poly_raw)
+                        ]
                         spans.append({"text": s_txt, "confidence": round(sc, 4), "polygon": poly})
                 return spans
             raw = self._engine.ocr(str(image_path), cls=True) or []

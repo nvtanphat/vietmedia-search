@@ -1,4 +1,5 @@
 """Unit tests for infographic retrieval multi-positive grouping, hard-negative masking, and balanced loss."""
+
 from __future__ import annotations
 
 import random
@@ -9,17 +10,19 @@ from pathlib import Path
 import numpy as np
 
 from offline.evaluation.infographic_eval import select_winner_on_dev
+from offline.training.infographic_checkpoint import interpolate_lora_state_dict
 from offline.training.infographic_data import (
     build_image_sha_canonical_map,
     build_infographic_anchors,
 )
 from offline.training.infographic_mining import (
-    assert_zero_fn_leaks,
     assemble_batch_candidates as assemble_infographic_batch_candidates,
+)
+from offline.training.infographic_mining import (
+    assert_zero_fn_leaks,
     mine_lexical_hard_negatives,
     mine_semantic_hard_negatives,
 )
-from offline.training.infographic_checkpoint import interpolate_lora_state_dict
 from offline.training.retrieval_losses import multi_positive_sigmoid_loss
 from src.vietmedia.qa import build_ocr_bm25_index
 
@@ -32,7 +35,9 @@ class InfographicRetrievalTests(unittest.TestCase):
             (root / "images/a.jpg").write_bytes(b"same-bytes")
             (root / "images/b.jpg").write_bytes(b"same-bytes")
             (root / "images/c.jpg").write_bytes(b"diff-bytes")
-            rel_to_canon, _shas, dups = build_image_sha_canonical_map(["images/a.jpg", "images/b.jpg", "images/c.jpg"], root)
+            rel_to_canon, _shas, dups = build_image_sha_canonical_map(
+                ["images/a.jpg", "images/b.jpg", "images/c.jpg"], root
+            )
             self.assertEqual(dups, [["images/a.jpg", "images/b.jpg"]])
             self.assertEqual(rel_to_canon["images/b.jpg"], "images/a.jpg")
 
@@ -55,34 +60,45 @@ class InfographicRetrievalTests(unittest.TestCase):
         anchors, _ = build_infographic_anchors(recs)
         gal = ["p1", "p2", "n1", "n2", "n3", "n4", "n5"]
         q_emb = np.array([[1.0, 0.0, 0.0]], dtype=np.float32)
-        g_emb = np.array([
-            [0.99, 0.01, 0.0],
-            [0.98, 0.02, 0.0],
-            [0.95, 0.05, 0.0],
-            [0.90, 0.10, 0.0],
-            [0.85, 0.15, 0.0],
-            [0.80, 0.20, 0.0],
-            [0.10, 0.90, 0.0],
-        ], dtype=np.float32)
+        g_emb = np.array(
+            [
+                [0.99, 0.01, 0.0],
+                [0.98, 0.02, 0.0],
+                [0.95, 0.05, 0.0],
+                [0.90, 0.10, 0.0],
+                [0.85, 0.15, 0.0],
+                [0.80, 0.20, 0.0],
+                [0.10, 0.90, 0.0],
+            ],
+            dtype=np.float32,
+        )
         sem = mine_semantic_hard_negatives(q_emb, g_emb, gal, anchors, band_start=2, band_end=4, max_per_anchor=3)
         self.assertEqual(sem[anchors[0].anchor_id], ["n2", "n3", "n4"])
 
-        bm25 = build_ocr_bm25_index({
-            "p1": "doanh thu quý 1 tăng 15%",
-            "p2": "doanh thu quý 1",
-            "n1": "doanh thu quý 1 giảm",
-            "n2": "doanh thu quý 2",
-            "n3": "quý 1 xuất khẩu",
-        })
+        bm25 = build_ocr_bm25_index(
+            {
+                "p1": "doanh thu quý 1 tăng 15%",
+                "p2": "doanh thu quý 1",
+                "n1": "doanh thu quý 1 giảm",
+                "n2": "doanh thu quý 2",
+                "n3": "quý 1 xuất khẩu",
+            }
+        )
         lex = mine_lexical_hard_negatives(bm25, anchors, band_start=1, band_end=3, max_per_anchor=3)
         chosen = set(lex[anchors[0].anchor_id])
         self.assertFalse(chosen & {"p1", "p2"})
         self.assertGreaterEqual(len(chosen), 2)
 
         cands, pos_mask, ign_mask = assemble_infographic_batch_candidates(
-            anchors, gal, random.Random(42),
-            semantic_neg_map=sem, lexical_neg_map=lex,
-            num_sem_per_anchor=2, num_lex_per_anchor=1, num_random_negs=2, max_candidates=6,
+            anchors,
+            gal,
+            random.Random(42),
+            semantic_neg_map=sem,
+            lexical_neg_map=lex,
+            num_sem_per_anchor=2,
+            num_lex_per_anchor=1,
+            num_random_negs=2,
+            max_candidates=6,
         )
         self.assertIn("p1", cands)
         self.assertIn("p2", cands)
@@ -101,8 +117,15 @@ class InfographicRetrievalTests(unittest.TestCase):
         pos_mask = torch.tensor([[1.0, 0.0], [1.0, 0.0], [0.0, 1.0], [0.0, 0.0]])
         ign_mask = torch.tensor([[0.0, 0.0], [0.0, 0.0], [0.0, 0.0], [1.0, 0.0]])
         res = multi_positive_sigmoid_loss(
-            v, t, ["a", "b", "c", "d"], ["q1", "q2"], ls, lb,
-            pos_mask_override=pos_mask, ignore_mask=ign_mask, balance_pos_neg=True,
+            v,
+            t,
+            ["a", "b", "c", "d"],
+            ["q1", "q2"],
+            ls,
+            lb,
+            pos_mask_override=pos_mask,
+            ignore_mask=ign_mask,
+            balance_pos_neg=True,
         )
         self.assertEqual(res["pos_count"], 3)
         self.assertEqual(res["neg_count"], 4)

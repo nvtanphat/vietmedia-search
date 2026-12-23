@@ -4,9 +4,11 @@ Reused identically across dev/val_300/dev_60 evaluation and locked G4 frozen QA 
 Preserves exact distinction between VietMedia ANLS and Paper ANLS, and separates
 structural citation validity from unannotated semantic claim support.
 """
+
 from __future__ import annotations
 
 import json
+import logging
 from collections import defaultdict
 from pathlib import Path
 from typing import Any
@@ -17,6 +19,36 @@ from .qa_metrics import (
     compute_paper_anls,
     compute_token_f1,
 )
+
+logger = logging.getLogger(__name__)
+
+
+def load_ocr_cache_texts(
+    input_root: Path,
+    *,
+    allowed_ids: set[str] | None = None,
+    skip_empty: bool = False,
+) -> dict[str, str]:
+    """Load merged EasyOCR cache JSON files, logging unreadable/malformed caches."""
+    merged: dict[str, str] = {}
+    for p in sorted(input_root.rglob("ocr_cache*.json")):
+        try:
+            payload = json.loads(p.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            logger.warning("skipping unreadable ocr cache %s: %s", p, exc)
+            continue
+        texts = payload.get("texts")
+        if not isinstance(texts, dict):
+            continue
+        for k, v in texts.items():
+            key = str(k)
+            val = str(v)
+            if allowed_ids is not None and key not in allowed_ids:
+                continue
+            if skip_empty and not val.strip():
+                continue
+            merged[key] = val
+    return merged
 
 
 def write_jsonl(path: Path, rows: list[dict[str, Any]]) -> None:
@@ -148,7 +180,9 @@ def evaluate_qa_with_adapter(
                 citation_reference_valid=bool(audit.citation_reference_valid) if audit else False,
                 citation_complete=bool(audit.citation_complete) if audit else False,
                 source_correct=audit.source_correct if audit else None,
-                semantic_claim_support_status=audit.semantic_claim_support_status if audit else "unannotated_not_evaluated",
+                semantic_claim_support_status=audit.semantic_claim_support_status
+                if audit
+                else "unannotated_not_evaluated",
             )
         )
     return summarize_qa_predictions(preds), preds

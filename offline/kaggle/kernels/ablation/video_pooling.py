@@ -4,6 +4,7 @@ Uses shared core src.vietmedia.retrieval and offline.evaluation.
 Benchmarks 4f/8f uniform sampling x mean/max pooling + real video-caption multi-positive loss,
 SIGROT UOT solver, and TemporalAttentionPool gradient smoke on Tesla T4.
 """
+
 from __future__ import annotations
 
 import math
@@ -43,7 +44,15 @@ SEED = 42
 
 
 def _install_deps() -> None:
-    pkgs = ["transformers>=4.49.0", "huggingface_hub>=0.27.0", "sentencepiece", "pillow", "opencv-python-headless", "pandas", "pyarrow"]
+    pkgs = [
+        "transformers>=4.49.0",
+        "huggingface_hub>=0.27.0",
+        "sentencepiece",
+        "pillow",
+        "opencv-python-headless",
+        "pandas",
+        "pyarrow",
+    ]
     subprocess.run([sys.executable, "-m", "pip", "install", "-q", *pkgs], check=True)
 
 
@@ -85,7 +94,9 @@ def main() -> None:
     normed_texts = [normalize_query_vi(t, lowercase=True) for t in ms_texts]
     t_chunks = []
     for i in range(0, len(normed_texts), 64):
-        inp = processor(text=normed_texts[i : i + 64], padding="max_length", max_length=64, truncation=True, return_tensors="pt").to(device)
+        inp = processor(
+            text=normed_texts[i : i + 64], padding="max_length", max_length=64, truncation=True, return_tensors="pt"
+        ).to(device)
         with torch.inference_mode():
             feat = unwrap_feature_tensor(model.get_text_features(**inp)).float()
             feat = torch.nn.functional.normalize(feat, p=2, dim=-1)
@@ -107,7 +118,9 @@ def main() -> None:
         frame_emb = np.concatenate(v_chunks, axis=0).reshape(len(ms_ids), num_frames, -1)
         enc_s = round(time.perf_counter() - t0, 2)
         for pool_method in ("mean", "max"):
-            clip_emb = np.stack([aggregate_frame_embeddings(frame_emb[i], method=pool_method) for i in range(len(ms_ids))])
+            clip_emb = np.stack(
+                [aggregate_frame_embeddings(frame_emb[i], method=pool_method) for i in range(len(ms_ids))]
+            )
             metrics, _ = evaluate_rankings(compute_similarity_matrix(txt_emb, clip_emb), ms_qids, ms_ids, ms_qrels)
             row = {"num_frames": num_frames, "pooling": pool_method, "encode_time_s": enc_s, **metrics}
             ablation_rows.append(row)
@@ -118,14 +131,24 @@ def main() -> None:
     vid_ids_s = ms_ids[:4]
     vid_frames = [im for cid in vid_ids_s for im in sample_uniform_frames(ms_root / cid, num_frames=4)]
     inp_vf = processor(images=vid_frames, return_tensors="pt").to(device)
-    inp_ts = processor(text=[normalize_query_vi(t, lowercase=True) for t in ms_texts[:4]], padding="max_length", max_length=64, truncation=True, return_tensors="pt").to(device)
+    inp_ts = processor(
+        text=[normalize_query_vi(t, lowercase=True) for t in ms_texts[:4]],
+        padding="max_length",
+        max_length=64,
+        truncation=True,
+        return_tensors="pt",
+    ).to(device)
     vf_emb = unwrap_feature_tensor(model.get_image_features(**inp_vf)).view(4, 4, -1)
     ts_emb = unwrap_feature_tensor(model.get_text_features(**inp_ts))
     pool = build_temporal_attention_pool(vf_emb.shape[-1]).to(device)
     clip_s = pool(vf_emb)
     smoke_text_owners = [next(iter(ms_qrels[qid])) for qid in ms_qids[:4]]
-    mp_res = multi_positive_sigmoid_loss(clip_s, ts_emb, vid_ids_s, smoke_text_owners, model.logit_scale, model.logit_bias)
-    sigrot_res = sigrot_unbalanced_ot_loss(clip_s, ts_emb, clip_s.detach(), ts_emb.detach(), eps=0.05, reg_m=0.5, max_iter=50)
+    mp_res = multi_positive_sigmoid_loss(
+        clip_s, ts_emb, vid_ids_s, smoke_text_owners, model.logit_scale, model.logit_bias
+    )
+    sigrot_res = sigrot_unbalanced_ot_loss(
+        clip_s, ts_emb, clip_s.detach(), ts_emb.detach(), eps=0.05, reg_m=0.5, max_iter=50
+    )
     loss = 0.1 * mp_res["loss"] + sigrot_res["loss"]
     if not torch.isfinite(loss):
         raise RuntimeError(f"Non-finite smoke loss: {loss.item()}")

@@ -1,4 +1,5 @@
 """Unified validated configuration, release-lock, and gate-result schemas."""
+
 from __future__ import annotations
 
 import hashlib
@@ -128,7 +129,11 @@ class QAConfig:
             raise ValueError("QA batch_size must be 1 on T4 16GB")
         if self.max_image_side < 128 or self.max_image_side > 2048:
             raise ValueError(f"max_image_side out of safe range: {self.max_image_side}")
-        if self.total_pixel_budget <= 0 or self.per_image_min_pixels <= 0 or self.per_image_max_pixels < self.per_image_min_pixels:
+        if (
+            self.total_pixel_budget <= 0
+            or self.per_image_min_pixels <= 0
+            or self.per_image_max_pixels < self.per_image_min_pixels
+        ):
             raise ValueError("Invalid dynamic resolution pixel budget parameters")
         if self.patch_multiple <= 0:
             raise ValueError("patch_multiple must be positive")
@@ -160,7 +165,9 @@ class ReleaseLock:
     def config_hash(self) -> str:
         return canonical_json_sha256(asdict(self))
 
-    def validate(self, require_locked: bool = False, verify_adapter_files: bool = False, base_dir: Path | None = None) -> None:
+    def validate(
+        self, require_locked: bool = False, verify_adapter_files: bool = False, base_dir: Path | None = None
+    ) -> None:
         if self.schema_version != SCHEMA_VERSION:
             raise ValueError(f"Unsupported ReleaseLock schema_version={self.schema_version}")
         if not self.release_id:
@@ -179,7 +186,7 @@ class ReleaseLock:
         return data
 
     @classmethod
-    def from_file(cls, path: Path) -> "ReleaseLock":
+    def from_file(cls, path: Path) -> ReleaseLock:
         if not path.is_file():
             raise FileNotFoundError(f"Release lock file not found: {path}")
         raw = json.loads(path.read_text(encoding="utf-8"))
@@ -278,9 +285,11 @@ class RuntimePolicy:
         eff_ad = self.effective_retrieval_adapter(release_lock)
         eff_sha = eff_ad.sha256 if eff_ad is not None else "base"
         tag = str(self.retrieval.get("embedding_generation_tag") or "").strip()
-        if not tag and (release_lock.retrieval.adapter is not None and eff_sha == release_lock.retrieval.adapter.sha256):
+        if not tag and (
+            release_lock.retrieval.adapter is not None and eff_sha == release_lock.retrieval.adapter.sha256
+        ):
             return f"g_{base_hash[:16]}"
-        gen_digest = hashlib.sha256(f"{base_hash}:{eff_sha}:{tag}".encode("utf-8")).hexdigest()
+        gen_digest = hashlib.sha256(f"{base_hash}:{eff_sha}:{tag}".encode()).hexdigest()
         return f"g_{gen_digest[:16]}"
 
     def validate(
@@ -306,9 +315,7 @@ class RuntimePolicy:
                     f"RuntimePolicy base_retrieval_adapter_sha256={self.base_retrieval_adapter_sha256!r} != {ret_sha!r}"
                 )
             if self.base_qa_adapter_sha256 and self.base_qa_adapter_sha256 != qa_sha:
-                raise ValueError(
-                    f"RuntimePolicy base_qa_adapter_sha256={self.base_qa_adapter_sha256!r} != {qa_sha!r}"
-                )
+                raise ValueError(f"RuntimePolicy base_qa_adapter_sha256={self.base_qa_adapter_sha256!r} != {qa_sha!r}")
             # Fail closed if effective retrieval adapter override is incomplete or mismatched.
             eff_ret = self.effective_retrieval_config(release_lock)
             eff_ret.validate(verify_adapter_files=False)
@@ -342,12 +349,10 @@ class RuntimePolicy:
             if verify_selective_checksum and stored_sha:
                 actual_sha = self.selective_checksum()
                 if actual_sha != stored_sha:
-                    raise ValueError(
-                        f"Selective policy checksum mismatch: expected {stored_sha}, got {actual_sha}"
-                    )
+                    raise ValueError(f"Selective policy checksum mismatch: expected {stored_sha}, got {actual_sha}")
 
     @classmethod
-    def from_file(cls, path: Path) -> "RuntimePolicy":
+    def from_file(cls, path: Path) -> RuntimePolicy:
         if not path.is_file():
             raise FileNotFoundError(f"Runtime policy file not found: {path}")
         raw = json.loads(path.read_text(encoding="utf-8"))
@@ -369,6 +374,7 @@ class RuntimePolicy:
 @dataclass(frozen=True)
 class GateResult:
     """Explicit separation between execution completion and quality-gate PASS/FAIL/BLOCKED."""
+
     gate: str
     status: str  # "PASS" | "FAIL" | "BLOCKED"
     execution_completed: bool

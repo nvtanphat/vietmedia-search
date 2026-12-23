@@ -4,6 +4,7 @@ Revision ID: 0002_auth_outbox_leases
 Revises: 0001_initial_schema
 Create Date: 2026-12-22
 """
+
 from __future__ import annotations
 
 import sqlalchemy as sa

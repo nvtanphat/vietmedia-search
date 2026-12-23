@@ -4,7 +4,8 @@ import { useState } from "react";
 import { Send } from "lucide-react";
 import { CitationChip } from "@/components/CitationChip";
 import { VideoPlayer } from "@/components/VideoPlayer";
-import { api, getStoredWorkspaceId } from "@/lib/api";
+import { api } from "@/lib/api";
+import { getStoredWorkspaceId } from "@/lib/storage";
 import type { AssetDetail, CitationItem, QAResponse } from "@/lib/types";
 
 export default function QAPage() {

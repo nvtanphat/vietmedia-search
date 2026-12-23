@@ -1,4 +1,5 @@
 """Unit tests for G5 backend storage helpers, point IDs, and JWT auth."""
+
 from __future__ import annotations
 
 import base64
@@ -20,6 +21,7 @@ class TestBackendServices(unittest.TestCase):
         self.assertTrue(verify_password("StrongPass!2026", hashed))
         self.assertFalse(verify_password("WrongPass!2026", hashed))
         self.assertFalse(verify_password("StrongPass!2026", "corrupt"))
+
     def test_build_object_key_ignores_raw_filename_and_validates_ext(self) -> None:
         key = build_object_key("ws-1", "asset-1", "a" * 64, "raw", "b" * 64, ".PNG")
         self.assertEqual(key, f"workspaces/ws-1/asset-1/{'a' * 16}/raw/{'b' * 24}.png")
@@ -70,9 +72,13 @@ class TestBackendServices(unittest.TestCase):
 
     def test_jwt_rejects_non_hs256_alg(self) -> None:
         header = base64.urlsafe_b64encode(json.dumps({"alg": "none", "typ": "JWT"}).encode()).rstrip(b"=").decode()
-        payload = base64.urlsafe_b64encode(
-            json.dumps({"sub": "x", "iss": "vietmedia-search", "exp": int(time.time()) + 60}).encode()
-        ).rstrip(b"=").decode()
+        payload = (
+            base64.urlsafe_b64encode(
+                json.dumps({"sub": "x", "iss": "vietmedia-search", "exp": int(time.time()) + 60}).encode()
+            )
+            .rstrip(b"=")
+            .decode()
+        )
         with self.assertRaises(HTTPException) as ctx:
             verify_jwt(f"{header}.{payload}.sig", "secret")
         self.assertEqual(ctx.exception.status_code, 401)

@@ -3,6 +3,7 @@
 All loss math executes in FP32 with autocast disabled to guarantee numerical stability
 on NVIDIA T4 (FP16 mixed precision). No silent detaches on student embeddings.
 """
+
 from __future__ import annotations
 
 from typing import Any
@@ -77,9 +78,7 @@ def multi_positive_sigmoid_loss(
 
         if ignore_mask is not None:
             if tuple(ignore_mask.shape) != tuple(logits.shape):
-                raise ValueError(
-                    f"ignore_mask shape {tuple(ignore_mask.shape)} != logits shape {tuple(logits.shape)}"
-                )
+                raise ValueError(f"ignore_mask shape {tuple(ignore_mask.shape)} != logits shape {tuple(logits.shape)}")
             valid = (1.0 - ignore_mask.float().to(logits.device)).clamp(min=0.0, max=1.0)
         else:
             valid = torch.ones_like(per_pair)
@@ -130,9 +129,7 @@ def sigrot_unbalanced_ot_loss(
     import torch.nn.functional as F
 
     if v_student.shape[0] != t_student.shape[0]:
-        raise ValueError(
-            f"SIGROT requires aligned N x N pairs, got v={v_student.shape[0]} t={t_student.shape[0]}"
-        )
+        raise ValueError(f"SIGROT requires aligned N x N pairs, got v={v_student.shape[0]} t={t_student.shape[0]}")
     if v_teacher.shape[0] != v_student.shape[0] or t_teacher.shape[0] != t_student.shape[0]:
         raise ValueError("Teacher and student batch sizes must match")
     if eps <= 0 or reg_m <= 0 or max_iter <= 0:

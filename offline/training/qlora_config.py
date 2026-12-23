@@ -1,4 +1,5 @@
 """Reusable QLoRA SFT utilities for Qwen/Qwen3-VL-8B-Instruct on T4 GPUs."""
+
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -40,4 +41,6 @@ def mask_prompt_labels(full_ids: list[int], prompt_len: int) -> list[int]:
 def is_vision_parameter(param_name: str) -> bool:
     """Detect vision-tower / visual-merger parameters to keep frozen under language-only LoRA."""
     lower = param_name.lower()
-    return ("visual." in lower) or (".visual" in lower) or ("vision_tower" in lower) or ("multi_modal_projector" in lower)
+    return (
+        ("visual." in lower) or (".visual" in lower) or ("vision_tower" in lower) or ("multi_modal_projector" in lower)
+    )

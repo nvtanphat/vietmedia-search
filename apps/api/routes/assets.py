@@ -1,13 +1,14 @@
 """Asset upload, finalize, listing, detail, reindex, and delete routes."""
+
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from apps.api.schemas import JobOut, UploadIntentRequest, UploadIntentResponse
 from apps.api.config import Settings, get_settings
 from apps.api.db import Asset, get_db
+from apps.api.schemas import JobOut, UploadIntentRequest, UploadIntentResponse
 from apps.api.services.assets import (
     complete_upload,
     create_upload_intent,
@@ -94,7 +95,9 @@ def get_asset(
     principal: Principal = Depends(get_current_principal),
 ) -> dict:
     require_workspace_role(db, principal, workspace_id, min_role="viewer")
-    asset = db.scalar(select(Asset).where(Asset.id == asset_id, Asset.workspace_id == workspace_id, Asset.deleted_at.is_(None)))
+    asset = db.scalar(
+        select(Asset).where(Asset.id == asset_id, Asset.workspace_id == workspace_id, Asset.deleted_at.is_(None))
+    )
     if asset is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="asset_not_found")
     return serialize_asset_detail(db, request.app.state.store, asset)

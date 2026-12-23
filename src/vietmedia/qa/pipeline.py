@@ -6,9 +6,11 @@
 - QA-C1: Real corpus retrieval -> evidence assembly (with optional OCR provenance) ->
          grounded VLM reader -> separated citation/grounding validation.
 """
+
 from __future__ import annotations
 
-from typing import Any, Callable
+from collections.abc import Callable
+from typing import Any
 
 import numpy as np
 

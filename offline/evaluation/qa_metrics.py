@@ -3,6 +3,7 @@
 Preserves Vietnamese diacritics AND numeric structure (decimal separators,
 percentages) so distinct numbers like '10,5%' and '105%' never collapse.
 """
+
 from __future__ import annotations
 
 import re

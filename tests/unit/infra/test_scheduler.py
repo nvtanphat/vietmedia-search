@@ -1,6 +1,8 @@
 """Regression tests for DeadlineScheduler exact-once slots, dual-lane EDF, anti-starvation, and cancel."""
+
 from __future__ import annotations
 
+import contextlib
 import threading
 import time
 import unittest
@@ -26,6 +28,7 @@ class TestDeadlineScheduler(unittest.TestCase):
         hold_started = threading.Event()
         release = threading.Event()
         try:
+
             def _blocker(_ev: threading.Event) -> str:
                 hold_started.set()
                 release.wait(timeout=3.0)
@@ -54,11 +57,14 @@ class TestDeadlineScheduler(unittest.TestCase):
             sched.shutdown()
 
     def test_mid_exec_timeout_triggers_cooperative_cancel_and_holds_slot(self) -> None:
-        sched = DeadlineScheduler(policy="edf_dual_lane", max_concurrency=1, max_queue=2, enable_cooperative_cancel=True)
+        sched = DeadlineScheduler(
+            policy="edf_dual_lane", max_concurrency=1, max_queue=2, enable_cooperative_cancel=True
+        )
         started = threading.Event()
         cancel_seen = threading.Event()
         release = threading.Event()
         try:
+
             def _gen(ev: threading.Event) -> str:
                 started.set()
                 if ev.wait(timeout=2.0):
@@ -109,6 +115,7 @@ class TestDeadlineScheduler(unittest.TestCase):
         order: list[str] = []
         order_lock = threading.Lock()
         try:
+
             def _blocker(_ev: threading.Event) -> str:
                 hold_started.set()
                 release.wait(timeout=3.0)
@@ -124,10 +131,11 @@ class TestDeadlineScheduler(unittest.TestCase):
                         with order_lock:
                             order.append(name)
                         return name
-                    try:
-                        sched.submit(_fn, lane=lane, cost_spec=RequestCostSpec(task_kind="retrieval_text"), timeout_s=timeout_s)
-                    except Exception:
-                        pass
+
+                    with contextlib.suppress(Exception):
+                        sched.submit(
+                            _fn, lane=lane, cost_spec=RequestCostSpec(task_kind="retrieval_text"), timeout_s=timeout_s
+                        )
 
                 th = threading.Thread(target=_run)
                 th.start()
@@ -206,13 +214,17 @@ class TestDeadlineScheduler(unittest.TestCase):
             def answer_qa(self, **kwargs):
                 seen.update(kwargs)
                 from src.vietmedia.qa import QAResponse
+
                 return QAResponse(status="answered", answer_vi="ok", cited_evidence_ids=["ev_0"], latency_ms=1.0)
 
             def shutdown(self):
                 return None
 
-        import base64, io
+        import base64
+        import io
+
         from PIL import Image
+
         buf = io.BytesIO()
         Image.new("RGB", (8, 8)).save(buf, format="PNG")
         b64 = base64.b64encode(buf.getvalue()).decode("ascii")
@@ -220,7 +232,12 @@ class TestDeadlineScheduler(unittest.TestCase):
         r = client.post(
             "/internal/qa",
             headers={"X-Internal-Token": "tok"},
-            json={"question_vi": "test?", "images_b64": [b64], "evidence": [{"evidence_id": "ev_0", "source_image_id": "img1"}], "qa_mode": "QA-C1"},
+            json={
+                "question_vi": "test?",
+                "images_b64": [b64],
+                "evidence": [{"evidence_id": "ev_0", "source_image_id": "img1"}],
+                "qa_mode": "QA-C1",
+            },
         )
         self.assertEqual(r.status_code, 200)
         self.assertIsNone(seen["annotated_relevant_sources"])

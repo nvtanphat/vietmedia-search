@@ -1,4 +1,5 @@
 """G2 — Thin Kaggle orchestrator for UIT-OpenViIC image retrieval baseline (uses offline.evaluation)."""
+
 from __future__ import annotations
 
 import csv
@@ -7,8 +8,8 @@ import subprocess
 import sys
 from pathlib import Path
 
-from src.vietmedia.config import RetrievalConfig
 from offline.evaluation import evaluate_image_retrieval, load_openviic_split, write_eval_manifest
+from src.vietmedia.config import RetrievalConfig
 from src.vietmedia.retrieval import SiglipRetrievalEncoder
 
 MODEL_REVISIONS = {
@@ -34,7 +35,10 @@ def main() -> None:
     out = Path(os.environ["VMS_OUTPUT_DIR"])
     out.mkdir(parents=True, exist_ok=True)
 
-    subprocess.run([sys.executable, "-m", "pip", "install", "-q", "transformers>=4.49.0", "accelerate", "sentencepiece", "pillow"], check=True)
+    subprocess.run(
+        [sys.executable, "-m", "pip", "install", "-q", "transformers>=4.49.0", "accelerate", "sentencepiece", "pillow"],
+        check=True,
+    )
     data_root = _find_dataset_root()
     image_ids, img_paths, qids, qtexts, t2i_qrels, i2t_qrels = load_openviic_split(
         data_root / "dev.json", data_root / "images"

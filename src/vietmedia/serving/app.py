@@ -3,6 +3,7 @@
 API and CPU worker containers call this service via RemoteAIRuntime, preventing duplicate
 model replicas across processes and centralizing bounded queue backpressure.
 """
+
 from __future__ import annotations
 
 import base64

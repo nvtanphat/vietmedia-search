@@ -3,14 +3,16 @@
 Used by BOTH the thin Kaggle entrypoint (offline/kaggle/kernels/training/qwen_qlora.py)
 and local CPU end-to-end interrupted-vs-uninterrupted integration tests.
 """
+
 from __future__ import annotations
 
 import math
 import random
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 from src.vietmedia.config import file_sha256
 
@@ -31,7 +33,9 @@ class TrainingRunResult:
     last_checkpoint_dir: Path | None
 
 
-def build_cosine_warmup_scheduler(torch_mod: Any, optimizer: Any, total_opt_steps: int, warmup_ratio: float = 0.05) -> Any:
+def build_cosine_warmup_scheduler(
+    torch_mod: Any, optimizer: Any, total_opt_steps: int, warmup_ratio: float = 0.05
+) -> Any:
     """Create deterministic cosine-with-linear-warmup LR scheduler."""
     total_opt_steps = max(1, int(total_opt_steps))
     warmup_steps = max(1, int(warmup_ratio * total_opt_steps))
@@ -202,7 +206,7 @@ def run_training_loop(
             avg_l = sum(recent) / max(len(recent), 1)
             print(
                 f"[train] step={step}/{total_samples} opt_step={opt_steps} "
-                f"recent_loss={avg_l:.4f} elapsed_s={time.perf_counter()-t0:.1f}",
+                f"recent_loss={avg_l:.4f} elapsed_s={time.perf_counter() - t0:.1f}",
                 flush=True,
             )
 

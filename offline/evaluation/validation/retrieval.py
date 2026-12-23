@@ -1,4 +1,5 @@
 """Full-corpus frozen retrieval validation (OpenViIC 2,001/10,000 + MSVD-Vi 175/875)."""
+
 from __future__ import annotations
 
 import json
@@ -43,10 +44,14 @@ def run_full_retrieval(
     # Full official UIT-OpenViIC frozen test (2,001 images / 10,000 queries)
     ov_ids, ov_paths, ov_qids, ov_qtexts, ov_t2i_q, ov_i2t_q = load_openviic_split(ov_json, ov_json.parent / "images")
     t_oi0 = time.perf_counter()
-    ov_img = validate_and_normalize_embeddings(rt.retrieval_encoder().encode_images(ov_paths), expected_dim=rt.embedding_dim)
+    ov_img = validate_and_normalize_embeddings(
+        rt.retrieval_encoder().encode_images(ov_paths), expected_dim=rt.embedding_dim
+    )
     ov_img_s = time.perf_counter() - t_oi0
     t_ot0 = time.perf_counter()
-    ov_txt = validate_and_normalize_embeddings(rt.retrieval_encoder().encode_texts(ov_qtexts), expected_dim=rt.embedding_dim)
+    ov_txt = validate_and_normalize_embeddings(
+        rt.retrieval_encoder().encode_texts(ov_qtexts), expected_dim=rt.embedding_dim
+    )
     ov_txt_s = time.perf_counter() - t_ot0
     ov_sim = compute_similarity_matrix(ov_txt, ov_img)
     ov_t2i, ov_t2i_rows = evaluate_rankings(ov_sim, ov_qids, ov_ids, ov_t2i_q)
@@ -70,7 +75,9 @@ def run_full_retrieval(
     # Full MSVD-Vi frozen test (175 clips / 875 queries)
     ms_rows = json.loads(ms_json.read_text(encoding="utf-8"))
     ms_ids, ms_qids, ms_qtexts, ms_qrels = load_msvd_queries(ms_rows, max_captions_per_clip=5)
-    ms_paths = [ms_json.parent / cid if (ms_json.parent / cid).is_file() else ms_json.parent / "videos" / cid for cid in ms_ids]
+    ms_paths = [
+        ms_json.parent / cid if (ms_json.parent / cid).is_file() else ms_json.parent / "videos" / cid for cid in ms_ids
+    ]
     clip_vecs = []
     dec_ms: list[float] = []
     enc_ms: list[float] = []
@@ -87,7 +94,9 @@ def run_full_retrieval(
         enc_ms.append((time.perf_counter() - te0) * 1000.0)
     ms_clip = validate_and_normalize_embeddings(np.stack(clip_vecs, axis=0), expected_dim=rt.embedding_dim)
     t_mt0 = time.perf_counter()
-    ms_txt = validate_and_normalize_embeddings(rt.retrieval_encoder().encode_texts(ms_qtexts), expected_dim=rt.embedding_dim)
+    ms_txt = validate_and_normalize_embeddings(
+        rt.retrieval_encoder().encode_texts(ms_qtexts), expected_dim=rt.embedding_dim
+    )
     ms_txt_s = time.perf_counter() - t_mt0
     ms_sim = compute_similarity_matrix(ms_txt, ms_clip)
     ms_t2v, ms_t2v_rows = evaluate_rankings(ms_sim, ms_qids, ms_ids, ms_qrels)
@@ -95,7 +104,12 @@ def run_full_retrieval(
     warm_stats = latency_stats(warm_ms)
     uncached_stats = latency_stats(cache_miss_ms)
     gates = [
-        gate("openviic_t2i_r1_vs_g4", ov_t2i["Recall@1"] >= G4_REF["openviic_t2i_r1"] - THRESHOLDS["max_r1_drop_pp"], ov_t2i["Recall@1"], round(G4_REF["openviic_t2i_r1"] - THRESHOLDS["max_r1_drop_pp"], 6)),
+        gate(
+            "openviic_t2i_r1_vs_g4",
+            ov_t2i["Recall@1"] >= G4_REF["openviic_t2i_r1"] - THRESHOLDS["max_r1_drop_pp"],
+            ov_t2i["Recall@1"],
+            round(G4_REF["openviic_t2i_r1"] - THRESHOLDS["max_r1_drop_pp"], 6),
+        ),
         gate(
             "openviic_i2t_hit1_vs_g4",
             ov_i2t["Hit@1"] >= G4_REF["openviic_i2t_hit1"] - THRESHOLDS["max_r1_drop_pp"],
@@ -103,11 +117,32 @@ def run_full_retrieval(
             round(G4_REF["openviic_i2t_hit1"] - THRESHOLDS["max_r1_drop_pp"], 6),
             note=f"Any-of-5 Hit@1 (standard Recall@1={ov_i2t['Recall@1']} is capped at 0.20 for 5 captions/image).",
         ),
-        gate("msvd_t2v_r1_vs_g4", ms_t2v["Recall@1"] >= G4_REF["msvd_t2v_r1"] - THRESHOLDS["max_r1_drop_pp"], ms_t2v["Recall@1"], round(G4_REF["msvd_t2v_r1"] - THRESHOLDS["max_r1_drop_pp"], 6)),
-        gate("warm_query_p95_ms", warm_stats["p95_ms"] <= THRESHOLDS["warm_query_p95_ms_max"] and bool(warm_ms), warm_stats["p95_ms"], THRESHOLDS["warm_query_p95_ms_max"]),
-        gate("uncached_query_p95_ms", uncached_stats["p95_ms"] <= THRESHOLDS["warm_query_p95_ms_max"], uncached_stats["p95_ms"], THRESHOLDS["warm_query_p95_ms_max"]),
+        gate(
+            "msvd_t2v_r1_vs_g4",
+            ms_t2v["Recall@1"] >= G4_REF["msvd_t2v_r1"] - THRESHOLDS["max_r1_drop_pp"],
+            ms_t2v["Recall@1"],
+            round(G4_REF["msvd_t2v_r1"] - THRESHOLDS["max_r1_drop_pp"], 6),
+        ),
+        gate(
+            "warm_query_p95_ms",
+            warm_stats["p95_ms"] <= THRESHOLDS["warm_query_p95_ms_max"] and bool(warm_ms),
+            warm_stats["p95_ms"],
+            THRESHOLDS["warm_query_p95_ms_max"],
+        ),
+        gate(
+            "uncached_query_p95_ms",
+            uncached_stats["p95_ms"] <= THRESHOLDS["warm_query_p95_ms_max"],
+            uncached_stats["p95_ms"],
+            THRESHOLDS["warm_query_p95_ms_max"],
+        ),
         gate("msvd_pts_monotonic", pts_ok, pts_ok, True),
-        gate("ann_recall10_vs_exact", None, None, THRESHOLDS["ann_recall10_vs_exact_min"], note="Live Qdrant HNSW ANN requires G6 Docker service; runtime offline path uses exact cosine."),
+        gate(
+            "ann_recall10_vs_exact",
+            None,
+            None,
+            THRESHOLDS["ann_recall10_vs_exact_min"],
+            note="Live Qdrant HNSW ANN requires G6 Docker service; runtime offline path uses exact cosine.",
+        ),
     ]
     report = {
         "openviic_test": {"docs": len(ov_ids), "queries": len(ov_qids), "t2i": ov_t2i, "i2t": ov_i2t},
@@ -128,5 +163,7 @@ def run_full_retrieval(
         "msvd_text_encode_s": round(ms_txt_s, 2),
         "peak_vram": collect_per_device_vram(torch_mod),
     }
-    sample_preds = [{"dataset": "openviic_t2i", **r} for r in ov_t2i_rows[:200]] + [{"dataset": "msvd_vi_t2v", **r} for r in ms_t2v_rows]
+    sample_preds = [{"dataset": "openviic_t2i", **r} for r in ov_t2i_rows[:200]] + [
+        {"dataset": "msvd_vi_t2v", **r} for r in ms_t2v_rows
+    ]
     return {"section": report, "gates": gates}, perf, sample_preds, ds_hashes
