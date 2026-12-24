@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import threading
 import time
-from typing import Any
+from collections.abc import Callable
+from typing import Any, TypeVar
 
-from src.vietmedia.qa import wrap_direct_answer_as_grounded_response
+from src.vietmedia.qa import QAResponse, build_grounded_qa_prompt, wrap_direct_answer_as_grounded_response
 from src.vietmedia.serving.scheduler import DeadlineScheduler, InferenceQueueFullError, InferenceTimeoutError
 from src.vietmedia.serving.verification import build_qa_cost_spec
 
@@ -47,16 +48,19 @@ def hit_timing(lane: str, outcome: str) -> dict[str, Any]:
     }
 
 
+T = TypeVar("T")
+
+
 def run_bounded(
     runtime: Any,
-    fn: Any,
+    fn: Callable[[], T],
     timeout_s: float | None = None,
     *,
     lane: str = "qa",
     cost_spec: Any = None,
     cancel_event: Any = None,
     offered_at: float | None = None,
-) -> Any:
+) -> T:
     """Execute a callable on the runtime's bounded scheduler and record thread-local timing."""
     budget = timeout_s if timeout_s is not None else runtime.scheduler_config.inference_timeout_s
     runtime._scheduler.max_queue = runtime._max_queue
@@ -72,7 +76,8 @@ def run_bounded(
             offered_at=offered_at,
         )
         runtime._tls.last_timing = timing
-        return res
+        typed_res: T = res
+        return typed_res
     except (InferenceQueueFullError, InferenceTimeoutError) as exc:
         outcome = f"rejected_{exc.reason}" if isinstance(exc, InferenceQueueFullError) else "timeout"
         runtime._tls.last_timing = rejected_timing(lane, outcome, (time.monotonic() - t0) * 1000.0)
@@ -87,6 +92,46 @@ def _run_qa_call(
     )
 
 
+def _resolve_qa_prompt_text(qa_cfg: Any, question_vi: str, evidence: list[Any]) -> str:
+    if qa_cfg.response_strategy == "option_c_direct_wrapper":
+        return f"Trả lời ngắn gọn bằng tiếng Việt dựa trên hình ảnh.\nCâu hỏi: {question_vi}"
+    return str(build_grounded_qa_prompt(question_vi, evidence, prompt_version=qa_cfg.prompt_version))
+
+
+def _prepare_qa_dispatch(
+    runtime: Any,
+    question_vi: str,
+    images: list[Any],
+    evidence: list[Any],
+    qa_mode: str,
+    annotated_relevant_sources: set[str] | None,
+    ev: threading.Event,
+    total_pixel_budget: int | None,
+    return_logprobs: bool,
+) -> tuple[Any, dict[str, Any]]:
+    qa_cfg = runtime.effective_qa_config
+    spec = build_qa_cost_spec(
+        runtime._qa,
+        task_kind="qa_multi" if len(images) > 1 else "qa_single",
+        prompt=_resolve_qa_prompt_text(qa_cfg, question_vi, evidence),
+        images=images,
+        crop_count=sum(e.media_type == "image_region" for e in evidence),
+        max_new_tokens=qa_cfg.max_new_tokens,
+        total_pixel_budget=total_pixel_budget,
+    )
+    call_kw = {
+        "question_vi": question_vi,
+        "images": images,
+        "evidence": evidence,
+        "qa_mode": qa_mode,
+        "annotated_relevant_sources": annotated_relevant_sources,
+        "cancel_event": ev,
+        "total_pixel_budget": total_pixel_budget,
+        "return_logprobs": return_logprobs,
+    }
+    return spec, call_kw
+
+
 def dispatch_answer_qa(
     runtime: Any,
     *,
@@ -99,34 +144,29 @@ def dispatch_answer_qa(
     offered_at: float | None,
     total_pixel_budget: int | None,
     return_logprobs: bool,
-) -> Any:
+) -> QAResponse:
     """Estimate token cost and run bounded Qwen3-VL grounded QA inference."""
     if not images or not evidence:
         runtime._tls.last_timing = hit_timing("qa", "insufficient_evidence")
         return wrap_direct_answer_as_grounded_response(
             "", [], qa_mode=qa_mode, latency_ms=0.0, annotated_relevant_sources=annotated_relevant_sources
         )
-    spec = build_qa_cost_spec(
-        runtime._qa,
-        task_kind="qa_multi" if len(images) > 1 else "qa_single",
-        prompt=f"Trả lời ngắn gọn bằng tiếng Việt dựa trên hình ảnh.\nCâu hỏi: {question_vi}",
-        images=images,
-        crop_count=sum(e.media_type == "image_region" for e in evidence),
-        max_new_tokens=runtime.effective_qa_config.max_new_tokens,
-        total_pixel_budget=total_pixel_budget,
-    )
     ev = threading.Event()
-    call_kw = dict(
-        question_vi=question_vi,
-        images=images,
-        evidence=evidence,
-        qa_mode=qa_mode,
-        annotated_relevant_sources=annotated_relevant_sources,
-        cancel_event=ev,
-        total_pixel_budget=total_pixel_budget,
-        return_logprobs=return_logprobs,
+    spec, call_kw = _prepare_qa_dispatch(
+        runtime,
+        question_vi,
+        images,
+        evidence,
+        qa_mode,
+        annotated_relevant_sources,
+        ev,
+        total_pixel_budget,
+        return_logprobs,
     )
-    return _run_qa_call(runtime, lambda: runtime.qa_adapter().answer(**call_kw), spec, ev, timeout_s, offered_at)
+    resp: QAResponse = _run_qa_call(
+        runtime, lambda: runtime.qa_adapter().answer(**call_kw), spec, ev, timeout_s, offered_at
+    )
+    return resp
 
 
 def dispatch_auxiliary_text(
@@ -134,13 +174,13 @@ def dispatch_auxiliary_text(
     *,
     prompt: str,
     images: list[Any],
-    max_new_tokens: int,
-    use_adapter: bool,
-    total_pixel_budget: int | None,
-    allocation_weights: list[float] | None,
-    return_logprobs: bool,
-    timeout_s: float | None,
-    offered_at: float | None,
+    max_new_tokens: int = 16,
+    use_adapter: bool = False,
+    total_pixel_budget: int | None = None,
+    allocation_weights: list[float] | None = None,
+    return_logprobs: bool = False,
+    timeout_s: float | None = None,
+    offered_at: float | None = None,
 ) -> tuple[str, float, dict[str, Any]]:
     """Estimate token cost and run bounded auxiliary text generation (e.g., verification)."""
     ev = threading.Event()
@@ -164,7 +204,10 @@ def dispatch_auxiliary_text(
         allocation_weights=allocation_weights,
         return_logprobs=return_logprobs,
     )
-    return _run_qa_call(runtime, lambda: runtime.qa_adapter().generate_text(**call_kw), spec, ev, timeout_s, offered_at)
+    res: tuple[str, float, dict[str, Any]] = _run_qa_call(
+        runtime, lambda: runtime.qa_adapter().generate_text(**call_kw), spec, ev, timeout_s, offered_at
+    )
+    return res
 
 
 def build_runtime_scheduler(scheduler_config: Any) -> DeadlineScheduler:

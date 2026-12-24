@@ -119,7 +119,7 @@ def get_current_principal(request: Request, settings: Settings = Depends(get_set
 def require_workspace_role(
     db: Session, principal: Principal, workspace_id: str, min_role: str = "viewer"
 ) -> Membership:
-    mem = db.scalar(
+    mem: Membership | None = db.scalar(
         select(Membership).where(
             Membership.workspace_id == workspace_id,
             Membership.user_id == principal.user_id,

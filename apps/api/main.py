@@ -31,7 +31,7 @@ def _attach_middleware(app: FastAPI, cfg: Settings) -> None:
     )
 
     @app.middleware("http")
-    async def request_context(request: Request, call_next):
+    async def request_context(request: Request, call_next: Any) -> Any:
         req_id = request.headers.get("X-Request-ID") or str(uuid.uuid4())
         t0 = time.perf_counter()
         app.state.metrics["requests_total"] += 1
@@ -66,7 +66,7 @@ def create_app(
     cfg = settings or get_settings()
 
     @asynccontextmanager
-    async def lifespan(app: FastAPI):
+    async def lifespan(app: FastAPI) -> Any:
         yield
         if app.state.runtime is not None and hasattr(app.state.runtime, "shutdown"):
             app.state.runtime.shutdown()

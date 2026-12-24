@@ -45,9 +45,10 @@ def build_core_bundle(out_dir: Path, src_pkg: Path = SRC_PKG) -> dict:
     with zipfile.ZipFile(bundle_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         for fp in files:
             _write_zip_entry(zf, fp, repo_root, file_hashes)
-        rp_file = repo_root / "configs" / "releases" / "runtime_policy.json"
-        if rp_file.is_file():
-            _write_zip_entry(zf, rp_file, repo_root, file_hashes)
+        for cfg_rel in ("configs/releases/runtime_policy.json", "configs/evaluation_protocol.json"):
+            cfg_file = repo_root / cfg_rel
+            if cfg_file.is_file():
+                _write_zip_entry(zf, cfg_file, repo_root, file_hashes)
     with bundle_path.open("rb") as f:
         bundle_sha = hashlib.file_digest(f, "sha256").hexdigest()
     manifest = {

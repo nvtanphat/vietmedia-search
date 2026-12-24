@@ -23,7 +23,8 @@ def l2_normalize(vectors: np.ndarray) -> np.ndarray:
     arr = np.asarray(vectors, dtype=np.float32)
     norms = np.linalg.norm(arr, axis=-1, keepdims=True)
     norms = np.where(norms == 0.0, 1.0, norms)
-    return arr / norms
+    out: np.ndarray = arr / norms
+    return out
 
 
 def aggregate_frame_embeddings(
@@ -66,7 +67,8 @@ def validate_and_normalize_embeddings(vectors: np.ndarray, expected_dim: int | N
     if (norms == 0.0).any():
         bad = int((norms == 0.0).sum())
         raise ValueError(f"Found {bad} zero-norm embedding vector(s); cannot safely normalize")
-    return arr / norms
+    out: np.ndarray = arr / norms
+    return out
 
 
 def validate_unique_ids(ids: list[str], label: str = "ids") -> None:

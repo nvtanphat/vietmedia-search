@@ -45,15 +45,26 @@ class QAPolicyConfig:
             note=str(d.get("note", "")),
         )
 
-    def validate(self) -> None:
+    def _validate_grid(self) -> None:
         if self.patch_multiple <= 0 or self.patch_multiple % 16 != 0:
             raise ValueError(f"Invalid effective patch_multiple={self.patch_multiple}")
-        if self.per_image_min_pixels <= 0 or self.per_image_max_pixels < self.per_image_min_pixels:
-            raise ValueError("qa_effective per_image pixel bounds are invalid")
-        if self.total_pixel_budget < self.per_image_min_pixels:
-            raise ValueError("qa_effective total_pixel_budget must be >= per_image_min_pixels")
+        if self.patch_size <= 0 or self.spatial_merge_size <= 0:
+            raise ValueError("qa_effective patch_size and spatial_merge_size must be positive")
+        if self.patch_size * self.spatial_merge_size != self.patch_multiple:
+            raise ValueError("qa_effective patch_size * spatial_merge_size must equal patch_multiple")
+
+    def validate(self) -> None:
+        self._validate_grid()
+        if (
+            self.per_image_min_pixels <= 0
+            or self.per_image_max_pixels < self.per_image_min_pixels
+            or self.total_pixel_budget < self.per_image_min_pixels
+        ):
+            raise ValueError("qa_effective pixel bounds are invalid")
         if self.max_new_tokens <= 0 or self.temperature < 0.0:
             raise ValueError("qa_effective generation parameters are invalid")
+        if self.response_strategy not in ("option_c_direct_wrapper", "grounded_json"):
+            raise ValueError(f"Unsupported qa_effective.response_strategy: {self.response_strategy!r}")
 
     def to_dict(self) -> dict[str, Any]:
         d = asdict(self)

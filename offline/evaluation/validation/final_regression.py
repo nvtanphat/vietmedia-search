@@ -11,17 +11,17 @@ from offline.evaluation import normalize_qa_items
 from src.vietmedia.config import ReleaseLock
 from src.vietmedia.serving.runtime import AIRuntime, ServingSettings
 
-from ..common import (
+from .common import (
     check_adapter_corruption_guards,
     check_invalid_inputs,
     find_input_file,
     sha256_file,
 )
-from ..profiling import alloc_gpu_mem_mb, measure_shutdown_cleanup, total_gpu_mem_mb
-from ..serving_opt import all_failure_controls_passed, load_qa_pil_samples, log_phase
-from ..stress_controls import build_seeded_arrival_trace, check_failure_and_cancel_controls
-from ..stress_runner import execute_mixed_stage
-from .regression_ops import build_final_regression_gates, index_regression_gallery, score_regression_sample
+from .parity.regression_ops import build_final_regression_gates, index_regression_gallery, score_regression_sample
+from .profiling import alloc_gpu_mem_mb, measure_shutdown_cleanup, total_gpu_mem_mb
+from .serving_opt import all_failure_controls_passed, load_qa_pil_samples, log_phase
+from .stress_controls import build_seeded_arrival_trace, check_failure_and_cancel_controls
+from .stress_runner import execute_mixed_stage
 
 
 def _check_policy_fail_closed(lock_path: Path, base_dir: Path, out: Path) -> bool:
@@ -182,12 +182,26 @@ def _measure_cold_loads(rt: AIRuntime, t0: float) -> tuple[float, float]:
 
 
 def _policy_cfg_valid(rt: AIRuntime) -> bool:
+    if rt.runtime_policy is None or rt.selective_policy is None:
+        return False
+    qe, eff = rt.runtime_policy.qa_effective, rt.effective_qa_config
+    qa_match = all(
+        getattr(eff, k) == getattr(qe, k)
+        for k in (
+            "patch_multiple",
+            "total_pixel_budget",
+            "per_image_min_pixels",
+            "per_image_max_pixels",
+            "max_new_tokens",
+            "temperature",
+            "response_strategy",
+        )
+    )
     return (
         rt.lock_spec.qa.patch_multiple == 28
-        and rt.effective_qa_config.patch_multiple == 32
-        and rt.runtime_policy is not None
+        and eff.patch_multiple == 32
+        and qa_match
         and rt.runtime_policy.retrieval.mode == "bm25"
-        and rt.selective_policy is not None
     )
 
 

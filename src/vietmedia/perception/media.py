@@ -118,7 +118,8 @@ def probe_media_metadata(media_path: Path) -> dict[str, Any]:
 
 def detect_audio_stream(media_path: Path) -> bool | None:
     """Return True/False if ffprobe confirms audio stream presence, else None."""
-    return probe_media_metadata(media_path)["has_audio_stream"]
+    val: bool | None = probe_media_metadata(media_path)["has_audio_stream"]
+    return val
 
 
 def _resolve_end_ms(end: int, fps: float, timestamps_ms: list[int] | None) -> int:

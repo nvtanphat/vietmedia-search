@@ -192,8 +192,12 @@ class AIRuntime:
 
     def batch_encode_query_texts(self, queries_vi: list[str], *, timeout_s: float | None = None) -> np.ndarray:
         if not queries_vi:
-            return np.zeros((0, self.embedding_dim), dtype=np.float32)
-        return self._run_retrieval(lambda: self.retrieval_encoder().encode_texts(queries_vi), timeout_s=timeout_s)
+            empty: np.ndarray = np.zeros((0, self.embedding_dim), dtype=np.float32)
+            return empty
+        out: np.ndarray = self._run_retrieval(
+            lambda: self.retrieval_encoder().encode_texts(queries_vi), timeout_s=timeout_s
+        )
+        return out
 
     def encode_images(self, image_paths: list[Path], *, timeout_s: float | None = None) -> np.ndarray:
         return self._run_retrieval(
@@ -244,53 +248,11 @@ class AIRuntime:
             self, question_vi=question_vi, candidate_answer=candidate_answer, images=images, ocr_snippets=ocr_snippets
         )
 
-    def evaluate_selective_gate(
-        self,
-        *,
-        question_vi: str,
-        candidate_answer: str,
-        images: list[Any],
-        ocr_snippets: list[str],
-        retrieval_signals: dict[str, Any],
-        mean_logprob: float | None = None,
-        precomputed_labels: tuple[str, str] | None = None,
-    ) -> dict[str, Any]:
-        return evaluate_selective_decision(
-            self,
-            question_vi=question_vi,
-            candidate_answer=candidate_answer,
-            images=images,
-            ocr_snippets=ocr_snippets,
-            retrieval_signals=retrieval_signals,
-            mean_logprob=mean_logprob,
-            precomputed_labels=precomputed_labels,
-        )
+    def evaluate_selective_gate(self, **kw: Any) -> dict[str, Any]:
+        return evaluate_selective_decision(self, **kw)
 
-    def generate_auxiliary_text(
-        self,
-        *,
-        prompt: str,
-        images: list[Any],
-        max_new_tokens: int = 16,
-        use_adapter: bool = False,
-        total_pixel_budget: int | None = None,
-        allocation_weights: list[float] | None = None,
-        return_logprobs: bool = False,
-        timeout_s: float | None = None,
-        offered_at: float | None = None,
-    ) -> tuple[str, float, dict[str, Any]]:
-        return dispatch_auxiliary_text(
-            self,
-            prompt=prompt,
-            images=images,
-            max_new_tokens=max_new_tokens,
-            use_adapter=use_adapter,
-            total_pixel_budget=total_pixel_budget,
-            allocation_weights=allocation_weights,
-            return_logprobs=return_logprobs,
-            timeout_s=timeout_s,
-            offered_at=offered_at,
-        )
+    def generate_auxiliary_text(self, **kw: Any) -> tuple[str, float, dict[str, Any]]:
+        return dispatch_auxiliary_text(self, **kw)
 
     def shutdown(self) -> None:
         self._shutdown = True

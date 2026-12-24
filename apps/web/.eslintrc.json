@@ -1,3 +1,7 @@
 {
-  "extends": "next/core-web-vitals"
+  "extends": "next/core-web-vitals",
+  "rules": {
+    "complexity": ["error", 10],
+    "max-lines-per-function": ["error", 40]
+  }
 }

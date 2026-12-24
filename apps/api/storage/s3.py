@@ -70,21 +70,24 @@ class ObjectStore:
             self.internal.create_bucket(Bucket=self.settings.s3_bucket)
 
     def presign_put(self, key: str, content_type: str, ttl_s: int | None = None) -> str:
-        return self.public.generate_presigned_url(
+        url: str = self.public.generate_presigned_url(
             "put_object",
             Params={"Bucket": self.settings.s3_bucket, "Key": key, "ContentType": content_type},
             ExpiresIn=ttl_s or self.settings.s3_presign_ttl_s,
         )
+        return url
 
     def presign_get(self, key: str, ttl_s: int | None = None) -> str:
-        return self.public.generate_presigned_url(
+        url: str = self.public.generate_presigned_url(
             "get_object",
             Params={"Bucket": self.settings.s3_bucket, "Key": key},
             ExpiresIn=ttl_s or self.settings.s3_presign_ttl_s,
         )
+        return url
 
     def head_object(self, key: str) -> dict[str, Any]:
-        return self.internal.head_object(Bucket=self.settings.s3_bucket, Key=key)
+        meta: dict[str, Any] = self.internal.head_object(Bucket=self.settings.s3_bucket, Key=key)
+        return meta
 
     def download_to_file(self, key: str, dest: Path) -> str:
         dest.parent.mkdir(parents=True, exist_ok=True)

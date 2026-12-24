@@ -128,11 +128,14 @@ class Qwen3VLAdapter:
         cancel_event: threading.Event | None,
         return_logprobs: bool,
     ) -> dict[str, Any]:
+        do_sample = self.config.temperature > 0.0
         gen_kwargs: dict[str, Any] = {
             **inputs,
             "max_new_tokens": int(max_new_tokens if max_new_tokens is not None else self.config.max_new_tokens),
-            "do_sample": self.config.temperature > 0.0,
+            "do_sample": do_sample,
         }
+        if do_sample:
+            gen_kwargs["temperature"] = float(self.config.temperature)
         if cancel_event is not None:
             from transformers import StoppingCriteria, StoppingCriteriaList
 

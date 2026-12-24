@@ -68,9 +68,10 @@ def _resolve_verify_labels(
     if precomputed_labels is not None:
         return precomputed_labels[0], precomputed_labels[1], 0.0, 0.0
     if variant != "a2_fast" and images:
-        return runtime.verify_evidence_labels(
+        res: tuple[str, str, float, float] = runtime.verify_evidence_labels(
             question_vi=question_vi, candidate_answer=candidate_answer, images=images, ocr_snippets=ocr_snippets
         )
+        return res
     return "unknown", "unknown", 0.0, 0.0
 
 

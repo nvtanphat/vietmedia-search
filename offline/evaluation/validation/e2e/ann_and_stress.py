@@ -16,6 +16,16 @@ from ..common import latency_stats
 from .native_services import nvidia_smi_mb
 
 
+def _wait_ann_indexed(qd: Any, ann_coll: str) -> None:
+    for _ in range(30):
+        info = qd.get_collection(ann_coll)
+        if (info.indexed_vectors_count or 0) > 0:
+            return
+        time.sleep(0.5)
+    info = qd.get_collection(ann_coll)
+    raise RuntimeError(f"Qdrant HNSW index did not build for {ann_coll} (indexed={info.indexed_vectors_count})")
+
+
 def _upload_ann_gallery(ai_cli: Any, qd: Any, ann_coll: str, all_ov_paths: list[Path]) -> np.ndarray:
     from PIL import Image, ImageFile
     from qdrant_client import models as qm
@@ -34,13 +44,18 @@ def _upload_ann_gallery(ai_cli: Any, qd: Any, ann_coll: str, all_ov_paths: list[
         gal_vecs.extend(rv.json()["embeddings"])
     if qd.collection_exists(ann_coll):
         qd.delete_collection(ann_coll)
-    qd.create_collection(ann_coll, vectors_config=qm.VectorParams(size=1152, distance=qm.Distance.COSINE))
+    qd.create_collection(
+        ann_coll,
+        vectors_config=qm.VectorParams(size=1152, distance=qm.Distance.COSINE),
+        optimizers_config=qm.OptimizersConfigDiff(indexing_threshold=100),
+    )
     for i in range(0, len(gal_vecs), 200):
         pts = [
             qm.PointStruct(id=i + j, vector=gal_vecs[i + j], payload={"idx": i + j})
             for j in range(len(gal_vecs[i : i + 200]))
         ]
-        qd.upsert(ann_coll, points=pts)
+        qd.upsert(ann_coll, points=pts, wait=True)
+    _wait_ann_indexed(qd, ann_coll)
     return np.asarray(gal_vecs, dtype=np.float32)
 
 

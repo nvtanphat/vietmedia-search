@@ -86,7 +86,8 @@ class SiglipRetrievalEncoder:
         if self.model is None or self.processor is None:
             raise RuntimeError("Call load() before encode_pil_images()")
         if not images:
-            return np.zeros((0, self.config.embedding_dim), dtype=np.float32)
+            out: np.ndarray = np.zeros((0, self.config.embedding_dim), dtype=np.float32)
+            return out
         import torch
 
         bs = batch_size or self.config.batch_size

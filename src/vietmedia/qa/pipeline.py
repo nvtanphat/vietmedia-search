@@ -34,13 +34,14 @@ def run_qa_s(
         EvidenceItem(evidence_id=f"ev_{i}", source_image_id=img_id, media_type="image")
         for i, img_id in enumerate(image_ids)
     ]
-    return reader.answer(
+    resp: QAResponse = reader.answer(
         question_vi=question_vi,
         images=images,
         evidence=evidence,
         qa_mode="QA-S",
         annotated_relevant_sources=annotated_relevant_sources,
     )
+    return resp
 
 
 def run_qa_c0(

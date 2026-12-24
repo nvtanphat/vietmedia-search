@@ -11,6 +11,7 @@ from apps.api.config import Settings
 from offline.evaluation.validation.common import EVAL_PROTOCOL, G4_REF, THRESHOLDS, load_evaluation_protocol
 from src.vietmedia.config import (
     OCRPolicyConfig,
+    QAPolicyConfig,
     ReleaseLock,
     RetrievalPolicyConfig,
     RuntimePolicy,
@@ -137,6 +138,39 @@ class TestConfigAndProtocol(unittest.TestCase):
             RetrievalPolicyConfig(mode="invalid").validate()
         with self.assertRaises(ValueError):
             SchedulerPolicyConfig(policy="invalid").validate()
+        with self.assertRaises(ValueError):
+            QAPolicyConfig(patch_size=14, spatial_merge_size=2, patch_multiple=32).validate()
+        with self.assertRaises(ValueError):
+            QAPolicyConfig(response_strategy="invalid_strat").validate()
+
+    def test_effective_qa_config_propagates_all_qa_effective_fields(self) -> None:
+        lock = ReleaseLock.from_file(Path("configs/releases/release_lock.json"))
+        rp = RuntimePolicy.from_file(Path("configs/releases/runtime_policy.json"))
+        rp.validate(release_lock=lock)
+        custom_rp = RuntimePolicy(
+            schema_version=1,
+            policy_id="qa-eff-test",
+            base_release_id=lock.release_id,
+            qa_effective=QAPolicyConfig(
+                patch_multiple=32,
+                patch_size=16,
+                spatial_merge_size=2,
+                total_pixel_budget=960_000,
+                per_image_min_pixels=150_528,
+                per_image_max_pixels=802_816,
+                max_new_tokens=128,
+                temperature=0.2,
+                response_strategy="grounded_json",
+            ),
+        )
+        eff_qa = custom_rp.effective_qa_config(lock)
+        self.assertEqual(eff_qa.patch_multiple, 32)
+        self.assertEqual(eff_qa.total_pixel_budget, 960_000)
+        self.assertEqual(eff_qa.per_image_min_pixels, 150_528)
+        self.assertEqual(eff_qa.per_image_max_pixels, 802_816)
+        self.assertEqual(eff_qa.max_new_tokens, 128)
+        self.assertEqual(eff_qa.temperature, 0.2)
+        self.assertEqual(eff_qa.response_strategy, "grounded_json")
 
 
 if __name__ == "__main__":

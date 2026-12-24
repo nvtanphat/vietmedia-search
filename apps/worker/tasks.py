@@ -110,7 +110,7 @@ def _execute_claimed_ingest(session: Any, settings: Any, job: Job, fence: int) -
     retry_jitter=True,
     max_retries=3,
 )
-def ingest_asset_task(self, job_id: str) -> dict:
+def ingest_asset_task(self: Any, job_id: str) -> dict[str, Any]:
     """Idempotent ingest/reindex task using monotonic fencing tokens + tombstone compensation."""
     settings, session, fence = get_settings(), get_session_factory()(), None
     try:
@@ -151,7 +151,7 @@ def ingest_asset_task(self, job_id: str) -> dict:
     retry_jitter=True,
     max_retries=5,
 )
-def delete_asset_purge_task(self, job_id: str) -> dict:
+def delete_asset_purge_task(self: Any, job_id: str) -> dict[str, Any]:
     """Purge Qdrant vectors across all generations, MinIO objects, and derived rows after tombstone."""
     settings = get_settings()
     session = get_session_factory()()

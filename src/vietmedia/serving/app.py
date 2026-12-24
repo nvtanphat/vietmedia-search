@@ -102,7 +102,8 @@ def _register_health_routes(app: FastAPI) -> None:
 
     @app.get("/internal/meta", dependencies=[Depends(_require_internal_token)])
     def meta() -> dict[str, Any]:
-        return app.state.runtime.metadata()
+        out: dict[str, Any] = app.state.runtime.metadata()
+        return out
 
 
 def _handle_internal_qa(rt: Any, body: InternalQARequest) -> dict[str, Any]:
@@ -151,12 +152,13 @@ def _register_inference_routes(app: FastAPI) -> None:
 
     @app.post("/internal/qa", dependencies=[Depends(_require_internal_token)])
     def run_qa(body: InternalQARequest) -> dict[str, Any]:
-        return _call_bounded_endpoint(lambda: _handle_internal_qa(app.state.runtime, body))
+        out: dict[str, Any] = _call_bounded_endpoint(lambda: _handle_internal_qa(app.state.runtime, body))
+        return out
 
     @app.post("/internal/selective", dependencies=[Depends(_require_internal_token)])
     def run_selective(body: InternalSelectiveRequest) -> dict[str, Any]:
         rt = app.state.runtime
-        return _call_bounded_endpoint(
+        out: dict[str, Any] = _call_bounded_endpoint(
             lambda: rt.evaluate_selective_gate(
                 question_vi=body.question_vi,
                 candidate_answer=body.candidate_answer,
@@ -166,13 +168,14 @@ def _register_inference_routes(app: FastAPI) -> None:
                 mean_logprob=body.mean_logprob,
             )
         )
+        return out
 
 
 def create_serving_app(settings: Any = None, *, runtime: Any = None) -> FastAPI:
     cfg = settings if settings is not None else ServingSettings.from_env()
 
     @asynccontextmanager
-    async def lifespan(app: FastAPI):
+    async def lifespan(app: FastAPI) -> Any:
         if getattr(cfg, "ai_preload_models", False) and getattr(cfg, "ai_enable_local_load", False):
             rt = app.state.runtime
             if rt is not None and hasattr(rt, "retrieval_encoder") and hasattr(rt, "qa_adapter"):

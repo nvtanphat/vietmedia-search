@@ -75,9 +75,10 @@ def _enqueue_job(
 
 
 def _get_asset_latest_version(db: Session, asset_id: str) -> AssetVersion | None:
-    return db.scalar(
+    ver: AssetVersion | None = db.scalar(
         select(AssetVersion).where(AssetVersion.asset_id == asset_id).order_by(AssetVersion.created_at.desc())
     )
+    return ver
 
 
 def _intent_response(
@@ -190,9 +191,7 @@ def _get_live_asset_and_version(db: Session, workspace_id: str, asset_id: str) -
     )
     if asset is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="asset_not_found")
-    ver = db.scalar(
-        select(AssetVersion).where(AssetVersion.asset_id == asset.id).order_by(AssetVersion.created_at.desc())
-    )
+    ver = _get_asset_latest_version(db, asset.id)
     if ver is None:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="asset_version_missing")
     return asset, ver
@@ -201,7 +200,7 @@ def _get_live_asset_and_version(db: Session, workspace_id: str, asset_id: str) -
 def complete_upload(db: Session, store: ObjectStore, *, workspace_id: str, asset_id: str, generation: str) -> Job:
     """Verify uploaded blob size and enqueue asynchronous ingest job via outbox."""
     asset, ver = _get_live_asset_and_version(db, workspace_id, asset_id)
-    existing_job = db.scalar(
+    existing_job: Job | None = db.scalar(
         select(Job).where(Job.asset_version_id == ver.id, Job.generation == generation, Job.job_type == "ingest")
     )
     if existing_job is not None:
@@ -235,7 +234,7 @@ def complete_upload(db: Session, store: ObjectStore, *, workspace_id: str, asset
 def request_reindex(db: Session, *, workspace_id: str, asset_id: str, generation: str) -> Job:
     """Queue or return an active reindex job for the latest live version of an asset."""
     asset, ver = _get_live_asset_and_version(db, workspace_id, asset_id)
-    existing = db.scalar(
+    existing: Job | None = db.scalar(
         select(Job).where(Job.asset_version_id == ver.id, Job.generation == generation, Job.job_type == "reindex")
     )
     if existing is not None and existing.state in ("QUEUED", "PREPROCESSING", "EMBEDDING", "INDEXING"):
@@ -280,10 +279,8 @@ def request_delete(db: Session, *, workspace_id: str, asset_id: str, generation:
     if asset.deleted_at is None:
         asset.deleted_at, asset.status = datetime.now(UTC), "DELETING"
     cancel_active_asset_jobs(db, asset.id, reason="asset_deleted")
-    ver = db.scalar(
-        select(AssetVersion).where(AssetVersion.asset_id == asset.id).order_by(AssetVersion.created_at.desc())
-    )
-    existing = db.scalar(select(Job).where(Job.asset_id == asset.id, Job.job_type == "delete"))
+    ver = _get_asset_latest_version(db, asset.id)
+    existing: Job | None = db.scalar(select(Job).where(Job.asset_id == asset.id, Job.job_type == "delete"))
     if existing is not None:
         return existing
     job = _enqueue_job(

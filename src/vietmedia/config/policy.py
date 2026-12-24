@@ -79,8 +79,18 @@ class RuntimePolicy:
         return replace(release_lock.retrieval, adapter=self.effective_retrieval_adapter(release_lock))
 
     def effective_qa_config(self, release_lock: ReleaseLock) -> QAConfig:
-        """Build the effective QAConfig reconciling Qwen3-VL's true 32px grid without mutating release_lock."""
-        return replace(release_lock.qa, patch_multiple=self.qa_effective.patch_multiple)
+        """Build the effective QAConfig reconciling RuntimePolicy qa_effective without mutating release_lock."""
+        q = self.qa_effective
+        return replace(
+            release_lock.qa,
+            patch_multiple=q.patch_multiple,
+            total_pixel_budget=q.total_pixel_budget,
+            per_image_min_pixels=q.per_image_min_pixels,
+            per_image_max_pixels=q.per_image_max_pixels,
+            max_new_tokens=q.max_new_tokens,
+            temperature=q.temperature,
+            response_strategy=q.response_strategy,
+        )
 
     def compute_active_generation(self, release_lock: ReleaseLock) -> str:
         """Compute canonical index/cache generation hash bound to lock + effective retrieval adapter + tag."""
@@ -206,7 +216,7 @@ def _is_explicit_override(settings: Any, attr: str, val: Any, default_val: Any) 
     explicit = getattr(settings, "model_fields_set", None)
     if isinstance(explicit, set):
         return attr in explicit
-    return val != default_val
+    return bool(val != default_val)
 
 
 def resolve_scheduler_config(settings: Any, runtime_policy: RuntimePolicy | None) -> SchedulerPolicyConfig:

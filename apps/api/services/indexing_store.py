@@ -61,7 +61,7 @@ def upsert_segment(
     thumbnail_key: str | None,
 ) -> Segment:
     """Create or update a Segment row scoped to (version, generation, kind, start_ms)."""
-    existing = db.scalar(
+    existing: Segment | None = db.scalar(
         select(Segment).where(
             Segment.asset_version_id == asset_version_id,
             Segment.generation == generation,
@@ -250,7 +250,7 @@ def upsert_qdrant_segment_from_commit(
     }
     if owner_token is not None:
         payload["owner_token"] = owner_token
-    return qdrant.upsert_segment_vector(
+    point_id: str = qdrant.upsert_segment_vector(
         generation=generation,
         embedding_dim=runtime.embedding_dim,
         segment_id=seg.id,
@@ -258,3 +258,4 @@ def upsert_qdrant_segment_from_commit(
         payload=payload,
         owner_token=owner_token,
     )
+    return point_id

@@ -126,7 +126,8 @@ class RemoteAIRuntime:
 
     def encode_pil_images(self, images: list[Any]) -> np.ndarray:
         data = self._post("/internal/embed/pil-images", {"images_b64": [_encode_pil_png_b64(im) for im in images]})
-        return np.asarray(data["embeddings"], dtype=np.float32)
+        out: np.ndarray = np.asarray(data["embeddings"], dtype=np.float32)
+        return out
 
     def answer_qa(
         self,

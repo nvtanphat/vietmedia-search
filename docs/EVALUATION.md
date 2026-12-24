@@ -91,8 +91,10 @@ Selective answering transfer (`holdout`, `n_pos=120`, `n_neg=20`; note verified 
 | Suite (Provenance) | Key Results | Status |
 |---|---|---|
 | **Scheduler `S3` vs `S2`** (`0332c36bfabc4de2` vs `f20947f8bfd747df`) | `c ≤ 4`: `228/228` vs `212/212`; `closed_c16`: `0.7167` vs `0.5500 rps`; `open_loop`: `0.6444` vs `0.5778 rps`; mem growth `1.42%` vs `1.88%` | **PASS** |
-| **Runtime Parity Regression** (`ecfe9ba07e944ec4`, `388.86s`) | `11/11` gates; `delta=0` token estimate parity; clean OCR-BM25 (`0/12` UUID prefix); `12/12` selective features; real GPU OOM recovery; `99.78%` VRAM freed | **PASS** |
-| **Live Native E2E (no Docker)** (`ee9693cde8c444de`, `1,961.31s`) | Real PG16 + Redis + Qdrant `v1.12.4` + MinIO + Celery + API + `ai-service`; Functional `9/9` (**PASS**), Security `3/3` (**PASS**), Performance `7/7` (**PASS**: search `P95=27.09 ms`, QA-S `c=1 P95=8,922.21 ms`, `332/332` 15-min `c=4` wave-batched stress, peak VRAM `69.69%`, mem growth `4.12%`, freed `100%`), live Qdrant `ANN Recall@10=1.0000` (**PASS**); AI Quality gates from offline suite honestly **FAIL** (`R@5 < 0.90`, `RAG ANLS < 0.68`) | **Functional/Sec/Perf PASS; AI Quality FAIL** |
+| **Runtime Parity Regression** (`a896e42693534e43`) | `11/11` gates; `delta=0` token estimate parity; clean OCR-BM25 (`0` UUID prefix); `selective` parity (`e2e_avg=9,137.5 ms`, `verify_avg=4,018.2 ms`); real GPU OOM recovery; peak VRAM `70.03%`, freed `99.78%` | **PASS** |
+| **Full Retrieval Regression** (`d2c3135cbd134f7c`, `566.34s`) | `OpenViIC` T2I `R@1=0.3948`, I2T `Hit@1=0.5847`; `MSVD-Vi` `R@1=0.6720`; warm query `P95=7.48 ms`, uncached `55.51 ms` | **PASS** |
+| **RAG `frozen_50` Regression** (`29c269a39c364483`) | `Oracle ANLS=0.7537` (**PASS**), refusal `0.9333` (**PASS**), coverage `0.98` (**PASS**), schema `1.0` (**PASS**); `Evidence R@5=0.8767 < 0.90` & `RAG ANLS=0.5704 < 0.68` (**FAIL**) | **AI Quality FAIL** |
+| **Live Native E2E (no Docker)** (`0ecd10848c7c4e3f`, `1,946.56s`) | Real PG16 + Redis + Qdrant `v1.12.4` + MinIO + Celery + API + `ai-service`; Functional `9/9` (**PASS**), Security `3/3` (**PASS**), Performance `7/7` (**PASS**: search `P95=24.74 ms`, QA-S `c=1 P95=9,341.51 ms`, `324/324` 15-min `c=4` wave-batched stress, peak VRAM `69.69%`, mem growth `4.12%`, freed `100%`), live Qdrant HNSW `ANN Recall@10=1.0000` (**PASS**); AI Quality gates from offline suite honestly **FAIL** (`R@5 < 0.90`, `RAG ANLS < 0.68`) | **Functional/Sec/Perf PASS; AI Quality FAIL** |
 | **Live Docker Compose GPU E2E** | Not executed on target deployment host | **NOT_EVALUATED** |
 
 ## Methodological & System Limitations
@@ -112,9 +114,11 @@ Selective answering transfer (`holdout`, `n_pos=120`, `n_neg=20`; note verified 
 | `frozen_50` zero-tuning regression (`32px`) | `fd8f07c2d02f43a0` |
 | Single-T4 token parity & scheduler comparison | `aa3bc119c80f4dc1` |
 | Sustained stress (`S2` / `S3`) | `f20947f8bfd747df` / `0332c36bfabc4de2` |
-| Final AI Core parity regression | `ecfe9ba07e944ec4` |
+| Final AI Core parity regression (post-refactor) | `a896e42693534e43` (archived `ecfe9ba07e944ec4`) |
+| Full retrieval regression (`OpenViIC` + `MSVD-Vi`) | `d2c3135cbd134f7c` |
+| RAG `frozen_50` regression | `29c269a39c364483` |
 | Infographic `E2` train / eval / parity audit | `c1c5f4bf95824476` / `b6dae225f1104c37` / `efbf4f5d957c4687` |
-| Live Native Production E2E (no Docker) | `ee9693cde8c444de` |
+| Live Native Production E2E (no Docker, post-refactor) | `0ecd10848c7c4e3f` (archived `ee9693cde8c444de`) |
 | Final multi-hop RAG ablation (`B0–B3` + `frozen_50`) | `ae553209df8448dd` |
 
 Machine-readable hashes and adapter lineage live in [configs/releases/release_lock.json](../configs/releases/release_lock.json) and [configs/releases/runtime_policy.json](../configs/releases/runtime_policy.json).
