@@ -12,8 +12,8 @@ Organizations managing Vietnamese images, short video clips, and text-dense info
 ## Product Capabilities
 
 - **Multimodal Vietnamese Retrieval:** Text-to-image, image-to-text, and clip-level text-to-video search using fine-tuned `SigLIP-2` dual-tower embeddings (`dim=1152`) combined with Vietnamese-aware Okapi BM25 and Reciprocal Rank Fusion (RRF).
-- **Grounded Visual QA:** Single- and multi-image question answering over selected assets (`QA-S`) or workspace-wide retrieval-augmented context (`QA-C0`) using 4-bit quantized `Qwen3-VL-8B-Instruct` with dynamic resolution (`1.2M` pixel budget aligned to Qwen3-VL's `32px` spatial grid) and clean `EasyOCR` text indexing.
-- **Selective Answering:** Calibrated `A2_full` logistic gate combining visual similarity, lexical confidence, OCR overlap, generation log-probability, source coverage, and base-model sufficiency/verification checks to abstain when evidence is insufficient.
+- **Grounded Visual QA:** Single- and multi-image question answering over selected assets or workspace-wide retrieval-augmented context using 4-bit quantized `Qwen3-VL-8B-Instruct` with dynamic resolution (`1.2M` pixel budget aligned to Qwen3-VL's `32px` spatial grid) and clean `EasyOCR` text indexing.
+- **Selective Answering:** Calibrated logistic verification gate combining visual similarity, lexical confidence, OCR overlap, generation log-probability, source coverage, and base-model sufficiency/verification checks to abstain when evidence is insufficient.
 - **Multi-Tenant Media Operations:** JWT authentication, workspace-scoped authorization, checksum-verified idempotent uploads, asynchronous CPU ingestion, reindexing, fenced retry/lease recovery, transactional outbox dispatch, and orphan-free deletion across PostgreSQL, Qdrant, and MinIO.
 - **Single-GPU-Owner Serving:** Dedicated `ai-service` owns both locked models once per host behind a cost-aware deadline scheduler (`cost_aware_deadline`) with bounded queues, cooperative cancellation, exact processor/tokenizer cost estimation, SHA-256 adapter verification, and fail-closed policy loading.
 
@@ -34,11 +34,11 @@ flowchart TD
   WORKER --> AISRV
   AISRV --> SCHED["DeadlineScheduler (cost_aware_deadline)"]
   SCHED --> SIGLIP["SigLIP-2 SO400M + Dual LoRA"]
-  SCHED --> QWEN["Qwen3-VL-8B NF4 + FullCorpus LoRA"]
+  SCHED --> QWEN["Qwen3-VL-8B NF4 + QLoRA"]
 ```
 
-- **Retrieval pipeline:** Queries are NFC-normalized and lowercased; visual encoding uses `google/siglip2-so400m-patch14-384` (`max_length=64`, `float16`, `4`-frame mean pooling for videos). Lexical infographic search indexes clean `EasyOCR` text with Vietnamese Okapi BM25 (`r1_ocr_bm25`, `fixed_k3`).
-- **QA & grounding pipeline:** `Qwen/Qwen3-VL-8B-Instruct` (4-bit NF4, FP16 compute, `sdpa`, language-only LoRA) answers deterministically (`temperature=0.0`) via `option_c_direct_wrapper`, returning verifiable `evidence_id` references while keeping unannotated claim-level semantic grounding explicitly labeled `unannotated_not_evaluated`.
+- **Retrieval pipeline:** Queries are NFC-normalized and lowercased; visual encoding uses `google/siglip2-so400m-patch14-384` (`max_length=64`, `float16`, `4`-frame mean pooling for videos). Lexical infographic search indexes clean `EasyOCR` text with Vietnamese Okapi BM25 (`top-3` evidence selection).
+- **QA & grounding pipeline:** `Qwen/Qwen3-VL-8B-Instruct` (4-bit NF4, FP16 compute, `sdpa`, language-only LoRA) answers deterministically (`temperature=0.0`) with verifiable `evidence_id` citations referencing retrieved source images or video segments.
 - **Production/offline separation:** `src/vietmedia/` never imports `apps/` or `offline/`, `apps/` never imports `offline/`, and production Docker images exclude `offline/` completely.
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [docs/AI_PIPELINE.md](docs/AI_PIPELINE.md) for full details.
@@ -61,18 +61,18 @@ All evaluations follow strict split isolation and identical production-serving p
 
 | Benchmark | Configuration | Measured Metrics |
 |---|---|---|
-| `MSVD-Vi` test (`175` clips / `875` queries) | `SigLIP-2` + `R2_dual_lora` (`4f mean`) | `R@1=0.6720`, `R@5=0.8983`, `R@10=0.9349`, `MRR=0.7718`, `nDCG@10=0.8097` |
-| `UIT-OpenViIC` test (`2,001` imgs / `10,000` queries, zero-shot) | `SigLIP-2` + `R2_dual_lora` | `T2I R@1=0.3948`, `R@5=0.6274`, `MRR=0.5030`, `I2T Hit@1=0.5847` |
-| `ViInfographicVQA` Oracle QA-S (`32px` grid) | `Qwen3-VL-8B` + `FullCorpus_final` | `ANLS=0.7537`, `Paper=0.7620`, `Single=0.9019`, `Multi=0.6055` |
-| `ViInfographicVQA` RAG (`k=3`) | `r1_ocr_bm25` + `FullCorpus_final` | `Evidence R@5=0.8767`, `ANLS=0.5704` (`Single=0.6949`, `Multi=0.4458`) |
-| Selective answering (`A2_full`) | Unseen holdout split | Coverage `90.00%`, verified negative refusal `100.00%` |
+| `MSVD-Vi` test (`175` clips / `875` queries) | `SigLIP-2` Dual-LoRA (`4f` mean pooling) | `R@1=0.6720`, `R@5=0.8983`, `R@10=0.9349`, `MRR=0.7718`, `nDCG@10=0.8097` |
+| `UIT-OpenViIC` test (`2,001` imgs / `10,000` queries, zero-shot) | `SigLIP-2` Dual-LoRA | `T2I R@1=0.3948`, `R@5=0.6274`, `MRR=0.5030`, `I2T Hit@1=0.5847` |
+| `ViInfographicVQA` Oracle QA (`32px` grid) | `Qwen3-VL-8B` QLoRA | `ANLS=0.7537`, `Paper=0.7620`, `Single=0.9019`, `Multi=0.6055` |
+| `ViInfographicVQA` RAG (`k=3`) | `OCR-BM25` + `Qwen3-VL-8B` QLoRA | `Evidence R@5=0.8767`, `ANLS=0.5704` (`Single=0.6949`, `Multi=0.4458`) |
+| Selective answering | Calibrated logistic gate (holdout) | Coverage `90.00%`, verified negative refusal `100.00%` |
 
 ### Single-T4 Serving & Runtime
 
 | Metric | Measured Result |
 |---|---|
 | Live Qdrant `ANN Recall@10` vs. exact (`2,001` imgs / `200` queries) | `1.0000` |
-| Warm HTTP search `P95` / `QA-S c=1` HTTP `P95` | `24.74 ms` / `9,341.51 ms` |
+| Warm HTTP search `P95` / Selected-image QA (`c=1`) HTTP `P95` | `24.74 ms` / `9,341.51 ms` |
 | Sustained mixed stress (`c=4`, `15 min`, live HTTP) | `324/324` (`100.0%`), peak VRAM `69.69%`, memory growth `4.12%` |
 | Shutdown VRAM release / schema & citation validity | `100.0%` freed (`0 MB` remaining) / `100.0%` valid |
 | CPU-only Docker Compose footprint (UI, API, Postgres, Qdrant, MinIO, Celery) | `~464 MiB` total RAM; AI endpoints return HTTP `503` when GPU service is absent |
