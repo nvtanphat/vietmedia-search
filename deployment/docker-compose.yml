@@ -226,7 +226,7 @@ services:
     restart: unless-stopped
     mem_limit: 256m
     cpus: 0.5
-    command: ["celery", "-A", "apps.worker.celery_app:celery_app", "beat", "--loglevel=INFO"]
+    command: ["celery", "-A", "apps.worker.celery_app:celery_app", "beat", "--loglevel=INFO", "--schedule=/tmp/celerybeat-schedule"]
     environment: *common-env
     depends_on:
       redis:

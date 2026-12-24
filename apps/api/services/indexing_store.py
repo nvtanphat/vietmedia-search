@@ -33,7 +33,7 @@ def extract_optional_ocr(
     del source_id  # Keep stored OCR text clean (no [asset_id] UUID prefix) for eval/prod BM25 parity.
     rp = getattr(runtime, "runtime_policy", None)
     ocr_cfg = rp.ocr if rp is not None else OCRPolicyConfig(enabled=False)
-    if not bool(getattr(settings, "enable_ocr", False) or ocr_cfg.enabled):
+    if not (bool(getattr(settings, "enable_ocr", False)) and ocr_cfg.enabled):
         return None
     backend = ocr_cfg.backend
     min_conf = ocr_cfg.min_confidence

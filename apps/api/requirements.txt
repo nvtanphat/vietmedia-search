@@ -7,8 +7,9 @@ alembic==1.14.0
 psycopg[binary]==3.2.3
 boto3==1.35.90
 qdrant-client==1.12.2
-redis==5.2.1
+redis==6.1.0
 celery==5.4.0
+packaging==24.2
 numpy==1.26.4
 pillow==11.1.0
 opencv-python-headless==4.10.0.84
