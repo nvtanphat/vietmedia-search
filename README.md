@@ -17,23 +17,7 @@ Self-hosted Vietnamese multimodal search and citation-grounded Visual QA for ima
 
 ## System Architecture & AI Pipeline
 
-```mermaid
-flowchart TD
-  WEB["apps/web (Next.js 15.5 + TypeScript)"] --> API["apps/api (FastAPI, AuthZ, SQLAlchemy)"]
-  API --> PG[("PostgreSQL 16")]
-  API --> QDRANT[("Qdrant v1.12")]
-  API --> MINIO[("MinIO / S3")]
-  API --> REDIS[("Redis 7")]
-  REDIS --> WORKER["apps/worker (Celery CPU)"]
-  WORKER --> PG
-  WORKER --> QDRANT
-  WORKER --> MINIO
-  API --> AISRV["ai-service (sole GPU owner)"]
-  WORKER --> AISRV
-  AISRV --> SCHED["DeadlineScheduler (cost_aware_deadline)"]
-  SCHED --> SIGLIP["SigLIP-2 SO400M + Dual LoRA"]
-  SCHED --> QWEN["Qwen3-VL-8B NF4 + QLoRA"]
-```
+![VietMedia Search System Architecture](docs/assets/architecture.svg)
 
 - **Retrieval pipeline:** Queries are NFC-normalized and lowercased; visual encoding uses `google/siglip2-so400m-patch14-384` (`max_length=64`, `float16`, `4`-frame mean pooling for videos). Lexical infographic search indexes clean `EasyOCR` text with Vietnamese Okapi BM25 (`top-3` evidence selection).
 - **QA & grounding pipeline:** `Qwen/Qwen3-VL-8B-Instruct` (4-bit NF4, FP16 compute, `sdpa`, language-only LoRA) answers deterministically (`temperature=0.0`) with verifiable `evidence_id` citations referencing retrieved source images or video segments.
