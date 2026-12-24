@@ -16,11 +16,8 @@ const NAV = [
 
 function BrandMark() {
   return (
-    <Link href="/" className="flex items-center gap-2">
-      <span className="w-7 h-7 rounded-md bg-ink-900 text-white text-xs font-bold tracking-tight flex items-center justify-center">
-        VM
-      </span>
-      <span className="text-[16px] font-semibold tracking-tight text-ink-950">VietMedia</span>
+    <Link href="/" className="inline-flex items-center">
+      <span className="text-[17px] font-semibold tracking-tight text-ink-950">VietMedia</span>
     </Link>
   );
 }
