@@ -69,7 +69,7 @@ function AssistantBubble({ turn, thumbMap, onSelectCitation }: { turn: QaTurn; t
       <span className="w-7 h-7 rounded-full bg-brand-600 text-white flex items-center justify-center shrink-0 mt-0.5">
         <Sparkles className="w-3.5 h-3.5" />
       </span>
-      <div className="flex-1 min-w-0 rounded-2xl border border-canvas-300 bg-white p-3.5 shadow-sm space-y-3">
+      <div className="flex-1 min-w-0 rounded-xl border border-canvas-300 bg-white p-3.5 shadow-sm space-y-3">
         {turn.loading && (
           <div className="flex items-center gap-2 text-xs text-ink-500">
             <Loader2 className="w-3.5 h-3.5 animate-spin text-brand-600" />
@@ -119,7 +119,7 @@ function TurnList({ turns, thumbMap, onSelectCitation }: { turns: QaTurn[]; thum
             <span className="w-7 h-7 rounded-full border border-canvas-300 bg-white text-ink-500 flex items-center justify-center shrink-0 mt-0.5">
               <UserRound className="w-3.5 h-3.5" />
             </span>
-            <div className="rounded-2xl bg-brand-50 border border-brand-100 px-3.5 py-2.5 text-[13.5px] text-ink-950 flex-1">{t.question}</div>
+            <div className="rounded-xl bg-brand-50 border border-brand-100 px-3.5 py-2.5 text-[13.5px] text-ink-950 flex-1">{t.question}</div>
           </div>
           <AssistantBubble turn={t} thumbMap={thumbMap} onSelectCitation={onSelectCitation} />
         </div>
@@ -180,8 +180,8 @@ export function AiAssistantPanel({
         <TurnList turns={chat.turns} thumbMap={mergedThumbs} onSelectCitation={onSelectCitation} />
       </div>
       <form onSubmit={chat.ask} className="p-4 border-t border-canvas-300 bg-canvas-100">
-        <div className="flex items-center gap-2 rounded-xl border border-canvas-300 bg-white px-3 py-1.5 shadow-sm focus-within:border-brand-600">
-          <input value={chat.question} onChange={(e) => chat.setQuestion(e.target.value)} placeholder="Đặt câu hỏi về media đã chọn…" className="flex-1 text-sm text-ink-950 bg-transparent py-1.5 focus:outline-none" />
+        <div className="flex items-center gap-2 rounded-lg border border-canvas-300 bg-white px-3 py-1.5 shadow-sm focus-within:border-brand-600">
+          <input value={chat.question} onChange={(e) => chat.setQuestion(e.target.value)} placeholder="Đặt câu hỏi về media đã chọn…" className="flex-1 text-sm text-ink-950 bg-transparent py-1 focus:outline-none" />
           <button type="submit" disabled={chat.busy || !chat.question.trim()} aria-label="Gửi câu hỏi" className="w-8 h-8 rounded-lg bg-brand-600 text-white flex items-center justify-center hover:bg-brand-700 disabled:opacity-40 transition shrink-0">
             <Send className="w-4 h-4" />
           </button>

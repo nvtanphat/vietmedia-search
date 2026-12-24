@@ -16,17 +16,17 @@ function LibraryHeader(p: { kindFilter: string; onKindChange: (v: string) => voi
   return (
     <header className="flex flex-wrap items-end justify-between gap-4">
       <div>
-        <div className="flex items-center gap-1.5 text-xs text-ink-500 mb-2">
+        <div className="flex items-center gap-1.5 text-xs text-ink-500 mb-3">
           <Home className="w-3.5 h-3.5" /><ChevronRight className="w-3.5 h-3.5" /><span className="font-medium text-ink-700">Thư viện</span>
         </div>
-        <h1 className="text-2xl md:text-[28px] font-bold tracking-tight text-ink-950">Thư viện media</h1>
+        <h1 className="text-2xl font-bold tracking-tight text-ink-950">Thư viện media</h1>
         <p className="text-sm text-ink-500 mt-1">Quản lý tài nguyên, trạng thái chỉ mục, reindex và chọn media để hỏi AI.</p>
       </div>
       <div className="flex flex-wrap items-center gap-2 text-xs font-medium">
-        <button type="button" onClick={() => p.onKindChange("")} className={`px-3.5 py-1.5 rounded-xl border transition ${pillCls("")}`}>Tất cả</button>
-        <button type="button" onClick={() => p.onKindChange("image")} className={`px-3.5 py-1.5 rounded-xl border transition ${pillCls("image")}`}>Hình ảnh</button>
-        <button type="button" onClick={() => p.onKindChange("video")} className={`px-3.5 py-1.5 rounded-xl border transition ${pillCls("video")}`}>Video</button>
-        <button type="button" onClick={p.onRefresh} className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl border border-canvas-300 bg-white text-ink-700 hover:bg-canvas-100 transition">
+        <button type="button" onClick={() => p.onKindChange("")} className={`px-3.5 py-1.5 rounded-lg border transition ${pillCls("")}`}>Tất cả</button>
+        <button type="button" onClick={() => p.onKindChange("image")} className={`px-3.5 py-1.5 rounded-lg border transition ${pillCls("image")}`}>Hình ảnh</button>
+        <button type="button" onClick={() => p.onKindChange("video")} className={`px-3.5 py-1.5 rounded-lg border transition ${pillCls("video")}`}>Video</button>
+        <button type="button" onClick={p.onRefresh} className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg border border-canvas-300 bg-white text-ink-700 hover:bg-canvas-100 transition">
           <RefreshCw className="w-3.5 h-3.5" />Làm mới
         </button>
       </div>
@@ -36,7 +36,7 @@ function LibraryHeader(p: { kindFilter: string; onKindChange: (v: string) => voi
 
 function SelectedAssetPanel(p: { selected: AssetDetail; onReindex: (a: AssetDetail) => void; onDelete: (a: AssetDetail) => void }) {
   return (
-    <section className="rounded-2xl border border-canvas-300 bg-white p-5 space-y-4 shadow-sm">
+    <section className="rounded-xl border border-canvas-300 bg-white p-5 space-y-4 shadow-sm">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h2 className="text-base font-bold text-ink-950">{p.selected.filename}</h2>
@@ -60,10 +60,10 @@ function SelectedAssetPanel(p: { selected: AssetDetail; onReindex: (a: AssetDeta
 
 function EmptyLibrary({ activeWs }: { activeWs: string }) {
   return (
-    <div className="rounded-2xl border border-canvas-300 bg-white p-10 text-center space-y-3">
+    <div className="rounded-xl border border-canvas-300 bg-white p-10 text-center space-y-3">
       <p className="text-sm text-ink-500">{activeWs ? "Workspace chưa có media nào." : "Vui lòng đăng nhập để xem thư viện của bạn."}</p>
       {activeWs && (
-        <Link href="/upload" className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-brand-600 text-white text-xs font-semibold hover:bg-brand-700 transition">
+        <Link href="/upload" className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-brand-600 text-white text-xs font-semibold hover:bg-brand-700 transition">
           <UploadCloud className="w-4 h-4" />Tải lên media đầu tiên
         </Link>
       )}
@@ -142,7 +142,7 @@ export default function LibraryPage() {
   const selectedIds = new Set(selectedMedia.map((m) => m.asset_id));
 
   return (
-    <div className="max-w-6xl w-full mx-auto p-5 md:p-8 space-y-6">
+    <div className="w-full max-w-[1360px] px-6 md:px-8 py-6 space-y-5">
       <LibraryHeader kindFilter={kindFilter} onKindChange={setKindFilter} onRefresh={lib.load} />
       {lib.error && <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">{lib.error}</div>}
       {lib.inspect && <SelectedAssetPanel selected={lib.inspect} onReindex={handleReindex} onDelete={handleDelete} />}

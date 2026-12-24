@@ -62,7 +62,7 @@ function CardThumbnail(p: { title: string; kind: "image" | "video"; thumbnailUrl
       )}
       <SelectCheck selected={p.selected} onToggle={p.onToggleSelect} />
       {p.badge && (
-        <span className="absolute bottom-2.5 right-2.5 inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-black/75 text-[11px] font-medium text-white">
+        <span className="absolute bottom-2 right-2 inline-flex items-center gap-1 px-2 py-0.5 rounded bg-black/75 text-[11px] font-medium text-white">
           <Play className="w-2.5 h-2.5 fill-current" />
           {p.badge}
         </span>
@@ -83,7 +83,7 @@ export function MediaCard(p: MediaCardProps) {
       tabIndex={0}
       onClick={p.onClick}
       onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); p.onClick?.(); } }}
-      className={`text-left group rounded-2xl overflow-hidden border bg-white shadow-[0_1px_2px_rgba(0,0,0,0.03)] transition cursor-pointer ${borderCls}`}
+      className={`text-left group rounded-xl overflow-hidden border bg-white shadow-[0_1px_2px_rgba(0,0,0,0.04)] transition cursor-pointer ${borderCls}`}
     >
       <CardThumbnail title={p.title} kind={p.kind} thumbnailUrl={p.thumbnailUrl} badge={badge} selected={p.selected} onToggleSelect={p.onToggleSelect} />
       <div className="px-3.5 py-2.5 flex items-center justify-between gap-2">

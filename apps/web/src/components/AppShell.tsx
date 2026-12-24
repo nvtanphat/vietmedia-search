@@ -36,7 +36,7 @@ function SidebarNav({ pathname, onNavigate }: { pathname: string; onNavigate?: (
           ? "bg-brand-100 text-brand-700 font-semibold"
           : "text-ink-700 hover:bg-canvas-200/70 hover:text-ink-950";
         return (
-          <Link key={href} href={href} onClick={onNavigate} className={`flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm transition ${cls}`}>
+          <Link key={href} href={href} onClick={onNavigate} className={`flex items-center gap-3 px-3 py-2 rounded-lg text-sm transition ${cls}`}>
             <Icon className={`w-4 h-4 ${active ? "text-brand-600" : "text-ink-500"}`} />
             {label}
           </Link>

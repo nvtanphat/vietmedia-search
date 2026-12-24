@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { ChevronRight, Film, Home, Image as ImageIcon, Layers, Search as SearchIcon, X } from "lucide-react";
+import { ChevronRight, Film, Home, Image as ImageIcon, Search as SearchIcon, X } from "lucide-react";
 import { AiAssistantPanel } from "@/components/AiAssistantPanel";
 import { MediaCard } from "@/components/MediaCard";
 import { MediaPreviewModal } from "@/components/MediaPreviewModal";
@@ -31,8 +31,8 @@ function SearchBar(p: { query: string; loading: boolean; onChange: (v: string) =
         <input
           value={p.query}
           onChange={(e) => p.onChange(e.target.value)}
-          placeholder="Tìm kiếm theo ngữ nghĩa hoặc chữ trong ảnh (VD: Du lịch Đà Nẵng)…"
-          className="w-full pl-10 pr-9 py-2.5 rounded-xl bg-white border border-canvas-300 text-sm text-ink-950 shadow-sm focus:outline-none focus:border-brand-600"
+          placeholder="Tìm kiếm theo ngữ nghĩa hoặc chữ trong ảnh (VD: điều chỉnh giá điện)…"
+          className="w-full pl-10 pr-9 py-2 rounded-lg bg-white border border-canvas-300 text-sm text-ink-950 shadow-sm focus:outline-none focus:border-brand-600"
         />
         {p.query && (
           <button type="button" onClick={() => p.onChange("")} aria-label="Xóa từ khóa" className="absolute right-3 top-1/2 -translate-y-1/2 text-ink-500 hover:text-ink-900">
@@ -40,7 +40,7 @@ function SearchBar(p: { query: string; loading: boolean; onChange: (v: string) =
           </button>
         )}
       </div>
-      <button type="submit" disabled={p.loading} className="px-6 py-2.5 rounded-xl bg-brand-600 text-white font-semibold text-sm hover:bg-brand-700 disabled:opacity-50 transition shrink-0 shadow-sm">
+      <button type="submit" disabled={p.loading} className="px-5 py-2 rounded-lg bg-brand-600 text-white font-semibold text-sm hover:bg-brand-700 disabled:opacity-50 transition shrink-0 shadow-sm">
         {p.loading ? "Đang tìm…" : "Tìm kiếm"}
       </button>
     </form>
@@ -53,19 +53,16 @@ function FilterRow(p: { targetKind: KindFilter; mode: SearchMode; onKind: (k: Ki
   return (
     <div className="flex flex-wrap items-center justify-between gap-2.5">
       <div className="flex flex-wrap items-center gap-2 text-xs font-medium">
-        <button type="button" onClick={() => p.onKind("")} className={`px-3.5 py-1.5 rounded-xl border transition ${pillCls(p.targetKind === "")}`}>Tất cả</button>
-        <button type="button" onClick={() => p.onKind("image")} className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl border transition ${pillCls(p.targetKind === "image")}`}>
+        <button type="button" onClick={() => p.onKind("")} className={`px-3.5 py-1.5 rounded-lg border transition ${pillCls(p.targetKind === "")}`}>Tất cả</button>
+        <button type="button" onClick={() => p.onKind("image")} className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg border transition ${pillCls(p.targetKind === "image")}`}>
           <ImageIcon className="w-3.5 h-3.5" />Hình ảnh
         </button>
-        <button type="button" onClick={() => p.onKind("video")} className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl border transition ${pillCls(p.targetKind === "video")}`}>
+        <button type="button" onClick={() => p.onKind("video")} className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg border transition ${pillCls(p.targetKind === "video")}`}>
           <Film className="w-3.5 h-3.5" />Video
         </button>
-        <button type="button" onClick={() => p.onMode("hybrid")} className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl border transition ${pillCls(p.mode === "hybrid")}`}>
-          <Layers className="w-3.5 h-3.5" />Kết hợp
-        </button>
       </div>
-      <select value={p.mode} onChange={(e) => p.onMode(e.target.value as SearchMode)} className="rounded-xl bg-white border border-canvas-300 px-3 py-1.5 text-xs font-medium text-ink-700 focus:outline-none focus:border-brand-600">
-        <option value="hybrid">Liên quan nhất (Hybrid)</option>
+      <select value={p.mode} onChange={(e) => p.onMode(e.target.value as SearchMode)} className="rounded-lg bg-white border border-canvas-300 px-3 py-1.5 text-xs font-medium text-ink-700 focus:outline-none focus:border-brand-600">
+        <option value="hybrid">Kết hợp (Dense + BM25)</option>
         <option value="dense">Ngữ nghĩa (SigLIP 2)</option>
         <option value="bm25">Chữ trong ảnh (BM25)</option>
       </select>
@@ -173,9 +170,9 @@ export default function SearchPage() {
 
   return (
     <div className="flex-1 flex flex-col xl:flex-row min-w-0">
-      <div className="flex-1 min-w-0 p-5 md:p-8 space-y-5">
+      <div className="flex-1 min-w-0 px-6 md:px-8 py-6 space-y-5">
         <Breadcrumb label="Khám phá" />
-        <h1 className="text-2xl md:text-[28px] font-bold tracking-tight text-ink-950">Tìm kiếm hình ảnh &amp; video</h1>
+        <h1 className="text-2xl font-bold tracking-tight text-ink-950">Tìm kiếm hình ảnh &amp; video</h1>
         <SearchBar query={s.query} loading={s.loading} onChange={s.setQuery} onSubmit={s.runSearch} />
         <FilterRow targetKind={s.targetKind} mode={s.mode} onKind={s.setTargetKind} onMode={s.setMode} />
         {s.error && <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">{s.error}</div>}
@@ -191,7 +188,7 @@ export default function SearchPage() {
           onToggleAsset={(a) => toggleSelectedMedia({ asset_id: a.id, filename: a.filename, kind: a.kind, thumbnail_url: a.segments[0]?.thumbnail_url || a.preview_url })}
         />
       </div>
-      <AiAssistantPanel className="w-full xl:w-[390px] shrink-0 xl:sticky xl:top-0 xl:h-screen" thumbnailMap={thumbMap} onSelectCitation={preview.openCitation} />
+      <AiAssistantPanel className="w-full xl:w-[360px] shrink-0 xl:sticky xl:top-0 xl:h-screen" thumbnailMap={thumbMap} onSelectCitation={preview.openCitation} />
       <MediaPreviewModal target={preview.target} onClose={preview.close} />
     </div>
   );

@@ -20,7 +20,7 @@ function UploadEntryRow({ entry, onRetry }: { entry: UploadEntry; onRetry: () =>
   const pct = entry.job ? entry.job.progress_pct : entry.progress;
   const barCls = entry.error ? "bg-rose-500" : "bg-brand-600";
   return (
-    <div className="rounded-2xl bg-white border border-canvas-300 p-4 space-y-2.5 shadow-sm">
+    <div className="rounded-xl bg-white border border-canvas-300 p-4 space-y-2.5 shadow-sm">
       <div className="flex items-center justify-between gap-3 text-sm">
         <span className="font-semibold text-ink-950 truncate">{entry.filename}</span>
         <span className="text-xs text-ink-500 shrink-0">{formatBytes(entry.size)} · {entry.phase}</span>
@@ -31,7 +31,7 @@ function UploadEntryRow({ entry, onRetry }: { entry: UploadEntry; onRetry: () =>
       {entry.error && <p className="text-xs text-rose-700">{entry.error}</p>}
       {entry.job?.last_error && <p className="text-xs text-rose-700">{entry.job.last_error}</p>}
       {entry.job?.retryable && entry.job.state.startsWith("FAILED") && (
-        <button type="button" onClick={onRetry} className="inline-flex items-center gap-1.5 text-xs font-semibold px-3 py-1.5 rounded-xl border border-canvas-300 text-ink-800 hover:bg-canvas-100">
+        <button type="button" onClick={onRetry} className="inline-flex items-center gap-1.5 text-xs font-semibold px-3 py-1.5 rounded-lg border border-canvas-300 text-ink-800 hover:bg-canvas-100">
           <RefreshCw className="w-3 h-3" />Thử lại
         </button>
       )}
@@ -65,9 +65,9 @@ async function uploadSingleFile(
 
 function UploadDropzone({ onFiles }: { onFiles: (f: FileList | null) => void }) {
   return (
-    <label className="block rounded-2xl border-2 border-dashed border-canvas-300 hover:border-brand-600 bg-white p-12 text-center cursor-pointer transition shadow-sm">
-      <span className="w-12 h-12 rounded-2xl bg-brand-100 text-brand-700 flex items-center justify-center mx-auto mb-3">
-        <UploadCloud className="w-6 h-6" />
+    <label className="block rounded-xl border-2 border-dashed border-canvas-300 hover:border-brand-600 bg-white p-10 text-center cursor-pointer transition shadow-sm">
+      <span className="w-11 h-11 rounded-xl bg-brand-100 text-brand-700 flex items-center justify-center mx-auto mb-3">
+        <UploadCloud className="w-5 h-5" />
       </span>
       <div className="text-sm font-semibold text-ink-950">Chọn ảnh hoặc video (JPEG, PNG, WebP, MP4, AVI, MOV, WebM)</div>
       <div className="text-xs text-ink-500 mt-1">Tự động tính SHA-256 chống trùng lặp, trích xuất OCR và tạo embedding đa phương thức.</div>
@@ -117,12 +117,12 @@ function useUploadEntries() {
 export default function UploadPage() {
   const { entries, handleFiles, retryEntry } = useUploadEntries();
   return (
-    <div className="max-w-4xl w-full mx-auto p-5 md:p-8 space-y-6">
+    <div className="w-full max-w-[1360px] px-6 md:px-8 py-6 space-y-5">
       <header>
-        <div className="flex items-center gap-1.5 text-xs text-ink-500 mb-2">
+        <div className="flex items-center gap-1.5 text-xs text-ink-500 mb-3">
           <Home className="w-3.5 h-3.5" /><ChevronRight className="w-3.5 h-3.5" /><span className="font-medium text-ink-700">Tải lên</span>
         </div>
-        <h1 className="text-2xl md:text-[28px] font-bold tracking-tight text-ink-950">Tải lên &amp; lập chỉ mục media</h1>
+        <h1 className="text-2xl font-bold tracking-tight text-ink-950">Tải lên &amp; lập chỉ mục media</h1>
         <p className="text-sm text-ink-500 mt-1">Tải lên trực tiếp qua pre-signed URL và theo dõi tiến trình indexing bất đồng bộ.</p>
       </header>
       <UploadDropzone onFiles={handleFiles} />
