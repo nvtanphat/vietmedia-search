@@ -17,7 +17,6 @@ from __future__ import annotations
 import hashlib
 import math
 import os
-import platform
 import random
 import subprocess
 import sys
@@ -25,7 +24,6 @@ import time
 from pathlib import Path
 from typing import Any
 
-from offline.evaluation import sha256_file, write_json
 from offline.training import (
     SessionTimeBudget,
     build_canonical_unseen_manifest,
@@ -39,6 +37,7 @@ from offline.training import (
     run_training_loop,
 )
 from offline.training.qlora_config import QLoRAConfig
+from offline.training.qlora_model import load_qlora_model, write_qlora_outputs
 from src.vietmedia.config import QAConfig
 
 
@@ -67,247 +66,215 @@ def _find_manifest(name: str) -> Path:
     raise FileNotFoundError(f"Could not locate {name} under /kaggle/input")
 
 
-def main() -> None:
-    session_start = time.perf_counter()
-    os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
-    run_id = os.environ["VMS_RUN_ID"]
-    stage = os.environ.get("VMS_STAGE", "qa-qlora")
-    source_sha = os.environ["VMS_SOURCE_SHA256"]
-    out_dir = Path(os.environ["VMS_OUTPUT_DIR"])
-    out_dir.mkdir(parents=True, exist_ok=True)
-
-    train_mode = os.environ.get("VMS_TRAIN_MODE", "fresh").strip().lower()
-    if train_mode not in ("fresh", "warm_start", "exact_resume"):
-        raise ValueError(f"Unsupported VMS_TRAIN_MODE={train_mode!r}")
-
-    qa_cfg = QAConfig()
-    qlora_cfg = QLoRAConfig()
-    seed = int(os.environ.get("VMS_SEED", str(qlora_cfg.seed)))
-    lr = float(os.environ.get("VMS_LR", str(qlora_cfg.learning_rate)))
-    grad_accum = int(os.environ.get("VMS_GRAD_ACCUM", str(qlora_cfg.gradient_accumulation_steps)))
-    ckpt_every = int(os.environ.get("VMS_CKPT_EVERY", "800"))
-    max_samples_env = os.environ.get("VMS_MAX_TRAIN_SAMPLES", "").strip()
-    train_split_name = os.environ.get("VMS_TRAIN_JSONL", "unseen_remaining.jsonl").strip()
-    manifest_name = os.environ.get("VMS_MANIFEST_JSON", "canonical_manifest.json").strip()
-    max_wall_s = float(os.environ.get("VMS_MAX_WALL_CLOCK_S", "28800"))
-    safety_margin_s = float(os.environ.get("VMS_STOP_MARGIN_S", "1200"))
-    dynamic_res = os.environ.get("VMS_DYNAMIC_RESOLUTION", "0").strip().lower() in ("1", "true", "yes")
-    pixel_budget = int(os.environ.get("VMS_TOTAL_PIXEL_BUDGET", str(qa_cfg.total_pixel_budget)))
-    warmstart_env = os.environ.get("VMS_WARMSTART_ADAPTER", "").strip()
-    warmstart_sha = os.environ.get("VMS_WARMSTART_SHA256", "").strip()
-    resume_env = os.environ.get("VMS_RESUME_CKPT", "").strip()
-
-    _install_deps()
-    import bitsandbytes as bnb
-    import torch
-    from peft import LoraConfig, PeftModel, get_peft_model, prepare_model_for_kbit_training
-    from transformers import AutoProcessor, BitsAndBytesConfig, Qwen3VLForConditionalGeneration
-
-    random.seed(seed)
-    torch.manual_seed(seed)
-
+def _load_qlora_dataset(
+    out_dir: Path, train_split_name: str, manifest_name: str, max_samples_env: str
+) -> tuple[Path, Path, str, list[dict[str, Any]], str]:
     reconstruct_unseen = os.environ.get("VMS_RECONSTRUCT_UNSEEN", "0").strip().lower() in ("1", "true", "yes")
     if reconstruct_unseen:
-        dev60_path = _find_manifest("dev_60.jsonl")
-        pilot_path = _find_manifest("train_pilot_1600.jsonl")
         hf_root = Path("/tmp/viinfographic_full")
         raw_dir = download_viinfographic_annotations(hf_root, include_images=True)
-        image_root = hf_root
-        manifest_path, built_manifest = build_canonical_unseen_manifest(
+        manifest_path, _ = build_canonical_unseen_manifest(
             raw_dir,
-            dev60_path,
-            pilot_path,
+            _find_manifest("dev_60.jsonl"),
+            _find_manifest("train_pilot_1600.jsonl"),
             out_dir / "_canonical_manifest",
         )
-        data_root = manifest_path.parent
-        train_split_name = "unseen_remaining.jsonl"
-        print(f"[train_qlora] reconstructed canonical manifest counts={built_manifest['counts']}", flush=True)
+        data_root, image_root, train_split_name = manifest_path.parent, hf_root, "unseen_remaining.jsonl"
     else:
         manifest_path = _find_manifest(manifest_name)
-        data_root = manifest_path.parent
-        image_root = data_root
+        data_root = image_root = manifest_path.parent
     dataset_hash = compute_dataset_hash(manifest_path)
     all_rows = load_jsonl(data_root / train_split_name)
     limit = int(max_samples_env) if max_samples_env else len(all_rows)
     dataset = all_rows[: max(1, min(limit, len(all_rows)))]
     ordered_qid_sha = hashlib.sha256("\n".join(str(r["question_id"]) for r in dataset).encode("utf-8")).hexdigest()
+    return manifest_path, image_root, dataset_hash, dataset, ordered_qid_sha
 
-    effective_config = {
+
+def _build_effective_qlora_config(
+    qa_cfg: QAConfig,
+    qlora_cfg: QLoRAConfig,
+    train_split: str,
+    ordered_qid_sha: str,
+    n_samples: int,
+    params: dict[str, Any],
+) -> dict[str, Any]:
+    return {
         "base_model_id": qa_cfg.model_id,
         "base_model_revision": qa_cfg.model_revision,
-        "train_split": train_split_name,
+        "train_split": train_split,
         "ordered_qid_sha256": ordered_qid_sha,
-        "train_samples": len(dataset),
-        "seed": seed,
-        "lr": lr,
-        "grad_accum": grad_accum,
+        "train_samples": n_samples,
+        "seed": params["seed"],
+        "lr": params["lr"],
+        "grad_accum": params["grad_accum"],
         "lora_r": qlora_cfg.lora_r,
         "lora_alpha": qlora_cfg.lora_alpha,
         "lora_dropout": qlora_cfg.lora_dropout,
-        "dynamic_resolution": dynamic_res,
-        "total_pixel_budget": pixel_budget if dynamic_res else None,
+        "dynamic_resolution": params["dynamic_res"],
+        "total_pixel_budget": params["pixel_budget"] if params["dynamic_res"] else None,
         "max_image_side": qa_cfg.max_image_side,
     }
-    config_hash = compute_config_hash(effective_config)
 
-    bnb_cfg = BitsAndBytesConfig(
-        load_in_4bit=True,
-        bnb_4bit_quant_type="nf4",
-        bnb_4bit_compute_dtype=torch.float16,
-        bnb_4bit_use_double_quant=True,
-    )
-    n_gpus = torch.cuda.device_count()
-    print(f"[train_qlora] cuda_devices={n_gpus} dynamic_res={dynamic_res} train_mode={train_mode}", flush=True)
-    processor = AutoProcessor.from_pretrained(qa_cfg.model_id, revision=qa_cfg.processor_revision)
-    base_model = Qwen3VLForConditionalGeneration.from_pretrained(
-        qa_cfg.model_id,
-        revision=qa_cfg.model_revision,
-        quantization_config=bnb_cfg,
-        dtype=torch.float16,
-        attn_implementation="sdpa",
-        device_map="auto",
-    )
-    if hasattr(base_model, "hf_device_map"):
-        from collections import Counter
 
-        print(
-            f"[train_qlora] hf_device_map_counts={dict(Counter(str(v) for v in base_model.hf_device_map.values()))}",
-            flush=True,
-        )
-    base_model.config.use_cache = False
-    base_model = prepare_model_for_kbit_training(base_model, use_gradient_checkpointing=True)
-
-    resume_ckpt_dir: Path | None = None
-    if train_mode == "exact_resume":
-        if not resume_env:
-            raise ValueError("exact_resume requires VMS_RESUME_CKPT")
-        resume_ckpt_dir = Path(resume_env)
-        model = PeftModel.from_pretrained(base_model, str(resume_ckpt_dir), is_trainable=True)
-    elif train_mode == "warm_start":
-        if not warmstart_env:
-            raise ValueError("warm_start requires VMS_WARMSTART_ADAPTER")
-        ws_path = Path(warmstart_env)
-        if warmstart_sha and sha256_file(ws_path) != warmstart_sha:
-            raise ValueError(f"Warm-start adapter SHA mismatch for {ws_path}")
-        model = PeftModel.from_pretrained(base_model, str(ws_path.parent), is_trainable=True)
-    else:
-        lm_targets = [
-            name
-            for name, _ in base_model.named_modules()
-            if any(name.endswith(t) for t in qlora_cfg.target_modules)
-            and "visual" not in name.lower()
-            and "vision_tower" not in name.lower()
-        ]
-        lora_cfg = LoraConfig(
-            r=qlora_cfg.lora_r,
-            lora_alpha=qlora_cfg.lora_alpha,
-            lora_dropout=qlora_cfg.lora_dropout,
-            bias="none",
-            task_type="CAUSAL_LM",
-            target_modules=lm_targets,
-        )
-        model = get_peft_model(base_model, lora_cfg)
-
-    vision_trainable = sum(
-        p.numel()
-        for n, p in model.named_parameters()
-        if p.requires_grad and ("visual" in n.lower() or "vision" in n.lower())
-    )
-    if vision_trainable != 0:
-        raise RuntimeError(f"Vision encoder must remain frozen, found {vision_trainable} trainable params")
-
-    trainable_params = [p for p in model.parameters() if p.requires_grad]
-    optimizer = bnb.optim.PagedAdamW8bit(trainable_params, lr=lr)
-    total_opt_steps = max(1, math.ceil(len(dataset) / grad_accum))
-    scheduler = build_cosine_warmup_scheduler(torch, optimizer, total_opt_steps=total_opt_steps, warmup_ratio=0.05)
-
+def _make_qlora_callbacks(
+    qa_cfg: QAConfig, model: Any, processor: Any, image_root: Path, params: dict[str, Any]
+) -> tuple[Any, Any]:
     def _loss_fn(row: dict[str, Any]) -> Any:
-        batch, _, _ = build_multimodal_sft_batch(
+        batch = build_multimodal_sft_batch(
             processor,
             image_root,
             row,
             qa_cfg.max_image_side,
             model.device,
-            dynamic_resolution=dynamic_res,
-            total_pixel_budget=pixel_budget,
-        )
+            dynamic_resolution=params["dynamic_res"],
+            total_pixel_budget=params["pixel_budget"],
+        )[0]
         return model(**batch).loss
 
     def _weights_writer(staging_dir: Path) -> str:
         model.save_pretrained(str(staging_dir))
-        if (staging_dir / "adapter_model.safetensors").is_file():
-            return "adapter_model.safetensors"
-        return "adapter_model.bin"
+        return (
+            "adapter_model.safetensors"
+            if (staging_dir / "adapter_model.safetensors").is_file()
+            else "adapter_model.bin"
+        )
 
-    # CRITICAL: from_pretrained() leaves the model in eval() mode, which silently disables
-    # gradient checkpointing and blows up activation VRAM on Tesla T4!
-    model.train()
-    model.config.use_cache = False
-    budget = SessionTimeBudget(max_seconds=max_wall_s, safety_margin_seconds=safety_margin_s, start_time=session_start)
-    result = run_training_loop(
+    return _loss_fn, _weights_writer
+
+
+def _build_qlora_loop_kw(
+    qa_cfg: QAConfig,
+    model_ctx: tuple[Any, Any, Any, Any, list[Any]],
+    data_ctx: tuple[list[dict[str, Any]], Path, Path, Path | None],
+    hashes: tuple[str, str, str],
+    params: dict[str, Any],
+    session_start: float,
+    torch_mod: Any,
+) -> dict[str, Any]:
+    model, processor, optimizer, scheduler, trainable = model_ctx
+    dataset, image_root, out_dir, resume_ckpt_dir = data_ctx
+    dataset_hash, config_hash, ordered_qid_sha = hashes
+    loss_fn, weights_writer = _make_qlora_callbacks(qa_cfg, model, processor, image_root, params)
+    budget = SessionTimeBudget(
+        max_seconds=float(os.environ.get("VMS_MAX_WALL_CLOCK_S", "28800")),
+        safety_margin_seconds=float(os.environ.get("VMS_STOP_MARGIN_S", "1200")),
+        start_time=session_start,
+    )
+    return dict(
         dataset=dataset,
-        loss_fn=_loss_fn,
-        weights_writer=_weights_writer,
-        trainable_params=trainable_params,
+        loss_fn=loss_fn,
+        weights_writer=weights_writer,
+        trainable_params=trainable,
         optimizer=optimizer,
         scheduler=scheduler,
-        torch_mod=torch,
+        torch_mod=torch_mod,
         out_dir=out_dir,
         base_model_id=qa_cfg.model_id,
         base_model_revision=qa_cfg.model_revision,
         dataset_hash=dataset_hash,
         config_hash=config_hash,
-        grad_accum=grad_accum,
-        ckpt_every=ckpt_every,
+        grad_accum=params["grad_accum"],
+        ckpt_every=params["ckpt_every"],
         resume_ckpt_dir=resume_ckpt_dir,
         time_budget=budget,
         manifest_ordered_qid_sha256=ordered_qid_sha,
     )
-    vram = collect_per_device_vram(torch)
-    report = {
-        "schema_version": 2,
-        "kind": "canonical_qlora_training",
-        "stage": stage,
-        "run_id": run_id,
-        "status": result.status,
-        "core_sha256": os.environ.get("VMS_CORE_SHA256"),
-        "dataset_hash": dataset_hash,
-        "config_hash": config_hash,
-        "ordered_qid_sha256": ordered_qid_sha,
-        "effective_config": effective_config,
-        "opt_steps": result.opt_steps,
-        "data_cursor": result.data_cursor,
-        "exposure_count": result.exposure_count,
-        "best_val_metric": result.best_val_metric,
-        "elapsed_s": round(time.perf_counter() - session_start, 2),
-        "python": platform.python_version(),
-        "torch": torch.__version__,
-        "per_device_vram": vram,
-        "losses": result.losses,
-    }
-    rp = out_dir / "train_report.json"
-    write_json(rp, report)
-    files: dict[str, str] = {"train_report.json": sha256_file(rp)}
-    for ckpt_dir in sorted(out_dir.glob("checkpoint_*")):
-        if ckpt_dir.is_dir():
-            for fp in sorted(ckpt_dir.rglob("*")):
-                if fp.is_file():
-                    files[fp.relative_to(out_dir).as_posix()] = sha256_file(fp)
-    write_json(
-        out_dir / "manifest.json",
-        {
-            "schema_version": 2,
-            "kind": "canonical_qlora_training",
-            "stage": stage,
-            "run_id": run_id,
-            "source_sha256": source_sha,
-            "dataset_hash": dataset_hash,
-            "config_hash": config_hash,
-            "status": result.status,
-            "files": files,
-        },
+
+
+def _run_qlora_session(
+    qa_cfg: QAConfig,
+    model: Any,
+    processor: Any,
+    dataset: list[dict[str, Any]],
+    image_root: Path,
+    out_dir: Path,
+    hashes: tuple[str, str, str],
+    resume_ckpt_dir: Path | None,
+    params: dict[str, Any],
+    session_start: float,
+    torch_mod: Any,
+) -> Any:
+    import bitsandbytes as bnb
+
+    trainable = [p for p in model.parameters() if p.requires_grad]
+    optimizer = bnb.optim.PagedAdamW8bit(trainable, lr=params["lr"])
+    steps = max(1, math.ceil(len(dataset) / params["grad_accum"]))
+    scheduler = build_cosine_warmup_scheduler(torch_mod, optimizer, total_opt_steps=steps, warmup_ratio=0.05)
+    model.train()
+    model.config.use_cache = False
+    loop_kw = _build_qlora_loop_kw(
+        qa_cfg,
+        (model, processor, optimizer, scheduler, trainable),
+        (dataset, image_root, out_dir, resume_ckpt_dir),
+        hashes,
+        params,
+        session_start,
+        torch_mod,
     )
-    (out_dir / "SUCCESS").write_text(f"{run_id}\n", encoding="utf-8")
+    return run_training_loop(**loop_kw)
+
+
+def _execute_qlora_run(
+    qa_cfg: QAConfig,
+    qlora_cfg: QLoRAConfig,
+    train_mode: str,
+    out_dir: Path,
+    meta: tuple[str, str, str],
+    params: dict[str, Any],
+    session_start: float,
+) -> None:
+    import torch
+
+    run_id, stage, source_sha = meta
+    random.seed(params["seed"])
+    torch.manual_seed(params["seed"])
+    train_split = os.environ.get("VMS_TRAIN_JSONL", "unseen_remaining.jsonl").strip()
+    m_name, m_max = (
+        os.environ.get("VMS_MANIFEST_JSON", "canonical_manifest.json").strip(),
+        os.environ.get("VMS_MAX_TRAIN_SAMPLES", "").strip(),
+    )
+    _, image_root, dataset_hash, dataset, ordered_qid_sha = _load_qlora_dataset(out_dir, train_split, m_name, m_max)
+    eff_cfg = _build_effective_qlora_config(qa_cfg, qlora_cfg, train_split, ordered_qid_sha, len(dataset), params)
+    config_hash = compute_config_hash(eff_cfg)
+    processor, model, resume_ckpt_dir = load_qlora_model(qa_cfg, qlora_cfg, train_mode, torch)
+    if any(p.requires_grad and ("visual" in n.lower() or "vision" in n.lower()) for n, p in model.named_parameters()):
+        raise RuntimeError("Vision encoder must remain frozen")
+    hashes = (dataset_hash, config_hash, ordered_qid_sha)
+    result = _run_qlora_session(
+        qa_cfg, model, processor, dataset, image_root, out_dir, hashes, resume_ckpt_dir, params, session_start, torch
+    )
+    write_qlora_outputs(
+        out_dir,
+        (run_id, stage, source_sha, *hashes),
+        eff_cfg,
+        result,
+        collect_per_device_vram(torch),
+        session_start,
+        torch,
+    )
+
+
+def main() -> None:
+    session_start = time.perf_counter()
+    os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
+    meta = (os.environ["VMS_RUN_ID"], os.environ.get("VMS_STAGE", "qa-qlora"), os.environ["VMS_SOURCE_SHA256"])
+    out_dir = Path(os.environ["VMS_OUTPUT_DIR"])
+    out_dir.mkdir(parents=True, exist_ok=True)
+    train_mode = os.environ.get("VMS_TRAIN_MODE", "fresh").strip().lower()
+    if train_mode not in ("fresh", "warm_start", "exact_resume"):
+        raise ValueError(f"Unsupported VMS_TRAIN_MODE={train_mode!r}")
+    qa_cfg, qlora_cfg = QAConfig(), QLoRAConfig()
+    params = {
+        "seed": int(os.environ.get("VMS_SEED", str(qlora_cfg.seed))),
+        "lr": float(os.environ.get("VMS_LR", str(qlora_cfg.learning_rate))),
+        "grad_accum": int(os.environ.get("VMS_GRAD_ACCUM", str(qlora_cfg.gradient_accumulation_steps))),
+        "ckpt_every": int(os.environ.get("VMS_CKPT_EVERY", "800")),
+        "dynamic_res": os.environ.get("VMS_DYNAMIC_RESOLUTION", "0").strip().lower() in ("1", "true", "yes"),
+        "pixel_budget": int(os.environ.get("VMS_TOTAL_PIXEL_BUDGET", str(qa_cfg.total_pixel_budget))),
+    }
+    _install_deps()
+    _execute_qlora_run(qa_cfg, qlora_cfg, train_mode, out_dir, meta, params, session_start)
 
 
 if __name__ == "__main__":

@@ -122,7 +122,7 @@ class ServingSettings:
     ai_inference_timeout_s: float = 60.0
     ai_gpu_concurrency: int = 1
     ai_queue_max_size: int = 8
-    ai_scheduler_policy: str = "cost_aware_deadline"
+    ai_scheduler_policy: str = ""
     ai_anti_starvation_max_retrieval: int = 4
     ai_verify_adapter_files: bool = True
     ai_enable_local_load: bool = True
@@ -141,7 +141,7 @@ class ServingSettings:
             ai_inference_timeout_s=float(os.environ.get("VMS_AI_INFERENCE_TIMEOUT_S", "60.0")),
             ai_gpu_concurrency=int(os.environ.get("VMS_AI_GPU_CONCURRENCY", "1")),
             ai_queue_max_size=int(os.environ.get("VMS_AI_QUEUE_MAX_SIZE", "8")),
-            ai_scheduler_policy=os.environ.get("VMS_AI_SCHEDULER_POLICY", "cost_aware_deadline"),
+            ai_scheduler_policy=os.environ.get("VMS_AI_SCHEDULER_POLICY", ""),
             ai_anti_starvation_max_retrieval=int(os.environ.get("VMS_AI_ANTI_STARVATION_MAX_RETRIEVAL", "4")),
             ai_verify_adapter_files=os.environ.get("VMS_AI_VERIFY_ADAPTER_FILES", "true").lower()
             not in ("0", "false", "no"),

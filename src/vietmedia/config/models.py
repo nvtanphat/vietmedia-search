@@ -65,26 +65,30 @@ class RetrievalConfig:
     similarity: str = "cosine_exact"
     adapter: LoRAAdapterSpec | None = None
 
+    def _validate_adapter(self, verify_adapter_files: bool, base_dir: Path | None) -> None:
+        if self.adapter is None:
+            return
+        if self.adapter.base_model_id != self.model_id:
+            raise ValueError(
+                f"Retrieval LoRA adapter base_model_id={self.adapter.base_model_id!r} != {self.model_id!r}"
+            )
+        if verify_adapter_files:
+            self.adapter.verify_on_disk(base_dir)
+
     def validate(self, verify_adapter_files: bool = False, base_dir: Path | None = None) -> None:
         if not self.model_id or not self.model_revision:
             raise ValueError("RetrievalConfig requires explicit model_id and model_revision")
         if self.padding not in ("max_length", "longest", True):
             raise ValueError(f"Unsupported padding mode: {self.padding!r}")
-        if self.max_length <= 0 or self.max_length > 512:
+        if not 0 < self.max_length <= 512:
             raise ValueError(f"Invalid max_length: {self.max_length}")
         if self.precision not in ("float16", "float32"):
             raise ValueError(f"Unsupported retrieval precision: {self.precision!r}")
-        if self.batch_size <= 0 or self.num_video_frames <= 0 or self.embedding_dim <= 0:
+        if min(self.batch_size, self.num_video_frames, self.embedding_dim) <= 0:
             raise ValueError("batch_size, num_video_frames, and embedding_dim must be positive")
         if self.video_pooling not in ("mean", "max", "top_m"):
             raise ValueError(f"Unsupported video_pooling: {self.video_pooling!r}")
-        if self.adapter is not None:
-            if self.adapter.base_model_id != self.model_id:
-                raise ValueError(
-                    f"Retrieval LoRA adapter base_model_id={self.adapter.base_model_id!r} != {self.model_id!r}"
-                )
-            if verify_adapter_files:
-                self.adapter.verify_on_disk(base_dir)
+        self._validate_adapter(verify_adapter_files, base_dir)
 
 
 @dataclass(frozen=True)
@@ -124,26 +128,27 @@ class QAConfig:
         if self.batch_size != 1:
             raise ValueError("QA batch_size must be 1 on T4 16GB")
 
+    def _validate_adapter(self, verify_adapter_files: bool, base_dir: Path | None) -> None:
+        if self.mode != "qlora":
+            return
+        if self.adapter is None:
+            raise ValueError("QA mode='qlora' requires an explicit LoRAAdapterSpec (no silent fallback to base)")
+        if self.adapter.base_model_id != self.model_id:
+            raise ValueError("LoRA adapter base_model_id does not match QA model_id")
+        if verify_adapter_files:
+            self.adapter.verify_on_disk(base_dir)
+
     def validate(self, verify_adapter_files: bool = False, base_dir: Path | None = None) -> None:
         self._validate_hardware()
-        if self.max_image_side < 128 or self.max_image_side > 2048:
+        if not 128 <= self.max_image_side <= 2048:
             raise ValueError(f"max_image_side out of safe range: {self.max_image_side}")
-        if (
-            self.total_pixel_budget <= 0
-            or self.per_image_min_pixels <= 0
-            or self.per_image_max_pixels < self.per_image_min_pixels
-            or self.patch_multiple <= 0
-        ):
+        if min(self.total_pixel_budget, self.per_image_min_pixels, self.patch_multiple) <= 0:
+            raise ValueError("Invalid dynamic resolution pixel budget parameters")
+        if self.per_image_max_pixels < self.per_image_min_pixels:
             raise ValueError("Invalid dynamic resolution pixel budget parameters")
         if self.response_strategy not in ("option_c_direct_wrapper", "grounded_json"):
             raise ValueError(f"Unsupported response_strategy: {self.response_strategy!r}")
-        if self.mode == "qlora":
-            if self.adapter is None:
-                raise ValueError("QA mode='qlora' requires an explicit LoRAAdapterSpec (no silent fallback to base)")
-            if self.adapter.base_model_id != self.model_id:
-                raise ValueError("LoRA adapter base_model_id does not match QA model_id")
-            if verify_adapter_files:
-                self.adapter.verify_on_disk(base_dir)
+        self._validate_adapter(verify_adapter_files, base_dir)
 
 
 @dataclass(frozen=True)

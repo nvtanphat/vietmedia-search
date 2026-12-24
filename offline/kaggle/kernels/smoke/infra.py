@@ -22,17 +22,15 @@ def run_command(argv):
         return {"available": True, "error": type(exc).__name__}
 
 
-def main():
-    run_id = os.environ["VMS_RUN_ID"]
-    expected_device = os.environ["VMS_DEVICE"]
-    source_sha = os.environ["VMS_SOURCE_SHA256"]
-    out = Path(os.environ["VMS_OUTPUT_DIR"])
-    out.mkdir(parents=True, exist_ok=True)
-    # Never inspect / print environment variables or secrets.
+def _collect_smoke_report(run_id: str, expected_device: str, source_sha: str, out: Path) -> dict:
     gpu = run_command(["nvidia-smi", "--query-gpu=name,memory.total,driver_version", "--format=csv,noheader"])
     ff = run_command(["ffmpeg", "-version"])
     gpu_visible = gpu.get("exit_code") == 0 and bool(gpu.get("stdout", "").strip())
-    report = {
+    if expected_device == "t4" and not gpu_visible:
+        raise RuntimeError("GPU requested but nvidia-smi did not report GPU")
+    if expected_device == "t4" and "T4" not in gpu.get("stdout", "").upper():
+        raise RuntimeError("T4 requested; actual GPU differs. Inspect runtime assignment.")
+    return {
         "kind": "infrastructure_smoke",
         "not_benchmark": True,
         "run_id": run_id,
@@ -47,12 +45,19 @@ def main():
         "nvidia_smi": gpu,
         "ffmpeg": ff,
     }
-    if expected_device == "t4" and not gpu_visible:
-        raise RuntimeError("GPU requested but nvidia-smi did not report GPU")
-    if expected_device == "t4" and "T4" not in gpu.get("stdout", "").upper():
-        raise RuntimeError("T4 requested; actual GPU differs. Inspect runtime assignment.")
+
+
+def main():
+    run_id, expected_device, source_sha = (
+        os.environ["VMS_RUN_ID"],
+        os.environ["VMS_DEVICE"],
+        os.environ["VMS_SOURCE_SHA256"],
+    )
+    out = Path(os.environ["VMS_OUTPUT_DIR"])
+    out.mkdir(parents=True, exist_ok=True)
     if sys.version_info < (3, 11):  # noqa: UP036  # Keep runtime check on Kaggle images.
         raise RuntimeError("Python 3.11+ required")
+    report = _collect_smoke_report(run_id, expected_device, source_sha, out)
     fp = out / "smoke_report.json"
     fp.write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
     manifest = {

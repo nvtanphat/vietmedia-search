@@ -1,10 +1,9 @@
-"""Candidate ranking wrappers, OCR cache extraction, error taxonomy, and selection policies."""
+"""Candidate ranking wrappers, error taxonomy, and GT-free evidence selection policies."""
 
 from __future__ import annotations
 
 import json
 import math
-import time
 from pathlib import Path
 from typing import Any
 
@@ -14,32 +13,7 @@ from offline.evaluation.qa_metrics import normalize_answer_vi
 from src.vietmedia.grounding import EvidenceCandidate
 from src.vietmedia.qa import compute_ocr_token_overlap, is_multi_image_query_cue, select_evidence_adaptive
 
-from ..common import sha256_file
-
-
-def make_candidates_from_scores(
-    doc_ids: list[str],
-    scores: list[float],
-    modality: str,
-    *,
-    ocr_by_id: dict[str, str] | None = None,
-    top_n: int = 10,
-) -> list[EvidenceCandidate]:
-    """Construct immutable rank-ordered EvidenceCandidates (score strictly travels with ID)."""
-    pairs = sorted(zip(doc_ids, scores), key=lambda x: (-float(x[1]), str(x[0])))[:top_n]
-    return [
-        EvidenceCandidate(
-            evidence_id=did,
-            source_id=did,
-            score=round(float(sc), 6),
-            rank=rank,
-            modality=modality,
-            parent_id=did,
-            text_snippet=(ocr_by_id.get(did, "") if ocr_by_id else "")[:240],
-        )
-        for rank, (did, sc) in enumerate(pairs, start=1)
-    ]
-
+from .ocr_cache import build_or_load_ocr_cache  # noqa: F401
 
 _FAST_FEATURE_KEYS = [
     "top1_visual",
@@ -60,18 +34,43 @@ _FULL_FEATURE_KEYS = [
 ]
 
 
-def enrich_answer_sources_from_raw(items: list[dict[str, Any]], raw_root: Path) -> list[dict[str, Any]]:
-    """Fill missing answer_source metadata strictly for subgroup reporting (never passed to model)."""
+def make_candidates_from_scores(
+    doc_ids: list[str], scores: list[float], modality: str, *, ocr_by_id: dict[str, str] | None = None, top_n: int = 10
+) -> list[EvidenceCandidate]:
+    """Construct immutable rank-ordered EvidenceCandidates (score strictly travels with ID)."""
+    pairs = sorted(zip(doc_ids, scores), key=lambda x: (-float(x[1]), str(x[0])))[:top_n]
+    return [
+        EvidenceCandidate(
+            evidence_id=did,
+            source_id=did,
+            score=round(float(sc), 6),
+            rank=rank,
+            modality=modality,
+            parent_id=did,
+            text_snippet=(ocr_by_id.get(did, "") if ocr_by_id else "")[:240],
+        )
+        for rank, (did, sc) in enumerate(pairs, start=1)
+    ]
+
+
+def _load_answer_source_lookup(raw_root: Path) -> dict[str, str]:
     lookup: dict[str, str] = {}
     search_roots = [raw_root, raw_root / "data", raw_root.parent / "data"]
     for fn in ("single_test.json", "multi_test.json", "single_train.json", "multi_train.json"):
         for base in search_roots:
             cand = base / fn
-            if cand.is_file():
-                for row in json.loads(cand.read_text(encoding="utf-8")):
-                    qid = str(row.get("question_id", ""))
-                    if qid and row.get("answer_source"):
-                        lookup[qid] = str(row["answer_source"])
+            if not cand.is_file():
+                continue
+            for row in json.loads(cand.read_text(encoding="utf-8")):
+                qid = str(row.get("question_id", ""))
+                if qid and row.get("answer_source"):
+                    lookup[qid] = str(row["answer_source"])
+    return lookup
+
+
+def enrich_answer_sources_from_raw(items: list[dict[str, Any]], raw_root: Path) -> list[dict[str, Any]]:
+    """Fill missing answer_source metadata strictly for subgroup reporting (never passed to model)."""
+    lookup = _load_answer_source_lookup(raw_root)
     out: list[dict[str, Any]] = []
     for it in items:
         if it.get("answer_source") in (None, "", "unknown"):
@@ -83,92 +82,8 @@ def enrich_answer_sources_from_raw(items: list[dict[str, Any]], raw_root: Path) 
     return out
 
 
-def build_or_load_ocr_cache(
-    gallery_ids: list[str],
-    path_by_rel: dict[str, Path],
-    cache_path: Path,
-    *,
-    ocr_backend: str = "easyocr",
-    max_side: int = 1280,
-) -> tuple[dict[str, str], dict[str, list[dict[str, Any]]], list[float], dict[str, Any]]:
-    """Index gallery images with canonical VietnameseOCRAdapter ONCE and cache with SHA-256."""
-    if cache_path.is_file():
-        payload = json.loads(cache_path.read_text(encoding="utf-8"))
-        cached_texts = payload.get("texts", {})
-        cached_spans = payload.get("spans", {})
-        if all(gid in cached_texts for gid in gallery_ids) and payload.get("backend", ocr_backend) == ocr_backend:
-            return (
-                {gid: cached_texts[gid] for gid in gallery_ids},
-                {gid: cached_spans.get(gid, []) for gid in gallery_ids},
-                list(payload.get("latencies_ms", [])),
-                {
-                    "source": "cache_hit",
-                    "backend": payload.get("backend", ocr_backend),
-                    "cache_path": str(cache_path),
-                    "cache_sha256": sha256_file(cache_path),
-                    "index_time_s": 0.0,
-                    "non_empty_images": sum(1 for gid in gallery_ids if cached_texts.get(gid, "").strip()),
-                    "total_images": len(gallery_ids),
-                },
-            )
-
-    from src.vietmedia.perception import VietnameseOCRAdapter, format_ocr_context
-
-    t0 = time.perf_counter()
-    adapter = VietnameseOCRAdapter(lang="vi", backend=ocr_backend, max_side=max_side)
-    adapter.load()
-    texts: dict[str, str] = {}
-    spans_map: dict[str, list[dict[str, Any]]] = {}
-    lats_ms: list[float] = []
-    min_conf = 0.25 if ocr_backend == "easyocr" else 0.35
-    for gid in gallery_ids:
-        ti0 = time.perf_counter()
-        spans = adapter.extract_text(path_by_rel[gid])
-        lats_ms.append(round((time.perf_counter() - ti0) * 1000.0, 2))
-        spans_map[gid] = spans
-        texts[gid] = format_ocr_context(spans, min_confidence=min_conf, max_chars=2400)
-    del adapter
-
-    elapsed_s = round(time.perf_counter() - t0, 2)
-    cache_path.parent.mkdir(parents=True, exist_ok=True)
-    cache_path.write_text(
-        json.dumps(
-            {
-                "schema_version": 3,
-                "backend": ocr_backend,
-                "count": len(texts),
-                "texts": texts,
-                "spans": spans_map,
-                "latencies_ms": lats_ms,
-            },
-            ensure_ascii=False,
-        ),
-        encoding="utf-8",
-    )
-    return (
-        texts,
-        spans_map,
-        lats_ms,
-        {
-            "source": "computed_once_at_index",
-            "backend": ocr_backend,
-            "cache_path": str(cache_path),
-            "cache_sha256": sha256_file(cache_path),
-            "index_time_s": elapsed_s,
-            "non_empty_images": sum(1 for v in texts.values() if v.strip()),
-            "total_images": len(texts),
-        },
-    )
-
-
 def classify_rag_error(
-    *,
-    kind: str,
-    gt_set: set[str],
-    supplied_set: set[str],
-    status: str,
-    anls: float,
-    oracle_anls: float | None = None,
+    *, kind: str, gt_set: set[str], supplied_set: set[str], status: str, anls: float, oracle_anls: float | None = None
 ) -> str:
     """Assign each RAG prediction to a single root-cause taxonomy bucket."""
     if status in ("insufficient_evidence", "refused"):
@@ -182,52 +97,76 @@ def classify_rag_error(
         return "ok"
     if kind == "multi":
         return "cross_image_reasoning"
-    if oracle_anls is not None and oracle_anls >= 0.5 and anls < 0.5:
+    if oracle_anls is not None and oracle_anls >= 0.5:
         return "irrelevant_evidence"
     return "reader_error"
 
 
+def _recall_at(r_ids: list[str], gt: set[str], k: int) -> float:
+    return sum(1 for d in r_ids[:k] if d in gt) / max(len(gt), 1)
+
+
+def _ndcg_at_10(r_ids: list[str], gt: set[str]) -> float:
+    dcg = sum((1.0 / math.log2(rank + 1)) for rank, d in enumerate(r_ids[:10], start=1) if d in gt)
+    idcg = sum(1.0 / math.log2(r + 1) for r in range(1, min(len(gt), 10) + 1))
+    return (dcg / idcg) if idcg > 0 else 0.0
+
+
+def _score_single_candidate_row(
+    gt: set[str], r_ids: list[str], f_ids: list[str]
+) -> tuple[float, float, float, float, float, float, float, float, float]:
+    first = next((rank for rank, d in enumerate(r_ids[:10], start=1) if d in gt), None)
+    return (
+        _recall_at(r_ids, gt, 1),
+        _recall_at(r_ids, gt, 3),
+        _recall_at(r_ids, gt, 5),
+        _recall_at(r_ids, gt, 10),
+        1.0 if gt.issubset(set(r_ids[:5])) else 0.0,
+        1.0 if gt.issubset(set(f_ids)) else 0.0,
+        (1.0 / first) if first is not None else 0.0,
+        _ndcg_at_10(r_ids, gt),
+        sum(1 for d in f_ids if d in gt) / max(len(f_ids), 1),
+    )
+
+
 def _evaluate_candidate_rankings(
-    items: list[dict[str, Any]],
-    ranked_by_q: list[list[EvidenceCandidate]],
-    feed_by_q: list[list[EvidenceCandidate]],
+    items: list[dict[str, Any]], ranked_by_q: list[list[EvidenceCandidate]], feed_by_q: list[list[EvidenceCandidate]]
 ) -> dict[str, Any]:
     """Compute exact retrieval metrics strictly from immutable EvidenceCandidate source IDs."""
-    r1 = r3 = r5 = r10 = all_req5 = all_req_feed = mrr10 = ndcg10 = prec_feed = 0.0
-    n = max(len(items), 1)
+    totals = [0.0] * 9
     for it, r_cands, f_cands in zip(items, ranked_by_q, feed_by_q):
-        gt = set(it["image_paths"])
-        denom = max(len(gt), 1)
-        r_ids = [c.source_id for c in r_cands]
-        f_ids = [c.source_id for c in f_cands]
-        r1 += sum(1 for d in r_ids[:1] if d in gt) / denom
-        r3 += sum(1 for d in r_ids[:3] if d in gt) / denom
-        r5 += sum(1 for d in r_ids[:5] if d in gt) / denom
-        r10 += sum(1 for d in r_ids[:10] if d in gt) / denom
-        if gt.issubset(set(r_ids[:5])):
-            all_req5 += 1.0
-        if gt.issubset(set(f_ids)):
-            all_req_feed += 1.0
-        first = next((rank for rank, d in enumerate(r_ids[:10], start=1) if d in gt), None)
-        if first is not None:
-            mrr10 += 1.0 / first
-        dcg = sum((1.0 / math.log2(rank + 1)) for rank, d in enumerate(r_ids[:10], start=1) if d in gt)
-        idcg = sum(1.0 / math.log2(r + 1) for r in range(1, min(len(gt), 10) + 1))
-        ndcg10 += (dcg / idcg) if idcg > 0 else 0.0
-        prec_feed += sum(1 for d in f_ids if d in gt) / max(len(f_ids), 1)
-    return {
-        "queries": len(items),
-        "recall_at_1": round(r1 / n, 4),
-        "recall_at_3": round(r3 / n, 4),
-        "recall_at_5": round(r5 / n, 4),
-        "recall_at_10": round(r10 / n, 4),
-        "all_required_recall_at_5": round(all_req5 / n, 4),
-        "all_required_recall_at_feed": round(all_req_feed / n, 4),
-        "mrr_at_10": round(mrr10 / n, 4),
-        "ndcg_at_10": round(ndcg10 / n, 4),
-        "evidence_precision_at_feed": round(prec_feed / n, 4),
-        "avg_feed_images": round(sum(len(f) for f in feed_by_q) / n, 2),
-    }
+        vals = _score_single_candidate_row(
+            set(it["image_paths"]), [c.source_id for c in r_cands], [c.source_id for c in f_cands]
+        )
+        totals = [a + b for a, b in zip(totals, vals)]
+    n = max(len(items), 1)
+    keys = (
+        "recall_at_1",
+        "recall_at_3",
+        "recall_at_5",
+        "recall_at_10",
+        "all_required_recall_at_5",
+        "all_required_recall_at_feed",
+        "mrr_at_10",
+        "ndcg_at_10",
+        "evidence_precision_at_feed",
+    )
+    out: dict[str, Any] = {"queries": len(items), **{k: round(v / n, 4) for k, v in zip(keys, totals)}}
+    out["avg_feed_images"] = round(sum(len(f) for f in feed_by_q) / n, 2)
+    return out
+
+
+def _select_relevance_aware(
+    cands: list[EvidenceCandidate], query_vi: str, ocr_by_id: dict[str, str] | None
+) -> list[EvidenceCandidate]:
+    top_sc = cands[0].score if cands else 0.0
+    comp = is_multi_image_query_cue(query_vi)
+    out = [cands[0]]
+    for c in cands[1:4]:
+        ocr_ov = compute_ocr_token_overlap(query_vi, (ocr_by_id or {}).get(c.source_id, ""))
+        if (top_sc > 0.0 and c.score >= 0.72 * top_sc) or ocr_ov >= 0.25 or (comp and len(out) < 2):
+            out.append(c)
+    return out
 
 
 def select_candidates_by_policy(
@@ -242,14 +181,9 @@ def select_candidates_by_policy(
     """GT-free evidence selection policy applied identically in benchmark & production."""
     if not cands:
         return []
-    if policy == "fixed_k2":
-        return cands[:2]
-    if policy == "fixed_k3":
-        return cands[:3]
-    if policy == "fixed_k4":
-        return cands[:4]
-    if policy == "fixed_top_k":
-        return cands[: max(1, min(top_k, 4))]
+    fixed_map = {"fixed_k2": 2, "fixed_k3": 3, "fixed_k4": 4, "fixed_top_k": max(1, min(top_k, 4))}
+    if policy in fixed_map:
+        return cands[: fixed_map[policy]]
     if policy == "adaptive_score_ratio":
         sel = select_evidence_adaptive(
             [c.source_id for c in cands],
@@ -263,16 +197,40 @@ def select_candidates_by_policy(
         chosen = set(sel["selected_ids"])
         return [c for c in cands if c.source_id in chosen]
     if policy == "relevance_aware_rrf":
-        # GT-free: keep rank-1 always; add rank 2..4 when close in RRF score, strong OCR overlap, or comparative cue.
-        top_sc = cands[0].score if cands else 0.0
-        comp = is_multi_image_query_cue(query_vi)
-        out = [cands[0]]
-        for c in cands[1:4]:
-            ocr_ov = compute_ocr_token_overlap(query_vi, (ocr_by_id or {}).get(c.source_id, ""))
-            if (top_sc > 0.0 and c.score >= 0.72 * top_sc) or ocr_ov >= 0.25 or (comp and len(out) < 2):
-                out.append(c)
-        return out
+        return _select_relevance_aware(cands, query_vi, ocr_by_id)
     raise ValueError(f"Unsupported evidence selection policy: {policy!r}")
+
+
+def _has_ocr_answer_leak(ocr_raw: str, ans_norm: str, ans_tokens: list[str]) -> bool:
+    ocr_norm = normalize_answer_vi(ocr_raw)
+    if ans_norm and len(ans_norm) >= 2 and ans_norm in ocr_norm:
+        return True
+    return bool(ans_tokens and all(tok in ocr_norm for tok in ans_tokens))
+
+
+def _find_clean_distractor(
+    it: dict[str, Any], sims: np.ndarray, gallery_ids: list[str], ocr_by_id: dict[str, str]
+) -> tuple[dict[str, Any], EvidenceCandidate, dict[str, Any]] | None:
+    gt_set = set(it["image_paths"])
+    ans_norm = normalize_answer_vi(it["answer"])
+    ans_tokens = [t for t in ans_norm.split() if len(t) >= 2]
+    order = np.argsort(sims)
+    for j in order[: min(50, len(order))]:
+        gid = gallery_ids[int(j)]
+        if gid in gt_set or _has_ocr_answer_leak(ocr_by_id.get(gid, ""), ans_norm, ans_tokens):
+            continue
+        cand = EvidenceCandidate(
+            evidence_id=gid,
+            source_id=gid,
+            score=round(float(sims[int(j)]), 6),
+            rank=1,
+            modality="verified_negative_distractor",
+            parent_id=gid,
+            text_snippet=ocr_by_id.get(gid, "")[:200],
+        )
+        meta = {"visual_sim": round(float(sims[int(j)]), 4), "ocr_answer_leak": False, "kind": "verified_negative"}
+        return (it, cand, meta)
+    return None
 
 
 def _select_verified_negatives(
@@ -289,39 +247,7 @@ def _select_verified_negatives(
     for idx, it in enumerate(items):
         if len(out) >= max_items:
             break
-        gt_set = set(it["image_paths"])
-        ans_norm = normalize_answer_vi(it["answer"])
-        ans_tokens = [t for t in ans_norm.split() if len(t) >= 2]
-        sims = gallery_embs @ q_embs[idx]
-        order = np.argsort(sims)
-        for j in order[: min(50, len(order))]:
-            gid = gallery_ids[int(j)]
-            if gid in gt_set:
-                continue
-            ocr_norm = normalize_answer_vi(ocr_by_id.get(gid, ""))
-            if ans_norm and len(ans_norm) >= 2 and ans_norm in ocr_norm:
-                continue
-            if ans_tokens and all(tok in ocr_norm for tok in ans_tokens):
-                continue
-            cand = EvidenceCandidate(
-                evidence_id=gid,
-                source_id=gid,
-                score=round(float(sims[int(j)]), 6),
-                rank=1,
-                modality="verified_negative_distractor",
-                parent_id=gid,
-                text_snippet=ocr_by_id.get(gid, "")[:200],
-            )
-            out.append(
-                (
-                    it,
-                    cand,
-                    {
-                        "visual_sim": round(float(sims[int(j)]), 4),
-                        "ocr_answer_leak": False,
-                        "kind": "verified_negative",
-                    },
-                )
-            )
-            break
+        hit = _find_clean_distractor(it, gallery_embs @ q_embs[idx], gallery_ids, ocr_by_id)
+        if hit is not None:
+            out.append(hit)
     return out

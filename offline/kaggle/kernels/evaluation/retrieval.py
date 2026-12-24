@@ -14,6 +14,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from typing import Any
 
 from offline.evaluation import (
     assert_eval_isolation,
@@ -48,24 +49,83 @@ def _find_openviic_dev_root() -> Path:
     raise FileNotFoundError("Could not locate UIT-OpenViIC dev.json + images/ under /kaggle/input")
 
 
+def _build_frozen_retrieval_rows(
+    lock: ReleaseLock, enc: SiglipRetrievalEncoder, ov_res: dict[str, Any], ms_res: dict[str, Any]
+) -> list[dict[str, Any]]:
+    sha, mid = enc.loaded_adapter_sha256 or "", lock.retrieval.model_id
+    return [
+        {
+            "dataset": "openviic_frozen_test",
+            "task": "text_to_image",
+            "model_id": mid,
+            "adapter_sha256": sha,
+            **ov_res["text_to_image"],
+        },
+        {
+            "dataset": "openviic_frozen_test",
+            "task": "image_to_text",
+            "model_id": mid,
+            "adapter_sha256": sha,
+            **ov_res["image_to_text"],
+        },
+        {
+            "dataset": "msvd_vi_frozen_test",
+            "task": "text_to_video",
+            "model_id": mid,
+            "adapter_sha256": sha,
+            **ms_res["text_to_video"],
+        },
+    ]
+
+
+def _write_frozen_retrieval_outputs(
+    out: Path,
+    run_id: str,
+    stage: str,
+    source_sha: str,
+    lock: ReleaseLock,
+    enc: SiglipRetrievalEncoder,
+    ov_res: dict[str, Any],
+    ms_res: dict[str, Any],
+) -> None:
+    rows = _build_frozen_retrieval_rows(lock, enc, ov_res, ms_res)
+    csv_path = out / "frozen_retrieval_results.csv"
+    with csv_path.open("w", encoding="utf-8", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=list(rows[0].keys()))
+        w.writeheader()
+        w.writerows(rows)
+    extra = {
+        "release_id": lock.release_id,
+        "config_hash": lock.config_hash(),
+        "loaded_adapter_sha256": enc.loaded_adapter_sha256,
+        "core_sha256": os.environ.get("VMS_CORE_SHA256"),
+    }
+    write_eval_manifest(
+        out,
+        kind="g4_frozen_retrieval",
+        stage=stage,
+        run_id=run_id,
+        source_sha256=source_sha,
+        file_paths=[csv_path],
+        extra_meta=extra,
+    )
+
+
 def _run_frozen(out: Path, run_id: str, stage: str, source_sha: str) -> None:
     lock_path = Path(os.environ["VMS_RELEASE_LOCK_PATH"])
     lock = ReleaseLock.from_file(lock_path)
     lock.validate(require_locked=True, verify_adapter_files=True, base_dir=lock_path.parent)
-    ov_root = Path(os.environ["VMS_OPENVIIC_TEST_ROOT"])
-    ms_root = Path(os.environ["VMS_MSVD_TEST_ROOT"])
-
+    ov_root, ms_root = Path(os.environ["VMS_OPENVIIC_TEST_ROOT"]), Path(os.environ["VMS_MSVD_TEST_ROOT"])
     _install_deps()
     enc = SiglipRetrievalEncoder(lock.retrieval, device="cuda")
     enc.load(base_dir=lock_path.parent)
-
     ov_ids, ov_paths, ov_qids, ov_qtexts, ov_t2i_q, ov_i2t_q = load_openviic_split(
         ov_root / "test.json", ov_root / "images"
     )
     ov_res = evaluate_image_retrieval(enc, ov_ids, ov_paths, ov_qids, ov_qtexts, ov_t2i_q, i2t_qrels=ov_i2t_q)
-
-    ms_rows = json.loads((ms_root / "test_rows.json").read_text(encoding="utf-8"))
-    ms_ids, ms_qids, ms_qtexts, ms_qrels = load_msvd_queries(ms_rows, max_captions_per_clip=5)
+    ms_ids, ms_qids, ms_qtexts, ms_qrels = load_msvd_queries(
+        json.loads((ms_root / "test_rows.json").read_text(encoding="utf-8")), max_captions_per_clip=5
+    )
     ms_paths = [ms_root / cid if (ms_root / cid).is_file() else ms_root / "videos" / cid for cid in ms_ids]
     ms_res = evaluate_video_retrieval(
         enc,
@@ -77,53 +137,10 @@ def _run_frozen(out: Path, run_id: str, stage: str, source_sha: str) -> None:
         num_frames=lock.retrieval.num_video_frames,
         pooling=lock.retrieval.video_pooling,
     )
-
-    rows = [
-        {
-            "dataset": "openviic_frozen_test",
-            "task": "text_to_image",
-            "model_id": lock.retrieval.model_id,
-            "adapter_sha256": enc.loaded_adapter_sha256 or "",
-            **ov_res["text_to_image"],
-        },
-        {
-            "dataset": "openviic_frozen_test",
-            "task": "image_to_text",
-            "model_id": lock.retrieval.model_id,
-            "adapter_sha256": enc.loaded_adapter_sha256 or "",
-            **ov_res["image_to_text"],
-        },
-        {
-            "dataset": "msvd_vi_frozen_test",
-            "task": "text_to_video",
-            "model_id": lock.retrieval.model_id,
-            "adapter_sha256": enc.loaded_adapter_sha256 or "",
-            **ms_res["text_to_video"],
-        },
-    ]
-    csv_path = out / "frozen_retrieval_results.csv"
-    with csv_path.open("w", encoding="utf-8", newline="") as f:
-        w = csv.DictWriter(f, fieldnames=list(rows[0].keys()))
-        w.writeheader()
-        w.writerows(rows)
-    write_eval_manifest(
-        out,
-        kind="g4_frozen_retrieval",
-        stage=stage,
-        run_id=run_id,
-        source_sha256=source_sha,
-        file_paths=[csv_path],
-        extra_meta={
-            "release_id": lock.release_id,
-            "config_hash": lock.config_hash(),
-            "loaded_adapter_sha256": enc.loaded_adapter_sha256,
-            "core_sha256": os.environ.get("VMS_CORE_SHA256"),
-        },
-    )
+    _write_frozen_retrieval_outputs(out, run_id, stage, source_sha, lock, enc, ov_res, ms_res)
 
 
-def _run_openviic_transfer(out: Path, run_id: str, stage: str, source_sha: str) -> None:
-    t0 = time.perf_counter()
+def _resolve_transfer_adapter() -> tuple[Path, str]:
     adapter_env = os.environ.get("VMS_EVAL_ADAPTER", "").strip()
     if adapter_env:
         adapter_path = Path(adapter_env)
@@ -134,34 +151,44 @@ def _run_openviic_transfer(out: Path, run_id: str, stage: str, source_sha: str) 
         if not cands:
             raise FileNotFoundError("Could not locate best_lora_adapter/adapter_model.safetensors under /kaggle/input")
         adapter_path = cands[0]
-    adapter_sha = sha256_file(adapter_path)
+    return adapter_path, sha256_file(adapter_path)
 
+
+def _eval_transfer_split(
+    adapter: LoRAAdapterSpec | None,
+    ov_ids: list[str],
+    ov_paths: list[Path],
+    ov_qids: list[str],
+    ov_qtexts: list[str],
+    ov_t2i_q: dict[str, set[str]],
+) -> dict[str, Any]:
+    enc = SiglipRetrievalEncoder(
+        RetrievalConfig(
+            model_id=MODEL_ID,
+            model_revision=MODEL_REV,
+            processor_revision=MODEL_REV,
+            precision="float32",
+            adapter=adapter,
+        ),
+        device="cuda",
+    )
+    enc.load()
+    res = evaluate_image_retrieval(enc, ov_ids, ov_paths, ov_qids, ov_qtexts, ov_t2i_q)["text_to_image"]
+    enc.unload()
+    return res
+
+
+def _run_openviic_transfer(out: Path, run_id: str, stage: str, source_sha: str) -> None:
+    t0 = time.perf_counter()
+    adapter_path, adapter_sha = _resolve_transfer_adapter()
     _install_deps()
     ov_root = _find_openviic_dev_root()
     ov_ids, ov_paths, ov_qids, ov_qtexts, ov_t2i_q, _ = load_openviic_split(
         ov_root / "dev.json", ov_root / "images", require_existing_images=True
     )
-
-    base_cfg = RetrievalConfig(
-        model_id=MODEL_ID, model_revision=MODEL_REV, processor_revision=MODEL_REV, precision="float32"
-    )
-    enc_r0 = SiglipRetrievalEncoder(base_cfg, device="cuda")
-    enc_r0.load()
-    r0 = evaluate_image_retrieval(enc_r0, ov_ids, ov_paths, ov_qids, ov_qtexts, ov_t2i_q)["text_to_image"]
-    enc_r0.unload()
-
-    lora_cfg = RetrievalConfig(
-        model_id=MODEL_ID,
-        model_revision=MODEL_REV,
-        processor_revision=MODEL_REV,
-        precision="float32",
-        adapter=LoRAAdapterSpec(path=str(adapter_path), sha256=adapter_sha, base_model_id=MODEL_ID),
-    )
-    enc_r2 = SiglipRetrievalEncoder(lora_cfg, device="cuda")
-    enc_r2.load()
-    r2 = evaluate_image_retrieval(enc_r2, ov_ids, ov_paths, ov_qids, ov_qtexts, ov_t2i_q)["text_to_image"]
-    enc_r2.unload()
-
+    r0 = _eval_transfer_split(None, ov_ids, ov_paths, ov_qids, ov_qtexts, ov_t2i_q)
+    spec = LoRAAdapterSpec(path=str(adapter_path), sha256=adapter_sha, base_model_id=MODEL_ID)
+    r2 = _eval_transfer_split(spec, ov_ids, ov_paths, ov_qids, ov_qtexts, ov_t2i_q)
     rp = out / "transfer_report.json"
     write_json(
         rp,

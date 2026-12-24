@@ -46,7 +46,7 @@ class RuntimePolicyParityTests(unittest.TestCase):
         rp.validate(release_lock=lock, release_lock_path=lock_path)
         # Historical release_lock.json stays untouched at 28; effective runtime policy enforces 32.
         self.assertEqual(lock.qa.patch_multiple, 28)
-        self.assertEqual(rp.qa_effective["patch_multiple"], 32)
+        self.assertEqual(rp.qa_effective.patch_multiple, 32)
 
     def test_runtime_policy_rejects_tampered_selective_checksum(self) -> None:
         lock_path = REPO_ROOT / "configs/releases/release_lock.json"
@@ -498,9 +498,10 @@ class RuntimePolicyParityTests(unittest.TestCase):
         self.assertEqual(m["unserved_rejection_rate"], 1.0)
 
     def test_rag_ablation_gates_active_winner_not_hardcoded_r2(self) -> None:
-        src = (REPO_ROOT / "offline/evaluation/validation/rag/ablation.py").read_text(encoding="utf-8")
-        self.assertNotIn('gate("evidence_recall_at_5_r2"', src)
-        self.assertIn('"evidence_recall_at_5_active"', src)
+        ab_src = (REPO_ROOT / "offline/evaluation/validation/rag/ablation.py").read_text(encoding="utf-8")
+        rep_src = (REPO_ROOT / "offline/evaluation/validation/rag/ablation_reports.py").read_text(encoding="utf-8")
+        self.assertNotIn('gate("evidence_recall_at_5_r2"', ab_src + rep_src)
+        self.assertIn('"evidence_recall_at_5_active"', rep_src)
 
     def test_active_generation_changes_with_embedding_generation_tag(self) -> None:
         lock_path = REPO_ROOT / "configs/releases/release_lock.json"
@@ -529,7 +530,7 @@ class RuntimePolicyParityTests(unittest.TestCase):
             self.assertEqual(
                 rt_pol.effective_retrieval_config.adapter.sha256, rt_base.lock_spec.retrieval.adapter.sha256
             )
-            self.assertEqual(rt_pol.runtime_policy.retrieval.get("mode"), "bm25")
+            self.assertEqual(rt_pol.runtime_policy.retrieval.mode, "bm25")
         finally:
             rt_base.shutdown()
             rt_pol.shutdown()

@@ -9,16 +9,16 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
-from sqlalchemy import select, update
+from sqlalchemy import update
 from sqlalchemy.orm import Session
 
 from apps.api.config import Settings
-from apps.api.db import Asset, AssetVersion, EmbeddingRef, Job, Segment
+from apps.api.db import Asset, AssetVersion, Job, Segment
 from apps.api.services.indexing_store import (
-    extract_optional_ocr,
+    IndexedSegmentCommit,
+    commit_indexed_state,
     sha256_bytes,
-    upsert_artifact,
-    upsert_embedding_ref,
+    upsert_qdrant_segment_from_commit,
     upsert_segment,
 )
 from apps.api.services.jobs import (
@@ -34,6 +34,45 @@ from src.vietmedia.retrieval import aggregate_frame_embeddings, sample_uniform_f
 logger = logging.getLogger(__name__)
 
 
+def _encode_video_asset(
+    db: Session,
+    store: ObjectStore,
+    runtime: Any,
+    asset: Asset,
+    version: AssetVersion,
+    meta: dict[str, Any],
+    raw_path: Path,
+    tmp_dir: Path,
+    generation: str,
+) -> tuple[Segment, np.ndarray, Path]:
+    version.has_audio = bool(meta.get("has_audio_stream"))
+    dur_ms = int(meta.get("duration_ms") or 0)
+    version.duration_ms = dur_ms if dur_ms > 0 else None
+    frames, pts_ms = sample_uniform_frames_with_timestamps(
+        raw_path, num_frames=runtime.lock_spec.retrieval.num_video_frames
+    )
+    thumb_path = tmp_dir / "thumb.jpg"
+    frames[0].save(thumb_path, format="JPEG", quality=88)
+    thumb_key = build_object_key(
+        asset.workspace_id, asset.id, version.sha256, "thumb", sha256_bytes(thumb_path.read_bytes()), "jpg"
+    )
+    store.upload_file(thumb_path, thumb_key, "image/jpeg")
+    seg = upsert_segment(
+        db,
+        asset_version_id=version.id,
+        generation=generation,
+        kind="clip",
+        start_ms=0,
+        end_ms=max(1, dur_ms or (pts_ms[-1] + 1000 if pts_ms else 1000)),
+        thumbnail_key=thumb_key,
+    )
+    vec = np.asarray(
+        aggregate_frame_embeddings(runtime.encode_pil_images(frames), method=runtime.lock_spec.retrieval.video_pooling),
+        dtype=np.float32,
+    )
+    return seg, vec, thumb_path
+
+
 def _encode_media(
     db: Session,
     store: ObjectStore,
@@ -46,33 +85,7 @@ def _encode_media(
     generation: str,
 ) -> tuple[Segment, np.ndarray, Path]:
     if asset.kind == "video":
-        version.has_audio = bool(meta.get("has_audio_stream"))
-        dur_ms = int(meta.get("duration_ms") or 0)
-        version.duration_ms = dur_ms if dur_ms > 0 else None
-        frames, pts_ms = sample_uniform_frames_with_timestamps(
-            raw_path, num_frames=runtime.lock_spec.retrieval.num_video_frames
-        )
-        thumb_path = tmp_dir / "thumb.jpg"
-        frames[0].save(thumb_path, format="JPEG", quality=88)
-        thumb_sha = sha256_bytes(thumb_path.read_bytes())
-        thumb_key = build_object_key(asset.workspace_id, asset.id, version.sha256, "thumb", thumb_sha, "jpg")
-        store.upload_file(thumb_path, thumb_key, "image/jpeg")
-        seg = upsert_segment(
-            db,
-            asset_version_id=version.id,
-            generation=generation,
-            kind="clip",
-            start_ms=0,
-            end_ms=max(1, dur_ms or (pts_ms[-1] + 1000 if pts_ms else 1000)),
-            thumbnail_key=thumb_key,
-        )
-        vec = np.asarray(
-            aggregate_frame_embeddings(
-                runtime.encode_pil_images(frames), method=runtime.lock_spec.retrieval.video_pooling
-            ),
-            dtype=np.float32,
-        )
-        return seg, vec, thumb_path
+        return _encode_video_asset(db, store, runtime, asset, version, meta, raw_path, tmp_dir, generation)
     version.has_audio = False
     seg = upsert_segment(
         db,
@@ -86,23 +99,9 @@ def _encode_media(
     return seg, runtime.encode_images([raw_path])[0], raw_path
 
 
-def _commit_indexed_state(
-    db: Session,
-    runtime: Any,
-    cfg: Settings | None,
-    *,
-    asset_id: str,
-    seg_id: str,
-    seg_thumb: str | None,
-    expected_sha: str,
-    generation: str,
-    point_id: str,
-    vec: np.ndarray,
-    ocr_source_path: Path,
-    job_id: str | None,
-    fence_attempt: int | None,
-) -> str | None:
-    assert_job_fence_and_asset_live(db, asset_id=asset_id, job_id=job_id, fence_attempt=fence_attempt)
+def _mark_job_and_asset_ready(
+    db: Session, asset_id: str, generation: str, job_id: str | None, fence_attempt: int | None
+) -> None:
     if job_id is not None and fence_attempt is not None:
         job_upd = db.execute(
             update(Job)
@@ -127,50 +126,136 @@ def _commit_indexed_state(
     )
     if (asset_upd.rowcount or 0) != 1:
         raise JobSupersededError(f"Asset {asset_id} deleted before READY transition")
-    existing_ref = db.scalar(
-        select(EmbeddingRef).where(
-            EmbeddingRef.segment_id == seg_id,
-            EmbeddingRef.generation == generation,
-            EmbeddingRef.vector_name == QdrantStore.VECTOR_NAME,
-        )
+
+
+def _compensate_qdrant_point(
+    qdrant: QdrantStore,
+    generation: str,
+    workspace_id: str,
+    asset_id: str,
+    seg_id: str,
+    point_id: str,
+    owner_token: str | None,
+) -> None:
+    logger.warning(
+        "compensating_qdrant_delete asset=%s seg=%s pt=%s gen=%s owner=%s",
+        asset_id,
+        seg_id,
+        point_id,
+        generation,
+        owner_token,
     )
-    prev_point_id = existing_ref.point_id if existing_ref is not None else None
-    emb_hash = sha256_bytes(vec.astype(np.float32).tobytes())
-    upsert_embedding_ref(db, seg_id, generation, QdrantStore.VECTOR_NAME, point_id, emb_hash)
-    producer = f"{runtime.lock_spec.retrieval.model_id}@{runtime.lock_spec.retrieval.model_revision[:8]}"
-    upsert_artifact(
-        db,
-        segment_id=seg_id,
-        modality="visual",
-        object_key=seg_thumb,
-        text_content=None,
-        confidence=None,
-        producer_version=producer,
-        source_hash=expected_sha,
+    if owner_token is not None and hasattr(qdrant, "delete_point_by_id"):
+        qdrant.delete_point_by_id(generation=generation, point_id=point_id)
+    else:
+        qdrant.delete_asset_points(generation=generation, workspace_id=workspace_id, asset_id=asset_id)
+
+
+def _commit_with_compensation(
+    db: Session, qdrant: QdrantStore, runtime: Any, cfg: Settings | None, p: IndexedSegmentCommit
+) -> None:
+    try:
+        prev_point_id = commit_indexed_state(db, runtime, cfg, p, _mark_job_and_asset_ready)
+    except Exception:
+        db.rollback()
+        _compensate_qdrant_point(qdrant, p.generation, p.workspace_id, p.asset_id, p.seg_id, p.point_id, p.owner_token)
+        raise
+    if prev_point_id and prev_point_id != p.point_id and hasattr(qdrant, "delete_point_by_id"):
+        qdrant.delete_point_by_id(generation=p.generation, point_id=prev_point_id)
+
+
+def _download_and_encode(
+    db: Session,
+    store: ObjectStore,
+    runtime: Any,
+    asset: Asset,
+    version: AssetVersion,
+    generation: str,
+    tmp_dir: Path,
+    job_id: str | None,
+    fence_attempt: int | None,
+) -> tuple[Segment, np.ndarray, Path, str]:
+    raw_path = tmp_dir / f"raw{Path(version.blob_key).suffix or '.bin'}"
+    if (actual_sha := store.download_to_file(version.blob_key, raw_path)) != version.sha256:
+        raise ValueError(f"Raw blob SHA-256 mismatch: expected {version.sha256}, got {actual_sha}")
+    meta = probe_media_metadata(raw_path)
+    indexing_mode = "whole_clip" if asset.kind == "video" else "image"
+    assert_job_fence_and_asset_live(db, asset_id=asset.id, job_id=job_id, fence_attempt=fence_attempt)
+    version.metadata_json = {**dict(version.metadata_json or {}), "probe": meta, "indexing_mode": indexing_mode}
+    seg, vec, ocr_source_path = _encode_media(db, store, runtime, asset, version, meta, raw_path, tmp_dir, generation)
+    assert_job_fence_and_asset_live(db, asset_id=asset.id, job_id=job_id, fence_attempt=fence_attempt)
+    return seg, vec, ocr_source_path, indexing_mode
+
+
+def _build_commit_payload(
+    asset: Asset,
+    version: AssetVersion,
+    seg: Segment,
+    vec: np.ndarray,
+    ocr_source_path: Path,
+    generation: str,
+    point_id: str,
+    job_id: str | None,
+    fence_attempt: int | None,
+    owner_token: str | None,
+) -> IndexedSegmentCommit:
+    return IndexedSegmentCommit(
+        workspace_id=asset.workspace_id,
+        asset_id=asset.id,
+        seg_id=seg.id,
+        seg_thumb=seg.thumbnail_key,
+        expected_sha=version.sha256,
+        generation=generation,
+        point_id=point_id,
+        vec=vec,
+        ocr_source_path=ocr_source_path,
+        job_id=job_id,
+        fence_attempt=fence_attempt,
+        owner_token=owner_token,
+        qdrant_vector_name=QdrantStore.VECTOR_NAME,
     )
-    if (
-        cfg is not None
-        and (ocr_res := extract_optional_ocr(ocr_source_path, asset_id, cfg, runtime=runtime)) is not None
-    ):
-        ocr_text, ocr_conf, ocr_producer = ocr_res
-        upsert_artifact(
-            db,
-            segment_id=seg_id,
-            modality="ocr",
-            object_key=None,
-            text_content=ocr_text,
-            confidence=ocr_conf,
-            producer_version=ocr_producer,
-            source_hash=expected_sha,
-        )
-    db.execute(
-        update(Segment)
-        .where(Segment.id == seg_id)
-        .values(feature_state="ready")
-        .execution_options(synchronize_session=False)
-    )
+
+
+def _upsert_and_commit_segment(
+    db: Session,
+    qdrant: QdrantStore,
+    runtime: Any,
+    cfg: Settings | None,
+    *,
+    asset: Asset,
+    version: AssetVersion,
+    seg: Segment,
+    vec: np.ndarray,
+    ocr_source_path: Path,
+    generation: str,
+    indexing_mode: str,
+    job_id: str | None,
+    fence_attempt: int | None,
+) -> dict[str, Any]:
     db.commit()
-    return prev_point_id
+    owner_token = make_owner_token(job_id, fence_attempt)
+    point_id = upsert_qdrant_segment_from_commit(
+        qdrant,
+        runtime,
+        asset=asset,
+        version=version,
+        seg=seg,
+        vec=vec,
+        generation=generation,
+        indexing_mode=indexing_mode,
+        owner_token=owner_token,
+    )
+    payload = _build_commit_payload(
+        asset, version, seg, vec, ocr_source_path, generation, point_id, job_id, fence_attempt, owner_token
+    )
+    _commit_with_compensation(db, qdrant, runtime, cfg, payload)
+    return {
+        "segment_id": seg.id,
+        "point_id": point_id,
+        "generation": generation,
+        "indexing_mode": indexing_mode,
+        "has_audio": version.has_audio,
+    }
 
 
 def preprocess_and_index_asset(
@@ -188,93 +273,22 @@ def preprocess_and_index_asset(
 ) -> dict[str, Any]:
     """Download raw media, decode video once, embed, and upsert Qdrant with fencing/tombstone safety."""
     cfg = settings or getattr(runtime, "settings", None)
-    workspace_id, asset_id, version_id = asset.workspace_id, asset.id, version.id
-    blob_key, expected_sha = version.blob_key, version.sha256
-
     with tempfile.TemporaryDirectory(prefix="vms_ingest_") as td:
-        tmp_dir = Path(td)
-        raw_path = tmp_dir / f"raw{Path(blob_key).suffix or '.bin'}"
-        actual_sha = store.download_to_file(blob_key, raw_path)
-        if actual_sha != expected_sha:
-            raise ValueError(f"Raw blob SHA-256 mismatch: expected {expected_sha}, got {actual_sha}")
-        meta = probe_media_metadata(raw_path)
-        indexing_mode = "whole_clip" if asset.kind == "video" else "image"
-        assert_job_fence_and_asset_live(db, asset_id=asset_id, job_id=job_id, fence_attempt=fence_attempt)
-        version.metadata_json = {**dict(version.metadata_json or {}), "probe": meta, "indexing_mode": indexing_mode}
-        seg, vec, ocr_source_path = _encode_media(
-            db, store, runtime, asset, version, meta, raw_path, tmp_dir, generation
+        seg, vec, ocr_source_path, indexing_mode = _download_and_encode(
+            db, store, runtime, asset, version, generation, Path(td), job_id, fence_attempt
         )
-        assert_job_fence_and_asset_live(db, asset_id=asset_id, job_id=job_id, fence_attempt=fence_attempt)
-        seg_id, seg_thumb, seg_start, seg_end, has_audio = (
-            seg.id,
-            seg.thumbnail_key,
-            seg.start_ms,
-            seg.end_ms,
-            version.has_audio,
-        )
-        db.commit()
-
-        owner_token = make_owner_token(job_id, fence_attempt)
-        payload: dict[str, Any] = {
-            "workspace_id": workspace_id,
-            "asset_id": asset_id,
-            "asset_version_id": version_id,
-            "kind": asset.kind,
-            "indexing_mode": indexing_mode,
-            "start_ms": seg_start,
-            "end_ms": seg_end,
-        }
-        if owner_token is not None:
-            payload["owner_token"] = owner_token
-        point_id = qdrant.upsert_segment_vector(
+        return _upsert_and_commit_segment(
+            db,
+            qdrant,
+            runtime,
+            cfg,
+            asset=asset,
+            version=version,
+            seg=seg,
+            vec=vec,
+            ocr_source_path=ocr_source_path,
             generation=generation,
-            embedding_dim=runtime.embedding_dim,
-            segment_id=seg_id,
-            vector=vec,
-            payload=payload,
-            owner_token=owner_token,
+            indexing_mode=indexing_mode,
+            job_id=job_id,
+            fence_attempt=fence_attempt,
         )
-        try:
-            prev_point_id = _commit_indexed_state(
-                db,
-                runtime,
-                cfg,
-                asset_id=asset_id,
-                seg_id=seg_id,
-                seg_thumb=seg_thumb,
-                expected_sha=expected_sha,
-                generation=generation,
-                point_id=point_id,
-                vec=vec,
-                ocr_source_path=ocr_source_path,
-                job_id=job_id,
-                fence_attempt=fence_attempt,
-            )
-        except Exception:
-            db.rollback()
-            logger.warning(
-                "compensating_qdrant_delete asset=%s seg=%s pt=%s gen=%s owner=%s",
-                asset_id,
-                seg_id,
-                point_id,
-                generation,
-                owner_token,
-            )
-            if owner_token is not None and hasattr(qdrant, "delete_point_by_id"):
-                qdrant.delete_point_by_id(generation=generation, point_id=point_id)
-            else:
-                qdrant.delete_asset_points(generation=generation, workspace_id=workspace_id, asset_id=asset_id)
-            raise
-
-        if prev_point_id and prev_point_id != point_id and hasattr(qdrant, "delete_point_by_id"):
-            try:
-                qdrant.delete_point_by_id(generation=generation, point_id=prev_point_id)
-            except Exception as exc:
-                logger.warning("stale_point_gc_failed prev_pt=%s gen=%s err=%s", prev_point_id, generation, exc)
-        return {
-            "segment_id": seg_id,
-            "point_id": point_id,
-            "generation": generation,
-            "indexing_mode": indexing_mode,
-            "has_audio": has_audio,
-        }

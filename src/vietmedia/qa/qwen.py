@@ -121,6 +121,57 @@ class Qwen3VLAdapter:
             allocation_weights=allocation_weights,
         )
 
+    def _build_gen_kwargs(
+        self,
+        inputs: dict[str, Any],
+        max_new_tokens: int | None,
+        cancel_event: threading.Event | None,
+        return_logprobs: bool,
+    ) -> dict[str, Any]:
+        gen_kwargs: dict[str, Any] = {
+            **inputs,
+            "max_new_tokens": int(max_new_tokens if max_new_tokens is not None else self.config.max_new_tokens),
+            "do_sample": self.config.temperature > 0.0,
+        }
+        if cancel_event is not None:
+            from transformers import StoppingCriteria, StoppingCriteriaList
+
+            ev = cancel_event
+
+            class _EventStop(StoppingCriteria):
+                def __call__(self, _input_ids: Any, _scores: Any, **_kwargs: Any) -> bool:
+                    return ev.is_set()
+
+            gen_kwargs["stopping_criteria"] = StoppingCriteriaList([_EventStop()])
+        if return_logprobs:
+            gen_kwargs.update({"return_dict_in_generate": True, "output_scores": True})
+        return gen_kwargs
+
+    def _decode_with_stats(
+        self,
+        dev_inputs: dict[str, Any],
+        gen_out: Any,
+        in_tok: int,
+        vis_tok: int,
+        tot_px: int,
+        return_logprobs: bool,
+        t0: float,
+        functional_mod: Any,
+    ) -> tuple[str, float, dict[str, Any]]:
+        trimmed, mean_logprob = extract_trimmed_and_logprob(
+            dev_inputs["input_ids"], gen_out, return_logprobs=return_logprobs, functional_mod=functional_mod
+        )
+        raw_text = self.processor.batch_decode(trimmed, skip_special_tokens=True)[0]
+        stats = {
+            "input_tokens": in_tok,
+            "visual_tokens": vis_tok,
+            "output_tokens": int(len(trimmed[0])) if trimmed else 0,
+            "total_pixels": tot_px,
+            "spatial_factor": self.grid_spec.spatial_factor,
+            "mean_logprob": mean_logprob,
+        }
+        return raw_text, (time.perf_counter() - t0) * 1000.0, stats
+
     def generate_text(
         self,
         *,
@@ -138,10 +189,9 @@ class Qwen3VLAdapter:
             raise RuntimeError("Call load() before generate_text()")
         import torch
         import torch.nn.functional as F
-        from transformers import StoppingCriteria, StoppingCriteriaList
 
         t0 = time.perf_counter()
-        inputs, _pimgs, input_tokens, visual_tokens, total_pixels = prepare_chat_inputs(
+        inputs, _pimgs, in_tok, vis_tok, tot_px = prepare_chat_inputs(
             self.processor,
             self.config,
             self.grid_spec,
@@ -150,49 +200,22 @@ class Qwen3VLAdapter:
             total_pixel_budget=total_pixel_budget,
             allocation_weights=allocation_weights,
         )
-        inputs = {k: v.to(self.model.device) if hasattr(v, "to") else v for k, v in inputs.items()}
-        stop_list = None
-        if cancel_event is not None:
-            _ev = cancel_event
-
-            class _EventStop(StoppingCriteria):
-                def __call__(self, _input_ids: Any, _scores: Any, **_kwargs: Any) -> bool:
-                    return _ev.is_set()
-
-            stop_list = StoppingCriteriaList([_EventStop()])
+        dev_inputs = {k: v.to(self.model.device) if hasattr(v, "to") else v for k, v in inputs.items()}
         ctx = (
             self.model.disable_adapter()
             if (not use_adapter and hasattr(self.model, "disable_adapter"))
             else contextlib.nullcontext()
         )
-        gen_kwargs: dict[str, Any] = {
-            **inputs,
-            "max_new_tokens": int(max_new_tokens if max_new_tokens is not None else self.config.max_new_tokens),
-            "do_sample": self.config.temperature > 0.0,
-        }
-        if stop_list is not None:
-            gen_kwargs["stopping_criteria"] = stop_list
-        if return_logprobs:
-            gen_kwargs["return_dict_in_generate"] = True
-            gen_kwargs["output_scores"] = True
+        gen_kwargs = self._build_gen_kwargs(dev_inputs, max_new_tokens, cancel_event, return_logprobs)
         with torch.inference_mode(), ctx:
             gen_out = self.model.generate(**gen_kwargs)
-        trimmed, mean_logprob = extract_trimmed_and_logprob(
-            inputs["input_ids"], gen_out, return_logprobs=return_logprobs, functional_mod=F
-        )
-        raw_text = self.processor.batch_decode(trimmed, skip_special_tokens=True)[0]
-        return (
-            raw_text,
-            (time.perf_counter() - t0) * 1000.0,
-            {
-                "input_tokens": input_tokens,
-                "visual_tokens": visual_tokens,
-                "output_tokens": int(len(trimmed[0])) if trimmed else 0,
-                "total_pixels": total_pixels,
-                "spatial_factor": self.grid_spec.spatial_factor,
-                "mean_logprob": mean_logprob,
-            },
-        )
+        return self._decode_with_stats(dev_inputs, gen_out, in_tok, vis_tok, tot_px, return_logprobs, t0, F)
+
+    def _resolve_qa_prompt(self, question_vi: str, evidence: list[EvidenceItem]) -> tuple[bool, str]:
+        use_option_c = self.config.response_strategy == "option_c_direct_wrapper"
+        if use_option_c:
+            return True, f"Trả lời ngắn gọn bằng tiếng Việt dựa trên hình ảnh.\nCâu hỏi: {question_vi}"
+        return False, build_grounded_qa_prompt(question_vi, evidence, prompt_version=self.config.prompt_version)
 
     def answer(
         self,
@@ -212,12 +235,7 @@ class Qwen3VLAdapter:
             return wrap_direct_answer_as_grounded_response(
                 "", evidence, qa_mode=qa_mode, latency_ms=0.0, annotated_relevant_sources=annotated_relevant_sources
             )
-        use_option_c = self.config.response_strategy == "option_c_direct_wrapper"
-        prompt = (
-            f"Trả lời ngắn gọn bằng tiếng Việt dựa trên hình ảnh.\nCâu hỏi: {question_vi}"
-            if use_option_c
-            else build_grounded_qa_prompt(question_vi, evidence, prompt_version=self.config.prompt_version)
-        )
+        use_option_c, prompt = self._resolve_qa_prompt(question_vi, evidence)
         raw_text, latency_ms, tstats = self.generate_text(
             prompt=prompt,
             images=images,

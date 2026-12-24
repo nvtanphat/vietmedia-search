@@ -9,7 +9,13 @@ from typing import Any, TypeVar
 
 import numpy as np
 
-from src.vietmedia.config import ReleaseLock, RuntimePolicy, compute_active_generation, load_runtime_policy
+from src.vietmedia.config import (
+    ReleaseLock,
+    RuntimePolicy,
+    compute_active_generation,
+    load_runtime_policy,
+    resolve_scheduler_config,
+)
 from src.vietmedia.grounding import EvidenceItem
 from src.vietmedia.qa import QAResponse, Qwen3VLAdapter
 from src.vietmedia.retrieval import SiglipRetrievalEncoder, normalize_query_vi
@@ -20,17 +26,15 @@ from src.vietmedia.serving.contracts import (
     TextEmbeddingCache,
     resolve_effective_configs,
 )
-from src.vietmedia.serving.loader import (
+from src.vietmedia.serving.dispatch import (
     build_runtime_scheduler,
     default_timing,
     dispatch_answer_qa,
     dispatch_auxiliary_text,
     hit_timing,
-    init_selective_policy,
-    load_verified_qa,
-    load_verified_retrieval,
     run_bounded,
 )
+from src.vietmedia.serving.loader import init_selective_policy, load_verified_qa, load_verified_retrieval
 from src.vietmedia.serving.scheduler import (
     DeadlineScheduler,
     InferenceQueueFullError,
@@ -82,9 +86,10 @@ class AIRuntime:
             self.effective_retrieval_config.validate(verify_adapter_files=True, base_dir=settings.release_base_dir)
             self.effective_qa_config.validate(verify_adapter_files=True, base_dir=settings.release_base_dir)
         self._init_lock = threading.Lock()
-        self._max_concurrency = max(1, settings.ai_gpu_concurrency)
-        self._max_queue = max(0, settings.ai_queue_max_size)
-        self._scheduler = build_runtime_scheduler(settings, self.runtime_policy)
+        self.scheduler_config = resolve_scheduler_config(settings, self.runtime_policy)
+        self._max_concurrency = self.scheduler_config.max_concurrency
+        self._max_queue = self.scheduler_config.max_queue
+        self._scheduler = build_runtime_scheduler(self.scheduler_config)
         self._shutdown = False
         self._retrieval: SiglipRetrievalEncoder | None = None
         self._qa: Qwen3VLAdapter | None = None
@@ -290,7 +295,6 @@ class AIRuntime:
     def shutdown(self) -> None:
         self._shutdown = True
         self._scheduler.shutdown()
-        if self._retrieval is not None:
-            self._retrieval.unload()
-        if self._qa is not None:
-            self._qa.unload()
+        for attr in (self._retrieval, self._qa):
+            if attr is not None:
+                attr.unload()

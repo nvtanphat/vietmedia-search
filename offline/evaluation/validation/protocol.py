@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 
@@ -54,6 +55,22 @@ def _default_protocol_path() -> Path:
     return candidates[0]
 
 
+def _parse_finite_map(raw_map: Any, label: str) -> dict[str, float]:
+    if not isinstance(raw_map, dict):
+        raise ValueError(f"evaluation_protocol.json '{label}' must be a dict")
+    parsed = {str(k): float(v) for k, v in raw_map.items()}
+    if not all(np.isfinite(list(parsed.values()))):
+        raise ValueError("evaluation_protocol.json contains non-finite numeric values")
+    return parsed
+
+
+def _missing_protocol_keys(parsed_refs: dict[str, float], parsed_thrs: dict[str, float]) -> tuple[list[str], list[str]]:
+    return (
+        [k for k in _REQUIRED_REFERENCE_KEYS if k not in parsed_refs],
+        [k for k in _REQUIRED_THRESHOLD_KEYS if k not in parsed_thrs],
+    )
+
+
 def load_evaluation_protocol(path: Path | None = None) -> EvaluationProtocol:
     """Load and validate evaluation protocol JSON (fail-closed on missing or invalid fields)."""
     target = path if path is not None else _default_protocol_path()
@@ -62,26 +79,12 @@ def load_evaluation_protocol(path: Path | None = None) -> EvaluationProtocol:
     raw = json.loads(target.read_text(encoding="utf-8"))
     if raw.get("schema_version") != 1:
         raise ValueError(f"Unsupported evaluation protocol schema_version: {raw.get('schema_version')!r}")
-    refs = raw.get("reference_baselines")
-    dev_refs = raw.get("dev_reference_baselines") or {}
-    thrs = raw.get("thresholds")
-    if not isinstance(refs, dict) or not isinstance(dev_refs, dict) or not isinstance(thrs, dict):
-        raise ValueError(
-            "evaluation_protocol.json must contain dict 'reference_baselines', 'dev_reference_baselines', and 'thresholds'"
-        )
-    missing_refs = [k for k in _REQUIRED_REFERENCE_KEYS if k not in refs]
-    missing_thrs = [k for k in _REQUIRED_THRESHOLD_KEYS if k not in thrs]
+    parsed_refs = _parse_finite_map(raw.get("reference_baselines"), "reference_baselines")
+    parsed_dev_refs = _parse_finite_map(raw.get("dev_reference_baselines") or {}, "dev_reference_baselines")
+    parsed_thrs = _parse_finite_map(raw.get("thresholds"), "thresholds")
+    missing_refs, missing_thrs = _missing_protocol_keys(parsed_refs, parsed_thrs)
     if missing_refs or missing_thrs:
         raise ValueError(f"Incomplete evaluation_protocol.json: missing refs={missing_refs}, thresholds={missing_thrs}")
-    parsed_refs = {str(k): float(v) for k, v in refs.items()}
-    parsed_dev_refs = {str(k): float(v) for k, v in dev_refs.items()}
-    parsed_thrs = {str(k): float(v) for k, v in thrs.items()}
-    if (
-        not all(np.isfinite(list(parsed_refs.values())))
-        or not all(np.isfinite(list(parsed_dev_refs.values())))
-        or not all(np.isfinite(list(parsed_thrs.values())))
-    ):
-        raise ValueError("evaluation_protocol.json contains non-finite numeric values")
     return EvaluationProtocol(
         protocol_id=str(raw["protocol_id"]),
         reference_release_id=str(raw["reference_release_id"]),
@@ -96,3 +99,15 @@ EVAL_PROTOCOL: EvaluationProtocol = load_evaluation_protocol()
 G4_REF: dict[str, float] = dict(EVAL_PROTOCOL.reference_baselines)
 DEV_REF: dict[str, float] = dict(EVAL_PROTOCOL.dev_reference_baselines)
 THRESHOLDS: dict[str, float] = dict(EVAL_PROTOCOL.thresholds)
+
+
+def aggregate_gate_status(gates: list[dict[str, Any]], *, require_all_evaluated: bool = False) -> str:
+    """Aggregate gate dicts strictly: never promote empty or NOT_EVALUATED gates to PASS."""
+    if not gates:
+        return "NOT_EVALUATED"
+    statuses = {str(g.get("status") or "NOT_EVALUATED").upper() for g in gates}
+    if "FAIL" in statuses:
+        return "FAIL"
+    if statuses == {"NOT_EVALUATED"} or (require_all_evaluated and "NOT_EVALUATED" in statuses):
+        return "NOT_EVALUATED"
+    return "PASS" if statuses <= {"PASS", "NOT_EVALUATED"} else "NOT_EVALUATED"

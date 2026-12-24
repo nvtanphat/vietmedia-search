@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 from fastapi import APIRouter, Request, Response, status
 from sqlalchemy import text
 
@@ -13,45 +15,41 @@ def health_live() -> dict[str, str]:
     return {"status": "ok"}
 
 
+def _probe_ai_runtime(rt: Any, checks: dict[str, str]) -> bool:
+    try:
+        if rt is None:
+            checks["ai_runtime"] = "not_initialized"
+            return False
+        checks["release_lock"] = rt.release_id
+        if not hasattr(rt, "ready"):
+            return True
+        rt_ok, rt_info = rt.ready()
+        checks["ai_runtime"] = rt_info.get("status", "ok" if rt_ok else "not_ready")
+        return bool(rt_ok)
+    except Exception:
+        checks["ai_runtime"] = "error"
+        return False
+
+
+def _probe_dep(checks: dict[str, str], key: str, fn: Any) -> bool:
+    try:
+        fn()
+        checks[key] = "ok"
+        return True
+    except Exception:
+        checks[key] = "error"
+        return False
+
+
 @router.get("/health/ready")
 def health_ready(request: Request, response: Response) -> dict:
     checks: dict[str, str] = {}
-    ok = True
-    try:
-        with request.app.state.db_engine.connect() as conn:
-            conn.execute(text("SELECT 1"))
-        checks["postgres"] = "ok"
-    except Exception:
-        checks["postgres"] = "error"
-        ok = False
-    try:
-        request.app.state.store.healthcheck()
-        checks["minio"] = "ok"
-    except Exception:
-        checks["minio"] = "error"
-        ok = False
-    try:
-        request.app.state.qdrant.healthcheck()
-        checks["qdrant"] = "ok"
-    except Exception:
-        checks["qdrant"] = "error"
-        ok = False
-    try:
-        rt = request.app.state.runtime
-        if rt is None:
-            checks["ai_runtime"] = "not_initialized"
-            ok = False
-        elif hasattr(rt, "ready"):
-            rt_ok, rt_info = rt.ready()
-            checks["ai_runtime"] = rt_info.get("status", "ok" if rt_ok else "not_ready")
-            checks["release_lock"] = rt.release_id
-            if not rt_ok:
-                ok = False
-        else:
-            checks["release_lock"] = rt.release_id
-    except Exception:
-        checks["ai_runtime"] = "error"
-        ok = False
+    ok = _probe_dep(
+        checks, "postgres", lambda: request.app.state.db_engine.connect().__enter__().execute(text("SELECT 1"))
+    )
+    ok = _probe_dep(checks, "minio", request.app.state.store.healthcheck) and ok
+    ok = _probe_dep(checks, "qdrant", request.app.state.qdrant.healthcheck) and ok
+    ok = _probe_ai_runtime(request.app.state.runtime, checks) and ok
     if not ok:
         response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
     return {"status": "ready" if ok else "degraded", "checks": checks}

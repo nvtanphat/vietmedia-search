@@ -134,6 +134,94 @@ def is_multi_image_query_cue(query_vi: str) -> bool:
     return any(c in q for c in _MULTI_IMAGE_CUES)
 
 
+def _is_redundant_visual(
+    cid: str, selected_ids: list[str], embeddings_by_id: dict[str, np.ndarray] | None, threshold: float
+) -> bool:
+    if embeddings_by_id is None or cid not in embeddings_by_id or not selected_ids:
+        return False
+    v_cur = embeddings_by_id[cid]
+    sims = [float(np.dot(v_cur, embeddings_by_id[sid])) for sid in selected_ids if sid in embeddings_by_id]
+    return bool(sims) and max(sims) >= threshold
+
+
+def _exceeds_ocr_budget(
+    cid: str, ocr_by_id: dict[str, str] | None, used: int, max_ocr_tokens: int, selected_n: int, target_min: int
+) -> tuple[bool, int]:
+    if ocr_by_id is None or cid not in ocr_by_id:
+        return False, 0
+    tok_n = len(tokenize_vi(ocr_by_id[cid]))
+    return (selected_n > 0 and used + tok_n > max_ocr_tokens and selected_n >= target_min), tok_n
+
+
+def _below_score_threshold(selected_n: int, target_min: int, top_score: float, fsc: float, threshold: float) -> bool:
+    return selected_n >= target_min and top_score > 0.0 and fsc < top_score * threshold
+
+
+def _try_accept_candidate(
+    cid: str,
+    sc: float,
+    selected_ids: list[str],
+    selected_scores: list[float],
+    dropped_redundant: list[str],
+    ocr_tokens_used: int,
+    cfg: tuple[int, int, float, float, dict[str, np.ndarray] | None, float, dict[str, str] | None, int],
+) -> tuple[bool, int]:
+    eff_max, t_min, top_s, s_ratio, embs, r_thr, ocr_m, max_tok = cfg
+    if len(selected_ids) >= eff_max or _below_score_threshold(len(selected_ids), t_min, top_s, float(sc), s_ratio):
+        return False, ocr_tokens_used
+    if len(selected_ids) >= t_min and _is_redundant_visual(cid, selected_ids, embs, r_thr):
+        dropped_redundant.append(cid)
+        return True, ocr_tokens_used
+    over_budget, tok_n = _exceeds_ocr_budget(cid, ocr_m, ocr_tokens_used, max_tok, len(selected_ids), t_min)
+    if over_budget:
+        return False, ocr_tokens_used
+    selected_ids.append(cid)
+    selected_scores.append(round(float(sc), 6))
+    return True, ocr_tokens_used + tok_n
+
+
+def _select_adaptive_loop(
+    candidate_ids: list[str],
+    candidate_scores: list[float],
+    *,
+    effective_max: int,
+    target_min: int,
+    top_score: float,
+    score_ratio_threshold: float,
+    embeddings_by_id: dict[str, np.ndarray] | None,
+    redundancy_cosine_threshold: float,
+    ocr_by_id: dict[str, str] | None,
+    max_ocr_tokens: int,
+) -> dict[str, Any]:
+    selected_ids: list[str] = []
+    selected_scores: list[float] = []
+    dropped_redundant: list[str] = []
+    ocr_tokens_used = 0
+    cfg = (
+        effective_max,
+        target_min,
+        top_score,
+        score_ratio_threshold,
+        embeddings_by_id,
+        redundancy_cosine_threshold,
+        ocr_by_id,
+        max_ocr_tokens,
+    )
+    for cid, sc in zip(candidate_ids, candidate_scores, strict=True):
+        keep_going, ocr_tokens_used = _try_accept_candidate(
+            cid, sc, selected_ids, selected_scores, dropped_redundant, ocr_tokens_used, cfg
+        )
+        if not keep_going:
+            break
+    return {
+        "selected_ids": selected_ids,
+        "selected_scores": selected_scores,
+        "dropped_redundant": dropped_redundant,
+        "ocr_tokens_used": ocr_tokens_used,
+        "effective_k_cap": effective_max,
+    }
+
+
 def select_evidence_adaptive(
     candidate_ids: list[str],
     candidate_scores: list[float],
@@ -158,42 +246,19 @@ def select_evidence_adaptive(
             "ocr_tokens_used": 0,
             "effective_k_cap": 0,
         }
-    pixel_cap = max(1, total_pixel_budget // max(per_image_min_pixels, 1))
-    effective_max = min(max_images, pixel_cap, len(candidate_ids))
+    effective_max = min(max_images, max(1, total_pixel_budget // max(per_image_min_pixels, 1)), len(candidate_ids))
     target_min = max(1, min(min_images, effective_max))
     if is_multi_image_query_cue(query_vi):
         target_min = max(target_min, min(2, effective_max))
-
-    top_score = float(candidate_scores[0]) if candidate_scores else 0.0
-    selected_ids: list[str] = []
-    selected_scores: list[float] = []
-    dropped_redundant: list[str] = []
-    ocr_tokens_used = 0
-    for cid, sc in zip(candidate_ids, candidate_scores, strict=True):
-        if len(selected_ids) >= effective_max:
-            break
-        fsc = float(sc)
-        if len(selected_ids) >= target_min and top_score > 0.0 and fsc < top_score * score_ratio_threshold:
-            break
-        if embeddings_by_id is not None and cid in embeddings_by_id and selected_ids:
-            v_cur = embeddings_by_id[cid]
-            max_sim = max(
-                float(np.dot(v_cur, embeddings_by_id[sid])) for sid in selected_ids if sid in embeddings_by_id
-            )
-            if max_sim >= redundancy_cosine_threshold and len(selected_ids) >= target_min:
-                dropped_redundant.append(cid)
-                continue
-        if ocr_by_id is not None and cid in ocr_by_id:
-            tok_n = len(tokenize_vi(ocr_by_id[cid]))
-            if selected_ids and ocr_tokens_used + tok_n > max_ocr_tokens and len(selected_ids) >= target_min:
-                break
-            ocr_tokens_used += tok_n
-        selected_ids.append(cid)
-        selected_scores.append(round(fsc, 6))
-    return {
-        "selected_ids": selected_ids,
-        "selected_scores": selected_scores,
-        "dropped_redundant": dropped_redundant,
-        "ocr_tokens_used": ocr_tokens_used,
-        "effective_k_cap": effective_max,
-    }
+    return _select_adaptive_loop(
+        candidate_ids,
+        candidate_scores,
+        effective_max=effective_max,
+        target_min=target_min,
+        top_score=float(candidate_scores[0]),
+        score_ratio_threshold=score_ratio_threshold,
+        embeddings_by_id=embeddings_by_id,
+        redundancy_cosine_threshold=redundancy_cosine_threshold,
+        ocr_by_id=ocr_by_id,
+        max_ocr_tokens=max_ocr_tokens,
+    )

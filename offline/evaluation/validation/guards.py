@@ -71,6 +71,26 @@ def check_invalid_inputs() -> dict[str, bool]:
     return res
 
 
+def _check_rejects_bad_adapter(
+    tag: str, spec: Any, cfg_cls: Any, loader_cls: Any, err_cls: Any, ad_dir: Path, sha256: str
+) -> bool:
+    ad = LoRAAdapterSpec(path=str(ad_dir / "adapter_model.safetensors"), sha256=sha256, base_model_id=spec.model_id)
+    kw: dict[str, Any] = {
+        "model_id": spec.model_id,
+        "model_revision": spec.model_revision,
+        "processor_revision": spec.processor_revision,
+        "adapter": ad,
+    }
+    if tag != "retrieval":
+        kw["mode"] = "qlora"
+    cfg = cfg_cls(**kw)
+    try:
+        (loader_cls(cfg, device="cpu") if tag == "retrieval" else loader_cls(cfg)).load()
+        return False
+    except err_cls:
+        return True
+
+
 def check_adapter_corruption_guards(lock: ReleaseLock, base_dir: Path) -> dict[str, bool]:
     results: dict[str, bool] = {}
     with tempfile.TemporaryDirectory(prefix="vms_corrupt_") as td:
@@ -86,59 +106,15 @@ def check_adapter_corruption_guards(lock: ReleaseLock, base_dir: Path) -> dict[s
             raw = bytearray(src_w.read_bytes())
             raw[0] ^= 0xFF
             (bad_d / "adapter_model.safetensors").write_bytes(bytes(raw))
-            ad_bad = LoRAAdapterSpec(
-                path=str(bad_d / "adapter_model.safetensors"), sha256=spec.adapter.sha256, base_model_id=spec.model_id
+            results[f"{tag}_corrupt_weights_rejected"] = _check_rejects_bad_adapter(
+                tag, spec, cfg_cls, loader_cls, err_cls, bad_d, spec.adapter.sha256
             )
-            cfg_b = (
-                cfg_cls(
-                    model_id=spec.model_id,
-                    model_revision=spec.model_revision,
-                    processor_revision=spec.processor_revision,
-                    adapter=ad_bad,
-                )
-                if tag == "retrieval"
-                else cfg_cls(
-                    model_id=spec.model_id,
-                    model_revision=spec.model_revision,
-                    processor_revision=spec.processor_revision,
-                    mode="qlora",
-                    adapter=ad_bad,
-                )
-            )
-            try:
-                (loader_cls(cfg_b, device="cpu") if tag == "retrieval" else loader_cls(cfg_b)).load()
-                results[f"{tag}_corrupt_weights_rejected"] = False
-            except err_cls:
-                results[f"{tag}_corrupt_weights_rejected"] = True
-
             no_d = tmp / f"nocfg_{tag}"
             no_d.mkdir()
             shutil.copy2(src_w, no_d / "adapter_model.safetensors")
-            ad_n = LoRAAdapterSpec(
-                path=str(no_d / "adapter_model.safetensors"), sha256=spec.adapter.sha256, base_model_id=spec.model_id
+            results[f"{tag}_missing_config_rejected"] = _check_rejects_bad_adapter(
+                tag, spec, cfg_cls, loader_cls, err_cls, no_d, spec.adapter.sha256
             )
-            cfg_n = (
-                cfg_cls(
-                    model_id=spec.model_id,
-                    model_revision=spec.model_revision,
-                    processor_revision=spec.processor_revision,
-                    adapter=ad_n,
-                )
-                if tag == "retrieval"
-                else cfg_cls(
-                    model_id=spec.model_id,
-                    model_revision=spec.model_revision,
-                    processor_revision=spec.processor_revision,
-                    mode="qlora",
-                    adapter=ad_n,
-                )
-            )
-            try:
-                (loader_cls(cfg_n, device="cpu") if tag == "retrieval" else loader_cls(cfg_n)).load()
-                results[f"{tag}_missing_config_rejected"] = False
-            except err_cls:
-                results[f"{tag}_missing_config_rejected"] = True
-
         tampered = json.loads((base_dir / "release_lock.json").read_text(encoding="utf-8"))
         tampered["retrieval"]["adapter"]["sha256"] = "0" * 64
         bad_lp = tmp / "bad_lock.json"

@@ -115,24 +115,7 @@ def commit_checkpoint_directory(
         raise
 
 
-def validate_resumable_checkpoint(ckpt_dir: Path) -> CheckpointMetadata:
-    """Validate completeness and SHA-256 integrity of every state file in a resumable checkpoint."""
-    meta_path = ckpt_dir / "checkpoint_metadata.json"
-    if not meta_path.is_file():
-        raise FileNotFoundError(f"Missing checkpoint metadata: {meta_path}")
-    raw = json.loads(meta_path.read_text(encoding="utf-8"))
-    if raw.get("checkpoint_kind") != "resumable_training":
-        raise ValueError(f"Checkpoint is {raw.get('checkpoint_kind')!r}, not 'resumable_training' — cannot resume")
-    for key in REQUIRED_RESUME_FIELDS:
-        if not raw.get(key) and raw.get(key) != 0:
-            raise ValueError(f"Resumable checkpoint missing required field: {key}")
-
-    adapter_path = ckpt_dir / raw["adapter_weights_file"]
-    if not adapter_path.is_file():
-        raise FileNotFoundError(f"Missing adapter weights: {adapter_path}")
-    if file_sha256(adapter_path) != raw["adapter_weights_sha256"]:
-        raise ValueError(f"Adapter weights checksum mismatch in {ckpt_dir}")
-
+def _verify_resume_state_files(ckpt_dir: Path, raw: dict[str, Any]) -> None:
     schema_ver = int(raw.get("schema_version", 1))
     for state_key, sha_key in (
         ("optimizer_state_file", "optimizer_state_sha256"),
@@ -147,4 +130,23 @@ def validate_resumable_checkpoint(ckpt_dir: Path) -> CheckpointMetadata:
             raise ValueError(f"Schema v2 checkpoint missing required checksum field: {sha_key}")
         if expected_sha and file_sha256(state_file) != expected_sha:
             raise ValueError(f"State file checksum mismatch for {state_key} in {ckpt_dir}")
+
+
+def validate_resumable_checkpoint(ckpt_dir: Path) -> CheckpointMetadata:
+    """Validate completeness and SHA-256 integrity of every state file in a resumable checkpoint."""
+    meta_path = ckpt_dir / "checkpoint_metadata.json"
+    if not meta_path.is_file():
+        raise FileNotFoundError(f"Missing checkpoint metadata: {meta_path}")
+    raw = json.loads(meta_path.read_text(encoding="utf-8"))
+    if raw.get("checkpoint_kind") != "resumable_training":
+        raise ValueError(f"Checkpoint is {raw.get('checkpoint_kind')!r}, not 'resumable_training' — cannot resume")
+    for key in REQUIRED_RESUME_FIELDS:
+        if not raw.get(key) and raw.get(key) != 0:
+            raise ValueError(f"Resumable checkpoint missing required field: {key}")
+    adapter_path = ckpt_dir / raw["adapter_weights_file"]
+    if not adapter_path.is_file():
+        raise FileNotFoundError(f"Missing adapter weights: {adapter_path}")
+    if file_sha256(adapter_path) != raw["adapter_weights_sha256"]:
+        raise ValueError(f"Adapter weights checksum mismatch in {ckpt_dir}")
+    _verify_resume_state_files(ckpt_dir, raw)
     return CheckpointMetadata(**raw)

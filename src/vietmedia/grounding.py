@@ -65,10 +65,45 @@ class GroundingAudit:
     issues: list[str] = field(default_factory=list)
 
 
+def _claim_quote_verified(claim: QAClaim, ev_by_id: dict[str, EvidenceItem]) -> bool:
+    q_norm = " ".join((claim.quote or "").lower().split())
+    for eid in claim.evidence_ids:
+        item = ev_by_id.get(eid)
+        if item and item.ocr_text and q_norm in " ".join(item.ocr_text.lower().split()):
+            return True
+    return False
+
+
+def _audit_claim_citations(
+    idx: int,
+    claim: QAClaim,
+    ev_by_id: dict[str, EvidenceItem],
+    valid_ids: list[str],
+    invalid_ids: list[str],
+    cited_sources: list[str],
+    issues: list[str],
+) -> None:
+    for eid in claim.evidence_ids:
+        if eid not in ev_by_id:
+            if eid not in invalid_ids:
+                invalid_ids.append(eid)
+            issues.append(f"claim[{idx}]: fabricated/unknown evidence_id={eid!r}")
+            continue
+        if eid not in valid_ids:
+            valid_ids.append(eid)
+        src = ev_by_id[eid].source_image_id
+        if src not in cited_sources:
+            cited_sources.append(src)
+
+
+def _source_correctness(cited_sources: list[str], annotated_relevant_sources: set[str] | None) -> bool | None:
+    if annotated_relevant_sources is None:
+        return None
+    return bool(cited_sources) and all(s in annotated_relevant_sources for s in cited_sources)
+
+
 def validate_claims(
-    claims: list[QAClaim],
-    supplied_evidence: list[EvidenceItem],
-    annotated_relevant_sources: set[str] | None = None,
+    claims: list[QAClaim], supplied_evidence: list[EvidenceItem], annotated_relevant_sources: set[str] | None = None
 ) -> GroundingAudit:
     """Validate claims independently against supplied evidence without conflating ID membership with truth."""
     ev_by_id = {item.evidence_id: item for item in supplied_evidence}
@@ -78,48 +113,23 @@ def validate_claims(
     issues: list[str] = []
     citation_complete = True
     quote_verified = 0
-
     for idx, claim in enumerate(claims):
         if not claim.evidence_ids:
             citation_complete = False
             issues.append(f"claim[{idx}]: missing evidence_ids")
             continue
-        for eid in claim.evidence_ids:
-            if eid in ev_by_id:
-                if eid not in valid_ids:
-                    valid_ids.append(eid)
-                src = ev_by_id[eid].source_image_id
-                if src not in cited_sources:
-                    cited_sources.append(src)
-            else:
-                if eid not in invalid_ids:
-                    invalid_ids.append(eid)
-                issues.append(f"claim[{idx}]: fabricated/unknown evidence_id={eid!r}")
-        if claim.quote:
-            q_norm = " ".join(claim.quote.lower().split())
-            matched = any(
-                eid in ev_by_id
-                and ev_by_id[eid].ocr_text
-                and q_norm in " ".join((ev_by_id[eid].ocr_text or "").lower().split())
-                for eid in claim.evidence_ids
-            )
-            if matched:
-                quote_verified += 1
-            else:
-                issues.append(f"claim[{idx}]: quote not found in cited OCR text")
-
-    ref_valid = len(invalid_ids) == 0 and (len(valid_ids) > 0 if claims else True)
-    source_correct: bool | None = None
-    if annotated_relevant_sources is not None:
-        source_correct = bool(cited_sources) and all(s in annotated_relevant_sources for s in cited_sources)
-
+        _audit_claim_citations(idx, claim, ev_by_id, valid_ids, invalid_ids, cited_sources, issues)
+        if claim.quote and _claim_quote_verified(claim, ev_by_id):
+            quote_verified += 1
+        elif claim.quote:
+            issues.append(f"claim[{idx}]: quote not found in cited OCR text")
     return GroundingAudit(
         valid_evidence_ids=valid_ids,
         invalid_evidence_ids=invalid_ids,
         cited_source_ids=cited_sources,
-        citation_reference_valid=ref_valid,
+        citation_reference_valid=not invalid_ids and (bool(valid_ids) or not claims),
         citation_complete=citation_complete,
-        source_correct=source_correct,
+        source_correct=_source_correctness(cited_sources, annotated_relevant_sources),
         quote_verified_claims=quote_verified,
         semantic_claim_support_status="unannotated_not_evaluated",
         issues=issues,

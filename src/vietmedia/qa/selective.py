@@ -131,25 +131,9 @@ class SelectiveAnswerPolicy:
             raise ValueError("feature_keys must intersect SelectiveAnswerPolicy feature schema")
         x = np.array([[cls.featurize(s)[k] for k in keys] for s in signals], dtype=np.float64)
         y = np.array(labels, dtype=np.float64)
-        w = np.zeros(len(keys), dtype=np.float64)
-        b = 0.0
-        n = float(len(labels))
-        for _ in range(steps):
-            p = 1.0 / (1.0 + np.exp(-np.clip(x @ w + b, -30.0, 30.0)))
-            err = p - y
-            w -= lr * ((x.T @ err) / n + (l2 / n) * w)
-            b -= lr * float(err.mean())
+        w, b = _fit_logistic_weights(x, y, l2, lr, steps)
         probs = 1.0 / (1.0 + np.exp(-np.clip(x @ w + b, -30.0, 30.0)))
-        best_thr, best_score = 0.5, -1.0
-        pos_mask, neg_mask = y == 1.0, y == 0.0
-        for thr in np.linspace(0.05, 0.95, 91):
-            pred_ans = probs >= thr
-            cov = float(pred_ans[pos_mask].mean()) if pos_mask.any() else 1.0
-            ref = float((~pred_ans[neg_mask]).mean()) if neg_mask.any() else 1.0
-            feasible = (cov >= min_coverage) and (ref >= target_refusal_rate)
-            obj = (2.0 if feasible else 0.0) + 0.5 * (cov + ref)
-            if obj > best_score:
-                best_score, best_thr = obj, float(round(thr, 4))
+        best_thr = _best_coverage_threshold(probs, y, min_coverage, target_refusal_rate)
         return cls(
             weights={k: round(float(val), 6) for k, val in zip(keys, w, strict=True)},
             bias=round(b, 6),
@@ -157,16 +141,51 @@ class SelectiveAnswerPolicy:
         )
 
 
+def _best_coverage_threshold(
+    probs: np.ndarray, y: np.ndarray, min_coverage: float, target_refusal_rate: float
+) -> float:
+    best_thr, best_score = 0.5, -1.0
+    pos_mask, neg_mask = y == 1.0, y == 0.0
+    for thr in np.linspace(0.05, 0.95, 91):
+        pred_ans = probs >= thr
+        cov = float(pred_ans[pos_mask].mean()) if pos_mask.any() else 1.0
+        ref = float((~pred_ans[neg_mask]).mean()) if neg_mask.any() else 1.0
+        obj = (2.0 if (cov >= min_coverage and ref >= target_refusal_rate) else 0.0) + 0.5 * (cov + ref)
+        if obj > best_score:
+            best_score, best_thr = obj, float(round(thr, 4))
+    return best_thr
+
+
+def _fit_logistic_weights(x: np.ndarray, y: np.ndarray, l2: float, lr: float, steps: int) -> tuple[np.ndarray, float]:
+    w = np.zeros(x.shape[1], dtype=np.float64)
+    b = 0.0
+    n = float(len(y))
+    for _ in range(steps):
+        err = (1.0 / (1.0 + np.exp(-np.clip(x @ w + b, -30.0, 30.0)))) - y
+        w -= lr * ((x.T @ err) / n + (l2 / n) * w)
+        b -= lr * float(err.mean())
+    return w, b
+
+
+def _summarize_risk_at_targets(coverages: list[float], risks: list[float]) -> tuple[dict[str, float], dict[str, float]]:
+    n = len(coverages)
+    risk_at_cov = {
+        f"{tc:.2f}": round(risks[next((i for i, c in enumerate(coverages) if c >= tc - 1e-9), n - 1)], 4)
+        for tc in (0.5, 0.7, 0.8, 0.85, 0.9, 1.0)
+    }
+    cov_at_risk = {}
+    for tr in (0.1, 0.2, 0.3, 0.4):
+        valid = [c for c, r in zip(coverages, risks, strict=True) if r <= tr + 1e-9]
+        cov_at_risk[f"{tr:.2f}"] = round(max(valid), 4) if valid else 0.0
+    return risk_at_cov, cov_at_risk
+
+
 def compute_risk_coverage(confidences: list[float], candidate_losses: list[float]) -> dict[str, Any]:
     """Compute true selective risk-coverage curve & AURC from PRE-ABSTENTION candidate losses."""
     if len(confidences) != len(candidate_losses) or not confidences:
         return {"aurc": 0.0, "points": [], "risk_at_coverage": {}, "coverage_at_risk": {}}
     order = sorted(range(len(confidences)), key=lambda i: (-float(confidences[i]), i))
-    cum_loss = 0.0
-    points: list[dict[str, float]] = []
-    risks: list[float] = []
-    coverages: list[float] = []
-    n = len(order)
+    cum_loss, points, risks, coverages, n = 0.0, [], [], [], len(order)
     for k, idx in enumerate(order, start=1):
         cum_loss += float(candidate_losses[idx])
         risk, cov = cum_loss / k, k / n
@@ -176,16 +195,7 @@ def compute_risk_coverage(confidences: list[float], candidate_losses: list[float
             points.append(
                 {"coverage": round(cov, 4), "risk": round(risk, 4), "threshold": round(float(confidences[idx]), 4)}
             )
-    risk_at_cov = {
-        f"{tc:.2f}": round(risks[next((i for i, c in enumerate(coverages) if c >= tc - 1e-9), n - 1)], 4)
-        for tc in (0.5, 0.7, 0.8, 0.85, 0.9, 1.0)
-    }
-    cov_at_risk = {
-        f"{tr:.2f}": round(max(valid), 4)
-        if (valid := [c for c, r in zip(coverages, risks, strict=True) if r <= tr + 1e-9])
-        else 0.0
-        for tr in (0.1, 0.2, 0.3, 0.4)
-    }
+    risk_at_cov, cov_at_risk = _summarize_risk_at_targets(coverages, risks)
     return {
         "aurc": round(sum(risks) / n, 4),
         "points": points,
@@ -194,24 +204,26 @@ def compute_risk_coverage(confidences: list[float], candidate_losses: list[float
     }
 
 
+def _bin_ece_contribution(probs: list[float], labels: list[int], b: int, num_bins: int) -> float:
+    lo, hi = b / num_bins, (b + 1) / num_bins
+    bucket: list[tuple[float, float]] = []
+    for p, y in zip(probs, labels, strict=True):
+        fp = float(p)
+        if lo <= fp < hi or (b == num_bins - 1 and fp == 1.0):
+            bucket.append((fp, float(y)))
+    if not bucket:
+        return 0.0
+    avg_p = sum(p for p, _ in bucket) / len(bucket)
+    avg_y = sum(y for _, y in bucket) / len(bucket)
+    return (len(bucket) / len(probs)) * abs(avg_p - avg_y)
+
+
 def compute_ece_and_brier(probs: list[float], labels: list[int], num_bins: int = 10) -> dict[str, float]:
     """Compute Expected Calibration Error (ECE) and Brier score."""
     if len(probs) != len(labels) or not probs:
         return {"ece": 0.0, "brier": 0.0}
-    n = len(probs)
-    brier = sum((float(p) - float(y)) ** 2 for p, y in zip(probs, labels, strict=True)) / n
-    ece = 0.0
-    for b in range(num_bins):
-        lo, hi = b / num_bins, (b + 1) / num_bins
-        bucket = [
-            (float(p), float(y))
-            for p, y in zip(probs, labels, strict=True)
-            if lo <= float(p) < hi or (b == num_bins - 1 and float(p) == 1.0)
-        ]
-        if bucket:
-            avg_p = sum(p for p, _ in bucket) / len(bucket)
-            avg_y = sum(y for _, y in bucket) / len(bucket)
-            ece += (len(bucket) / n) * abs(avg_p - avg_y)
+    brier = sum((float(p) - float(y)) ** 2 for p, y in zip(probs, labels, strict=True)) / len(probs)
+    ece = sum(_bin_ece_contribution(probs, labels, b, num_bins) for b in range(num_bins))
     return {"ece": round(ece, 4), "brier": round(brier, 4)}
 
 

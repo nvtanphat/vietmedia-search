@@ -3,16 +3,15 @@
 from __future__ import annotations
 
 import json
-import time
 from pathlib import Path
 from typing import Any
 
-from offline.evaluation.qa_metrics import compute_anls, compute_exact_match, compute_token_f1
 from offline.training.qlora_ckpt import (
     SessionTimeBudget,
     restore_resumable_checkpoint,
     save_resumable_checkpoint,
 )
+from offline.training.qlora_model import build_qa_eval_row, run_single_qa_generation
 from src.vietmedia.config import canonical_json_sha256, file_sha256
 from src.vietmedia.grounding import EvidenceItem
 from src.vietmedia.qa.contracts import build_grounded_qa_prompt, parse_structured_qa_output
@@ -96,6 +95,24 @@ def extract_canonical_qa_pair(item: dict[str, Any]) -> tuple[list[str], str, str
     return img_refs, user_q, assistant_a
 
 
+def _tokenize_sft_pair(
+    processor: Any, prompt_msgs: list[dict[str, Any]], full_msgs: list[dict[str, Any]], qid: Any
+) -> tuple[dict[str, Any], int, int]:
+    prompt_inputs = processor.apply_chat_template(
+        prompt_msgs, tokenize=True, add_generation_prompt=True, return_dict=True, return_tensors="pt"
+    )
+    full_inputs = processor.apply_chat_template(
+        full_msgs, tokenize=True, add_generation_prompt=False, return_dict=True, return_tensors="pt"
+    )
+    prompt_len, full_len = int(prompt_inputs["input_ids"].shape[-1]), int(full_inputs["input_ids"].shape[-1])
+    if full_len <= prompt_len:
+        raise ValueError(f"Sample {qid} produced zero supervised tokens (prompt_len={prompt_len}, full_len={full_len})")
+    labels = full_inputs["input_ids"].clone()
+    labels[:, :prompt_len] = -100
+    full_inputs["labels"] = labels
+    return full_inputs, prompt_len, full_len
+
+
 def build_multimodal_sft_batch(
     processor: Any,
     data_root: Path,
@@ -118,31 +135,19 @@ def build_multimodal_sft_batch(
         total_pixel_budget=total_pixel_budget,
     )
     text_prompt = f"OCR trích xuất:\n{ocr_context}\n\nCâu hỏi: {question_vi}" if ocr_context else question_vi
-    user_content: list[dict[str, Any]] = [{"type": "image", "image": im} for im in images]
-    user_content.append({"type": "text", "text": text_prompt})
-    prompt_msgs = [{"role": "user", "content": user_content}]
-    full_msgs = [
-        {"role": "user", "content": user_content},
-        {"role": "assistant", "content": [{"type": "text", "text": answer_vi}]},
+    user_content: list[dict[str, Any]] = [{"type": "image", "image": im} for im in images] + [
+        {"type": "text", "text": text_prompt}
     ]
-    prompt_inputs = processor.apply_chat_template(
-        prompt_msgs, tokenize=True, add_generation_prompt=True, return_dict=True, return_tensors="pt"
+    full_inputs, prompt_len, full_len = _tokenize_sft_pair(
+        processor,
+        [{"role": "user", "content": user_content}],
+        [
+            {"role": "user", "content": user_content},
+            {"role": "assistant", "content": [{"type": "text", "text": answer_vi}]},
+        ],
+        item.get("question_id"),
     )
-    full_inputs = processor.apply_chat_template(
-        full_msgs, tokenize=True, add_generation_prompt=False, return_dict=True, return_tensors="pt"
-    )
-    prompt_len = int(prompt_inputs["input_ids"].shape[-1])
-    full_len = int(full_inputs["input_ids"].shape[-1])
-    if full_len <= prompt_len:
-        raise ValueError(
-            f"Sample {item.get('question_id')} produced zero supervised tokens "
-            f"(prompt_len={prompt_len}, full_len={full_len})"
-        )
-    labels = full_inputs["input_ids"].clone()
-    labels[:, :prompt_len] = -100
-    full_inputs["labels"] = labels
-    batch = {k: v.to(device) if hasattr(v, "to") else v for k, v in full_inputs.items()}
-    return batch, prompt_len, full_len
+    return {k: v.to(device) if hasattr(v, "to") else v for k, v in full_inputs.items()}, prompt_len, full_len
 
 
 def collect_per_device_vram(torch_mod: Any) -> dict[str, dict[str, Any]]:
@@ -176,6 +181,65 @@ def _agg_qa_preds(sub: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
+def _parse_qa_eval_output(
+    raw_text: str, evidence: list[EvidenceItem], img_refs: list[str], latency_ms: float, grounded_json: bool
+) -> tuple[str, str, str | None, bool, bool, bool, bool | None]:
+    if not grounded_json:
+        return raw_text, ("answered" if raw_text else "invalid_output"), None, True, False, False, None
+    resp = parse_structured_qa_output(
+        raw_text, evidence, latency_ms=latency_ms, qa_mode="QA-S", annotated_relevant_sources=set(img_refs)
+    )
+    val_err = resp.validation_error
+    json_valid = val_err not in ("missing_json_object", "payload_not_object") and not (val_err or "").startswith(
+        "json_decode_error"
+    )
+    aud = resp.grounding_audit
+    return (
+        resp.answer_vi,
+        resp.status,
+        val_err,
+        json_valid,
+        bool(aud and aud.citation_reference_valid),
+        bool(aud and aud.citation_complete),
+        aud.source_correct if aud else None,
+    )
+
+
+def _eval_single_qa_item(
+    model: Any,
+    processor: Any,
+    data_root: Path,
+    item: dict[str, Any],
+    *,
+    grounded_json: bool,
+    max_side: int,
+    max_new_tokens: int,
+    dynamic_resolution: bool,
+    total_pixel_budget: int,
+    torch_mod: Any,
+) -> dict[str, Any]:
+    from PIL import Image
+
+    img_refs, question_vi, gt = extract_canonical_qa_pair(item)
+    raw_images = [Image.open(resolve_image_path(data_root, ref)).convert("RGB") for ref in img_refs]
+    images = (
+        resize_images_dynamic(raw_images, total_pixel_budget=total_pixel_budget)
+        if dynamic_resolution
+        else [resize_image_max_side(im, max_side=max_side) for im in raw_images]
+    )
+    evidence = [
+        EvidenceItem(evidence_id=f"ev_{i}", source_image_id=ref, media_type="image") for i, ref in enumerate(img_refs)
+    ]
+    prompt = (
+        build_grounded_qa_prompt(question_vi, evidence)
+        if grounded_json
+        else f"Trả lời ngắn gọn bằng tiếng Việt dựa trên hình ảnh.\nCâu hỏi: {question_vi}"
+    )
+    raw_text, latency_ms = run_single_qa_generation(model, processor, images, prompt, max_new_tokens, torch_mod)
+    pred_ans, *parsed = _parse_qa_eval_output(raw_text, evidence, img_refs, latency_ms, grounded_json)
+    return build_qa_eval_row(item, gt, pred_ans, tuple(parsed), latency_ms, raw_text)
+
+
 def evaluate_qa_subset(
     model: Any,
     processor: Any,
@@ -190,78 +254,23 @@ def evaluate_qa_subset(
 ) -> dict[str, Any]:
     """Evaluate supplied-image QA using canonical prompt builder, response parser, and metrics."""
     import torch
-    from PIL import Image
 
     model.eval()
-    preds: list[dict[str, Any]] = []
-    for item in items:
-        img_refs, question_vi, gt = extract_canonical_qa_pair(item)
-        raw_images = [Image.open(resolve_image_path(data_root, ref)).convert("RGB") for ref in img_refs]
-        images = (
-            resize_images_dynamic(raw_images, total_pixel_budget=total_pixel_budget)
-            if dynamic_resolution
-            else [resize_image_max_side(im, max_side=max_side) for im in raw_images]
+    preds = [
+        _eval_single_qa_item(
+            model,
+            processor,
+            data_root,
+            item,
+            grounded_json=grounded_json,
+            max_side=max_side,
+            max_new_tokens=max_new_tokens,
+            dynamic_resolution=dynamic_resolution,
+            total_pixel_budget=total_pixel_budget,
+            torch_mod=torch,
         )
-        evidence = [
-            EvidenceItem(evidence_id=f"ev_{i}", source_image_id=ref, media_type="image")
-            for i, ref in enumerate(img_refs)
-        ]
-        prompt = (
-            build_grounded_qa_prompt(question_vi, evidence)
-            if grounded_json
-            else f"Trả lời ngắn gọn bằng tiếng Việt dựa trên hình ảnh.\nCâu hỏi: {question_vi}"
-        )
-        content: list[dict[str, Any]] = [{"type": "image", "image": im} for im in images]
-        content.append({"type": "text", "text": prompt})
-        t0 = time.perf_counter()
-        inputs = processor.apply_chat_template(
-            [{"role": "user", "content": content}],
-            tokenize=True,
-            add_generation_prompt=True,
-            return_dict=True,
-            return_tensors="pt",
-        )
-        inputs = {k: v.to(model.device) if hasattr(v, "to") else v for k, v in inputs.items()}
-        with torch.inference_mode():
-            gen = model.generate(**inputs, max_new_tokens=max_new_tokens, do_sample=False)
-        trimmed = [o[len(i) :] for i, o in zip(inputs["input_ids"], gen)]
-        raw_text = processor.batch_decode(trimmed, skip_special_tokens=True)[0].strip()
-        latency_ms = (time.perf_counter() - t0) * 1000.0
-        if grounded_json:
-            resp = parse_structured_qa_output(
-                raw_text, evidence, latency_ms=latency_ms, qa_mode="QA-S", annotated_relevant_sources=set(img_refs)
-            )
-            pred_ans, status, val_err = resp.answer_vi, resp.status, resp.validation_error
-            json_valid = val_err not in ("missing_json_object", "payload_not_object") and not (
-                (val_err or "").startswith("json_decode_error")
-            )
-            audit = resp.grounding_audit
-            ref_valid = bool(audit.citation_reference_valid) if audit else False
-            complete = bool(audit.citation_complete) if audit else False
-            source_ok = audit.source_correct if audit else None
-        else:
-            pred_ans, status = raw_text, ("answered" if raw_text else "invalid_output")
-            json_valid, ref_valid, complete, source_ok, val_err = True, False, False, None, None
-        preds.append(
-            {
-                "question_id": item["question_id"],
-                "kind": item["kind"],
-                "status": status,
-                "ground_truth": gt,
-                "pred_answer": pred_ans,
-                "anls": compute_anls(pred_ans, gt),
-                "token_f1": compute_token_f1(pred_ans, gt),
-                "exact_match": compute_exact_match(pred_ans, gt),
-                "json_valid": json_valid,
-                "citation_reference_valid": ref_valid,
-                "citation_complete": complete,
-                "source_correct": source_ok,
-                "semantic_claim_support_status": "unannotated_not_evaluated",
-                "validation_error": val_err,
-                "latency_ms": round(latency_ms, 2),
-                "raw_text": raw_text[:600],
-            }
-        )
+        for item in items
+    ]
     return {
         "config": mode_name,
         "qa_mode": "QA-S",

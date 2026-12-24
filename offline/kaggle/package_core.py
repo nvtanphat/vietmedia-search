@@ -23,6 +23,15 @@ def _collect_py_files(roots: tuple[Path, ...]) -> list[Path]:
     return sorted(out)
 
 
+def _write_zip_entry(zf: zipfile.ZipFile, fp: Path, repo_root: Path, file_hashes: dict[str, str]) -> None:
+    arcname = fp.relative_to(repo_root).as_posix()
+    data = fp.read_bytes()
+    file_hashes[arcname] = hashlib.sha256(data).hexdigest()
+    info = zipfile.ZipInfo(arcname, date_time=(2026, 1, 1, 0, 0, 0))
+    info.compress_type = zipfile.ZIP_DEFLATED
+    zf.writestr(info, data)
+
+
 def build_core_bundle(out_dir: Path, src_pkg: Path = SRC_PKG) -> dict:
     """Create a deterministic zip of runtime core + offline training/eval modules with SHA-256."""
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -32,29 +41,15 @@ def build_core_bundle(out_dir: Path, src_pkg: Path = SRC_PKG) -> dict:
     files = _collect_py_files(roots)
     if not files:
         raise ValueError(f"No Python modules found under {roots}")
-
     file_hashes: dict[str, str] = {}
     with zipfile.ZipFile(bundle_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         for fp in files:
-            arcname = fp.relative_to(repo_root).as_posix()
-            data = fp.read_bytes()
-            file_hashes[arcname] = hashlib.sha256(data).hexdigest()
-            info = zipfile.ZipInfo(arcname, date_time=(2026, 1, 1, 0, 0, 0))
-            info.compress_type = zipfile.ZIP_DEFLATED
-            zf.writestr(info, data)
-        # Bundle versioned effective runtime policy (never modifies immutable release_lock.json).
+            _write_zip_entry(zf, fp, repo_root, file_hashes)
         rp_file = repo_root / "configs" / "releases" / "runtime_policy.json"
         if rp_file.is_file():
-            arcname = rp_file.relative_to(repo_root).as_posix()
-            data = rp_file.read_bytes()
-            file_hashes[arcname] = hashlib.sha256(data).hexdigest()
-            info = zipfile.ZipInfo(arcname, date_time=(2026, 1, 1, 0, 0, 0))
-            info.compress_type = zipfile.ZIP_DEFLATED
-            zf.writestr(info, data)
-
+            _write_zip_entry(zf, rp_file, repo_root, file_hashes)
     with bundle_path.open("rb") as f:
         bundle_sha = hashlib.file_digest(f, "sha256").hexdigest()
-
     manifest = {
         "schema_version": 2,
         "bundle_file": bundle_path.name,
@@ -62,8 +57,9 @@ def build_core_bundle(out_dir: Path, src_pkg: Path = SRC_PKG) -> dict:
         "file_count": len(files),
         "files": file_hashes,
     }
-    manifest_path = out_dir / "core_bundle_manifest.json"
-    manifest_path.write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    (out_dir / "core_bundle_manifest.json").write_text(
+        json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+    )
     return manifest
 
 

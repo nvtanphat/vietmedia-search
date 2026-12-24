@@ -54,12 +54,35 @@ def sha256_file(path: Path) -> str:
         return hashlib.file_digest(f, "sha256").hexdigest()
 
 
+def _stream_download_to_part(resp: Any, part: Path, mode: str, url: str) -> None:
+    first_chunk = resp.read(65536)
+    if mode == "wb" and is_probably_html(first_chunk):
+        raise ValueError(f"HTML response received instead of binary file from {url}")
+    with part.open(mode) as f:
+        if first_chunk:
+            f.write(first_chunk)
+        while chunk := resp.read(65536):
+            f.write(chunk)
+
+
+def _download_once(url: str, dest: Path, part: Path, expected_sha256: str | None, timeout: int) -> Path:
+    existing = part.stat().st_size if part.is_file() else 0
+    headers = {"User-Agent": "vietmedia-search-g0/1.0"}
+    if existing > 0:
+        headers["Range"] = f"bytes={existing}-"
+    req = urllib.request.Request(url, headers=headers)
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        mode = "ab" if (existing > 0 and getattr(resp, "status", 200) == 206) else "wb"
+        _stream_download_to_part(resp, part, mode, url)
+    if expected_sha256 and sha256_file(part) != expected_sha256:
+        part.unlink(missing_ok=True)
+        raise ValueError(f"SHA-256 mismatch for downloaded file {dest.name}")
+    part.replace(dest)
+    return dest
+
+
 def download_file(
-    url: str,
-    dest: Path,
-    expected_sha256: str | None = None,
-    retries: int = 3,
-    timeout: int = 60,
+    url: str, dest: Path, expected_sha256: str | None = None, retries: int = 3, timeout: int = 60
 ) -> Path:
     """Download a file with retry, HTTP Range resume, HTML rejection, and optional SHA-256 check."""
     dest.parent.mkdir(parents=True, exist_ok=True)
@@ -67,36 +90,11 @@ def download_file(
     last_exc: Exception | None = None
     for attempt in range(1, retries + 1):
         try:
-            existing = part.stat().st_size if part.is_file() else 0
-            headers = {"User-Agent": "vietmedia-search-g0/1.0"}
-            if existing > 0:
-                headers["Range"] = f"bytes={existing}-"
-            req = urllib.request.Request(url, headers=headers)
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
-                status = getattr(resp, "status", 200)
-                mode = "ab" if (existing > 0 and status == 206) else "wb"
-                if mode == "wb":
-                    existing = 0
-                first_chunk = resp.read(65536)
-                if mode == "wb" and is_probably_html(first_chunk):
-                    raise ValueError(f"HTML response received instead of binary file from {url}")
-                with part.open(mode) as f:
-                    if first_chunk:
-                        f.write(first_chunk)
-                    while True:
-                        chunk = resp.read(65536)
-                        if not chunk:
-                            break
-                        f.write(chunk)
-            if expected_sha256 and sha256_file(part) != expected_sha256:
-                part.unlink(missing_ok=True)
-                raise ValueError(f"SHA-256 mismatch for downloaded file {dest.name}")
-            part.replace(dest)
-            return dest
-        except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
+            return _download_once(url, dest, part, expected_sha256, timeout)
+        except ValueError:
+            raise
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
             last_exc = exc
-            if isinstance(exc, ValueError):
-                raise
             if attempt < retries:
                 time.sleep(min(2**attempt, 8))
     raise RuntimeError(f"Failed to download {url} after {retries} attempts: {last_exc}")

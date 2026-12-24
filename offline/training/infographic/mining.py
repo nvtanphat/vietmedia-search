@@ -103,6 +103,47 @@ def assert_zero_fn_leaks(
     return fn_leaks
 
 
+def _sample_anchor_negs(
+    cand_set: dict[str, None],
+    batch_anchors: list[InfographicAnchor],
+    neg_map: dict[str, list[str]] | None,
+    per_anchor: int,
+    rng: random.Random,
+) -> None:
+    if not neg_map or per_anchor <= 0:
+        return
+    for anc in batch_anchors:
+        pool = neg_map.get(anc.anchor_id) or []
+        if pool:
+            for nid in rng.sample(pool, min(per_anchor, len(pool))):
+                cand_set[nid] = None
+
+
+def _fill_pos_mask(cand_ids: list[str], batch_anchors: list[InfographicAnchor]) -> tuple[np.ndarray, np.ndarray]:
+    pos_mask = np.zeros((len(cand_ids), len(batch_anchors)), dtype=np.float32)
+    ignore_mask = np.zeros((len(cand_ids), len(batch_anchors)), dtype=np.float32)
+    id_to_row = {cid: r for r, cid in enumerate(cand_ids)}
+    for col, anc in enumerate(batch_anchors):
+        for pid in anc.positive_image_ids:
+            if (row := id_to_row.get(pid)) is not None:
+                pos_mask[row, col] = 1.0
+    return pos_mask, ignore_mask
+
+
+def _trim_and_build_masks(
+    cand_ids: list[str], batch_anchors: list[InfographicAnchor], max_candidates: int
+) -> tuple[list[str], np.ndarray, np.ndarray]:
+    if len(cand_ids) > max_candidates:
+        must_keep: set[str] = set()
+        for anc in batch_anchors:
+            must_keep.update(anc.positive_image_ids)
+        kept = [cid for cid in cand_ids if cid in must_keep]
+        extras = [cid for cid in cand_ids if cid not in must_keep]
+        cand_ids = kept + extras[: max(0, max_candidates - len(kept))]
+    pos_mask, ignore_mask = _fill_pos_mask(cand_ids, batch_anchors)
+    return cand_ids, pos_mask, ignore_mask
+
+
 def assemble_batch_candidates(
     batch_anchors: list[InfographicAnchor],
     all_gallery_ids: list[str],
@@ -116,50 +157,15 @@ def assemble_batch_candidates(
     max_candidates: int = 128,
 ) -> tuple[list[str], np.ndarray, np.ndarray]:
     """Build candidate image list + explicit multi-positive & ignore masks for a batch."""
-    cand_set: dict[str, None] = {}
-    for anc in batch_anchors:
-        for pid in anc.positive_image_ids:
-            cand_set[pid] = None
-
-    if semantic_neg_map:
-        for anc in batch_anchors:
-            pool = semantic_neg_map.get(anc.anchor_id) or []
-            if pool and num_sem_per_anchor > 0:
-                for nid in rng.sample(pool, min(num_sem_per_anchor, len(pool))):
-                    cand_set[nid] = None
-
-    if lexical_neg_map:
-        for anc in batch_anchors:
-            pool = lexical_neg_map.get(anc.anchor_id) or []
-            if pool and num_lex_per_anchor > 0:
-                for nid in rng.sample(pool, min(num_lex_per_anchor, len(pool))):
-                    cand_set[nid] = None
-
+    cand_set: dict[str, None] = {pid: None for anc in batch_anchors for pid in anc.positive_image_ids}
+    _sample_anchor_negs(cand_set, batch_anchors, semantic_neg_map, num_sem_per_anchor, rng)
+    _sample_anchor_negs(cand_set, batch_anchors, lexical_neg_map, num_lex_per_anchor, rng)
     if num_random_negs > 0 and all_gallery_ids:
         for rid in rng.sample(all_gallery_ids, min(num_random_negs, len(all_gallery_ids))):
             if len(cand_set) >= max_candidates:
                 break
             cand_set[rid] = None
-
-    cand_ids = list(cand_set.keys())
-    if len(cand_ids) > max_candidates:
-        must_keep = {pid for anc in batch_anchors for pid in anc.positive_image_ids}
-        kept = [cid for cid in cand_ids if cid in must_keep]
-        extras = [cid for cid in cand_ids if cid not in must_keep]
-        cand_ids = kept + extras[: max(0, max_candidates - len(kept))]
-
-    b_v = len(cand_ids)
-    b_t = len(batch_anchors)
-    pos_mask = np.zeros((b_v, b_t), dtype=np.float32)
-    ignore_mask = np.zeros((b_v, b_t), dtype=np.float32)
-    id_to_row = {cid: r for r, cid in enumerate(cand_ids)}
-
-    for col, anc in enumerate(batch_anchors):
-        for pid in anc.positive_image_ids:
-            row = id_to_row.get(pid)
-            if row is not None:
-                pos_mask[row, col] = 1.0
-    return cand_ids, pos_mask, ignore_mask
+    return _trim_and_build_masks(list(cand_set.keys()), batch_anchors, max_candidates)
 
 
 def save_mining_cache(

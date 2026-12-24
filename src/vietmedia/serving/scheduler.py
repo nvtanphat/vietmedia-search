@@ -15,13 +15,7 @@ from .cost_model import (
     RequestCostSpec,
     ScheduledTask,
 )
-from .queue_policy import (
-    COUNTER_KEYS,
-    TaskQueues,
-    build_call_timing,
-    make_pre_exec_error,
-    reject_with_counter,
-)
+from .queue_policy import COUNTER_KEYS, TaskQueues, build_call_timing, make_pre_exec_error, reject_with_counter
 
 T = TypeVar("T")
 
@@ -74,12 +68,16 @@ class DeadlineScheduler:
         self._fail_closed = False
         self._fail_closed_reason = ""
         self._counters: dict[str, int] = dict.fromkeys(COUNTER_KEYS, 0)
-        self._workers = [
+        self._workers = self._start_workers()
+
+    def _start_workers(self) -> list[threading.Thread]:
+        workers = [
             threading.Thread(target=self._worker_loop, name=f"vms-gpu-{i}", daemon=True)
             for i in range(self.max_concurrency)
         ]
-        for t in self._workers:
+        for t in workers:
             t.start()
+        return workers
 
     def _expire_pre_exec_locked(self, task: ScheduledTask[Any]) -> None:
         task.cancelled_pre_exec = True
@@ -135,19 +133,23 @@ class DeadlineScheduler:
                 self._inflight_started_at[task.seq] = (now, task.estimated_exec_ms)
             self._execute_task(task)
 
+    def _check_memory_pressure_locked(self, lane: str) -> None:
+        if self.policy != "cost_aware_deadline" or lane != "qa" or self._memory_probe is None:
+            return
+        mem_ratio = float(self._memory_probe())
+        if mem_ratio >= self._max_memory_reserved_ratio:
+            reject_with_counter(
+                self._counters,
+                "rejected_capacity",
+                f"Memory-aware admission rejected (reserved_ratio={mem_ratio:.3f} >= {self._max_memory_reserved_ratio:.3f})",
+                "memory_pressure",
+            )
+
     def _check_admission_locked(self, lane: str, est_ms: float, deadline: float, now: float) -> None:
         if self._shutdown or self._fail_closed:
             reason = self._fail_closed_reason or "shutting_down"
             reject_with_counter(self._counters, "rejected_shutdown", f"AI runtime unavailable: {reason}", reason)
-        if self.policy == "cost_aware_deadline" and lane == "qa" and self._memory_probe is not None:
-            mem_ratio = float(self._memory_probe())
-            if mem_ratio >= self._max_memory_reserved_ratio:
-                reject_with_counter(
-                    self._counters,
-                    "rejected_capacity",
-                    f"Memory-aware admission rejected (reserved_ratio={mem_ratio:.3f} >= {self._max_memory_reserved_ratio:.3f})",
-                    "memory_pressure",
-                )
+        self._check_memory_pressure_locked(lane)
         max_total = self.max_concurrency + self.max_queue
         queued_now = self._queues.count()
         if self._inflight + queued_now >= max_total:
@@ -184,6 +186,48 @@ class DeadlineScheduler:
             self._counters["slo_missed"] += 1
         raise InferenceTimeoutError(f"Inference timed out after {budget_s:.2f}s (started={started}, lane={lane})")
 
+    def _enqueue_locked(
+        self,
+        fn: Callable[[threading.Event], T],
+        lane: str,
+        spec: RequestCostSpec,
+        budget_s: float,
+        cancel_event: threading.Event | None,
+        t_enter: float,
+        deadline: float,
+    ) -> tuple[ScheduledTask[T], float]:
+        est_ms = self.cost_model.predict_ms(spec)
+        self._counters["offered"] += 1
+        self._check_admission_locked(lane, est_ms, deadline, time.monotonic())
+        self._seq += 1
+        task: ScheduledTask[T] = ScheduledTask(
+            seq=self._seq,
+            lane=lane,
+            cost_spec=spec,
+            estimated_exec_ms=est_ms,
+            t_enter=t_enter,
+            deadline=deadline,
+            budget_s=budget_s,
+            fn=fn,
+            cancel_event=cancel_event or threading.Event(),
+        )
+        self._queues.push(lane, task)
+        self._counters["admitted"] += 1
+        self._cond.notify()
+        return task, est_ms
+
+    def _record_task_outcome(self, task: ScheduledTask[T], timing: dict[str, Any]) -> None:
+        if task.error is not None:
+            if not task.cancelled_pre_exec:
+                with self._cond:
+                    key = task.outcome if task.outcome in ("failed_oom", "cancelled_exec") else "failed_other"
+                    self._counters[key] += 1
+                    self._counters["slo_missed"] += 1
+            raise task.error
+        with self._cond:
+            self._counters["completed"] += 1
+            self._counters["slo_met" if timing["slo_met"] else "slo_missed"] += 1
+
     def submit(
         self,
         fn: Callable[[threading.Event], T],
@@ -198,45 +242,16 @@ class DeadlineScheduler:
         if lane not in ("retrieval", "qa"):
             raise ValueError(f"Invalid lane={lane!r}")
         spec = cost_spec or RequestCostSpec(task_kind="generic")
-        est_ms = self.cost_model.predict_ms(spec)
         budget_s = max(0.001, float(timeout_s))
-        now = time.monotonic()
-        t_enter = float(offered_at) if offered_at is not None else now
+        t_enter = float(offered_at) if offered_at is not None else time.monotonic()
         deadline = t_enter + budget_s
-        caller_cancel = cancel_event if cancel_event is not None else threading.Event()
         with self._cond:
-            self._counters["offered"] += 1
-            self._check_admission_locked(lane, est_ms, deadline, now)
-            self._seq += 1
-            task: ScheduledTask[T] = ScheduledTask(
-                seq=self._seq,
-                lane=lane,
-                cost_spec=spec,
-                estimated_exec_ms=est_ms,
-                t_enter=t_enter,
-                deadline=deadline,
-                budget_s=budget_s,
-                fn=fn,
-                cancel_event=caller_cancel,
-            )
-            self._queues.push(lane, task)
-            self._counters["admitted"] += 1
-            self._cond.notify()
-
+            task, est_ms = self._enqueue_locked(fn, lane, spec, budget_s, cancel_event, t_enter, deadline)
         if not task.done_event.wait(timeout=max(0.0, deadline - time.monotonic())):
             self._handle_timeout(task, lane, budget_s)
-        total_ms = (time.monotonic() - t_enter) * 1000.0
-        timing = build_call_timing(lane, task.outcome, task.queue_wait_ms, task.exec_ms, total_ms, est_ms, budget_s)
-        if task.error is not None:
-            if not task.cancelled_pre_exec:
-                with self._cond:
-                    key = task.outcome if task.outcome in ("failed_oom", "cancelled_exec") else "failed_other"
-                    self._counters[key] += 1
-                    self._counters["slo_missed"] += 1
-            raise task.error
-        with self._cond:
-            self._counters["completed"] += 1
-            self._counters["slo_met" if timing["slo_met"] else "slo_missed"] += 1
+        tot_ms = (time.monotonic() - t_enter) * 1000.0
+        timing = build_call_timing(lane, task.outcome, task.queue_wait_ms, task.exec_ms, tot_ms, est_ms, budget_s)
+        self._record_task_outcome(task, timing)
         return task.result, timing  # type: ignore[return-value]
 
     def set_fail_closed(self, reason: str) -> None:
@@ -276,8 +291,7 @@ class DeadlineScheduler:
         with self._cond:
             self._shutdown = True
             for task in self._queues.drain_all():
-                task.cancelled_pre_exec = True
-                task.outcome = "cancelled_pre_exec"
+                task.cancelled_pre_exec, task.outcome = True, "cancelled_pre_exec"
                 task.error = InferenceQueueFullError("AI runtime is shutting down", reason="shutting_down")
                 task.done_event.set()
             self._cond.notify_all()

@@ -15,6 +15,27 @@ from apps.api.storage import ObjectStore
 logger = logging.getLogger(__name__)
 
 
+def _presign_optional(store: ObjectStore, key: str | None, asset_id: str) -> str | None:
+    if not key:
+        return None
+    try:
+        return store.presign_get(key)
+    except Exception as exc:
+        logger.warning("asset_preview_presign_failed asset=%s key=%s err=%s", asset_id, key, exc)
+        return None
+
+
+def _serialize_segment_row(store: ObjectStore, seg: Segment) -> dict[str, Any]:
+    return {
+        "id": seg.id,
+        "kind": seg.kind,
+        "start_ms": seg.start_ms,
+        "end_ms": seg.end_ms,
+        "thumbnail_url": store.presign_get(seg.thumbnail_key) if seg.thumbnail_key else None,
+        "feature_state": seg.feature_state,
+    }
+
+
 def serialize_asset_detail(db: Session, store: ObjectStore, asset: Asset) -> dict[str, Any]:
     """Serialize asset detail payload including presigned URLs and segments."""
     ver = db.scalar(
@@ -29,12 +50,7 @@ def serialize_asset_detail(db: Session, store: ObjectStore, asset: Asset) -> dic
         if ver
         else []
     )
-    preview_url = None
-    if ver and asset.deleted_at is None:
-        try:
-            preview_url = store.presign_get(ver.blob_key)
-        except Exception as exc:
-            logger.warning("asset_preview_presign_failed asset=%s key=%s err=%s", asset.id, ver.blob_key, exc)
+    preview_url = _presign_optional(store, ver.blob_key, asset.id) if (ver and asset.deleted_at is None) else None
     return {
         "id": asset.id,
         "workspace_id": asset.workspace_id,
@@ -47,17 +63,7 @@ def serialize_asset_detail(db: Session, store: ObjectStore, asset: Asset) -> dic
         "bytes": ver.bytes if ver else 0,
         "duration_ms": ver.duration_ms if ver else None,
         "has_audio": ver.has_audio if ver else False,
-        "segments": [
-            {
-                "id": s.id,
-                "kind": s.kind,
-                "start_ms": s.start_ms,
-                "end_ms": s.end_ms,
-                "thumbnail_url": store.presign_get(s.thumbnail_key) if s.thumbnail_key else None,
-                "feature_state": s.feature_state,
-            }
-            for s in segs
-        ],
+        "segments": [_serialize_segment_row(store, s) for s in segs],
         "created_at": asset.created_at.isoformat(),
         "updated_at": asset.updated_at.isoformat(),
     }

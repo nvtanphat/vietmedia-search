@@ -36,6 +36,10 @@ def extract_unique_captions(captions: list[str], limit: int = 5) -> list[str]:
     return out
 
 
+def _row_group(r: dict[str, Any]) -> str:
+    return str(r.get("url") or r["video"])
+
+
 def split_msvd_by_url_group(
     rows: list[dict[str, Any]],
     *,
@@ -44,20 +48,13 @@ def split_msvd_by_url_group(
     test_ratio: float = 0.15,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
     """Canonical source-URL-grouped deterministic split matching G2/G3/G4 locked MSVD-Vi protocol."""
-    urls = sorted({str(r.get("url") or r["video"]) for r in rows})
-    rng = random.Random(seed)
-    rng.shuffle(urls)
-    n_dev = int(dev_ratio * len(urls))
-    n_test = int(test_ratio * len(urls))
-    dev_urls = set(urls[:n_dev])
-    test_urls = set(urls[n_dev : n_dev + n_test])
-    dev_rows = [r for r in rows if str(r.get("url") or r["video"]) in dev_urls]
-    test_rows = [r for r in rows if str(r.get("url") or r["video"]) in test_urls]
-    train_rows = [
-        r
-        for r in rows
-        if str(r.get("url") or r["video"]) not in dev_urls and str(r.get("url") or r["video"]) not in test_urls
-    ]
+    urls = sorted({_row_group(r) for r in rows})
+    random.Random(seed).shuffle(urls)
+    n_dev, n_test = int(dev_ratio * len(urls)), int(test_ratio * len(urls))
+    dev_urls, test_urls = set(urls[:n_dev]), set(urls[n_dev : n_dev + n_test])
+    dev_rows = [r for r in rows if _row_group(r) in dev_urls]
+    test_rows = [r for r in rows if _row_group(r) in test_urls]
+    train_rows = [r for r in rows if _row_group(r) not in dev_urls and _row_group(r) not in test_urls]
     return train_rows, dev_rows, test_rows
 
 
@@ -68,6 +65,12 @@ from .retrieval_metrics import (
 
 _DEV_FORBIDDEN_ENVS = ("VMS_OPENVIIC_TEST_ROOT", "VMS_MSVD_TEST_ROOT", "VMS_VQA_TEST_ROOT", "VMS_RELEASE_LOCK_PATH")
 _FROZEN_FORBIDDEN_ENVS = ("VMS_OPENVIIC_DEV_ROOT", "VMS_EVAL_ADAPTER", "VMS_EVAL_ADAPTER_SHA256")
+
+
+def _reject_forbidden_envs(environ: Mapping[str, str], keys: tuple[str, ...], mode_label: str) -> None:
+    for key in keys:
+        if environ.get(key, "").strip():
+            raise ValueError(f"Forbidden env {key!r} in {mode_label}")
 
 
 def assert_eval_isolation(
@@ -86,15 +89,11 @@ def assert_eval_isolation(
             raise ValueError(f"Frozen mode requires stage={expected_frozen_stage!r}, got {stage!r}")
         if not environ.get("VMS_RELEASE_LOCK_PATH", "").strip():
             raise ValueError("Frozen evaluation strictly requires VMS_RELEASE_LOCK_PATH")
-        for key in _FROZEN_FORBIDDEN_ENVS:
-            if environ.get(key, "").strip():
-                raise ValueError(f"Forbidden env {key!r} in frozen evaluation mode")
+        _reject_forbidden_envs(environ, _FROZEN_FORBIDDEN_ENVS, "frozen evaluation mode")
         return
     if stage == expected_frozen_stage or stage.startswith("frozen-"):
         raise ValueError(f"Non-frozen mode {norm_mode!r} cannot run under frozen stage {stage!r}")
-    for key in _DEV_FORBIDDEN_ENVS:
-        if environ.get(key, "").strip():
-            raise ValueError(f"Forbidden env {key!r} in non-frozen evaluation mode {norm_mode!r}")
+    _reject_forbidden_envs(environ, _DEV_FORBIDDEN_ENVS, f"non-frozen evaluation mode {norm_mode!r}")
 
 
 def sha256_file(path: Path) -> str:

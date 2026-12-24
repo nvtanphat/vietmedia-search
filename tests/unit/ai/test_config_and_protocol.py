@@ -9,7 +9,14 @@ from pathlib import Path
 
 from apps.api.config import Settings
 from offline.evaluation.validation.common import EVAL_PROTOCOL, G4_REF, THRESHOLDS, load_evaluation_protocol
-from src.vietmedia.config import ReleaseLock
+from src.vietmedia.config import (
+    OCRPolicyConfig,
+    ReleaseLock,
+    RetrievalPolicyConfig,
+    RuntimePolicy,
+    SchedulerPolicyConfig,
+    resolve_scheduler_config,
+)
 from src.vietmedia.serving.client import RemoteAIRuntime
 from src.vietmedia.serving.runtime import (
     AIRuntime,
@@ -95,6 +102,41 @@ class TestConfigAndProtocol(unittest.TestCase):
             for name in required_members:
                 self.assertTrue(hasattr(cls, name), msg=f"{cls.__name__} missing {name}")
         self.assertTrue(callable(getattr(RuntimeProtocol, "answer_qa", None)))
+
+    def test_scheduler_precedence_and_typed_policy_validation(self) -> None:
+        rp = RuntimePolicy(
+            schema_version=1,
+            policy_id="test-policy",
+            base_release_id="r1",
+            scheduler=SchedulerPolicyConfig(
+                policy="bounded_fifo",
+                max_concurrency=2,
+                max_queue=16,
+                anti_starvation_max_retrieval=6,
+                inference_timeout_s=45.0,
+            ),
+        )
+        # Default ServingSettings must NOT override RuntimePolicy.scheduler
+        eff = resolve_scheduler_config(ServingSettings(), rp)
+        self.assertEqual(eff.policy, "bounded_fifo")
+        self.assertEqual(eff.max_concurrency, 2)
+        self.assertEqual(eff.max_queue, 16)
+        self.assertEqual(eff.inference_timeout_s, 45.0)
+
+        # Explicit settings override RuntimePolicy.scheduler
+        eff_override = resolve_scheduler_config(
+            ServingSettings(ai_scheduler_policy="edf_dual_lane", ai_gpu_concurrency=4), rp
+        )
+        self.assertEqual(eff_override.policy, "edf_dual_lane")
+        self.assertEqual(eff_override.max_concurrency, 4)
+        self.assertEqual(eff_override.max_queue, 16)
+
+        with self.assertRaises(ValueError):
+            OCRPolicyConfig(backend="invalid").validate()
+        with self.assertRaises(ValueError):
+            RetrievalPolicyConfig(mode="invalid").validate()
+        with self.assertRaises(ValueError):
+            SchedulerPolicyConfig(policy="invalid").validate()
 
 
 if __name__ == "__main__":

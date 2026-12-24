@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from offline.evaluation import sha256_file, write_json, write_jsonl
-from offline.evaluation.validation.common import THRESHOLDS, aggregate_gate_status, find_input_file, gate, latency_stats
+from offline.evaluation.validation.common import aggregate_gate_status, find_input_file, gate
 from offline.evaluation.validation.e2e import (
     NativeStack,
     nvidia_smi_mb,
@@ -23,6 +23,7 @@ from offline.evaluation.validation.e2e import (
     run_live_ann_recall,
     run_mixed_stress,
 )
+from offline.evaluation.validation.e2e.native_gates import build_e2e_ai_and_perf_gates
 
 
 def _write_manifest(
@@ -44,6 +45,13 @@ def _write_manifest(
     (out / "SUCCESS").write_text(f"{run_id}\n", encoding="utf-8")
 
 
+def _locate_app_source() -> Path:
+    for p in Path("/kaggle/input").rglob("*"):
+        if "vms-app-source-private" in str(p) and (p.name == "apps.zip" or (p.is_dir() and (p / "api").is_dir())):
+            return p
+    raise FileNotFoundError("Could not locate vms-app-source-private under /kaggle/input")
+
+
 def _stage_work_root(core_dir: Path, lock_path: Path) -> Path:
     root = Path("/tmp/vms_e2e_app")
     if root.exists():
@@ -55,11 +63,7 @@ def _stage_work_root(core_dir: Path, lock_path: Path) -> Path:
         core_dir / "configs" / "releases" / "runtime_policy.json", root / "configs" / "releases" / "runtime_policy.json"
     )
     shutil.copy2(lock_path, root / "configs" / "releases" / "release_lock.json")
-    app_ds = next(
-        p
-        for p in Path("/kaggle/input").rglob("*")
-        if "vms-app-source-private" in str(p) and (p.name == "apps.zip" or (p.is_dir() and (p / "api").is_dir()))
-    )
+    app_ds = _locate_app_source()
     if app_ds.name == "apps.zip":
         with zipfile.ZipFile(app_ds, "r") as zf:
             dest = root if any(n.startswith("apps/") for n in zf.namelist()) else (root / "apps")
@@ -71,20 +75,8 @@ def _stage_work_root(core_dir: Path, lock_path: Path) -> Path:
     return root
 
 
-def main() -> None:
-    t0 = time.perf_counter()
-    run_id = os.environ["VMS_RUN_ID"]
-    stage = os.environ.get("VMS_STAGE", "serving-smoke")
-    source_sha = os.environ["VMS_SOURCE_SHA256"]
-    out = Path(os.environ["VMS_OUTPUT_DIR"])
-    out.mkdir(parents=True, exist_ok=True)
-    stress_s = float(os.environ.get("VMS_E2E_STRESS_S", "900"))
-    core_dir = Path(os.environ["VMS_CORE_DIR"])
-    lock_path = find_input_file("release_lock.json", "vms-g4-locked-adapters-private")
-    work_root = _stage_work_root(core_dir, lock_path)
-
-    internal_token = "e2e-internal-token-32bytes-fixed"
-    base_env = {
+def _build_e2e_base_env(work_root: Path, lock_path: Path, internal_token: str) -> dict[str, str]:
+    return {
         **os.environ,
         "PYTHONPATH": str(work_root),
         "VMS_ENVIRONMENT": "production",
@@ -107,184 +99,87 @@ def main() -> None:
         "VMS_AI_QUEUE_MAX_SIZE": "8",
     }
 
-    stack = NativeStack(work_root, out / "service_logs", base_env)
-    errors: list[dict[str, Any]] = []
-    preds: list[dict[str, Any]] = []
-    func_gates: list[dict[str, Any]] = []
-    sec_gates: list[dict[str, Any]] = []
-    ai_gates: list[dict[str, Any]] = []
-    perf_gates: list[dict[str, Any]] = []
-    details: dict[str, Any] = {}
-    perf_metrics: dict[str, Any] = {}
 
-    try:
-        bins = stack.install_infra_and_deps()
-        stores_ok = stack.start_data_stores()
-        details["data_stores"] = {**stores_ok, "binaries": bins}
-        if not all(stores_ok.values()):
-            raise RuntimeError(f"Native data stores failed to start: {stores_ok}")
-        stack.run_migrations()
-        if not stack.start_ai_service():
-            raise RuntimeError("ai-service failed to become live")
-        if not stack.start_api():
-            raise RuntimeError("api failed to become live")
-        stack.start_worker_and_beat()
+def _boot_e2e_clients(
+    stack: NativeStack, base_env: dict[str, str], internal_token: str, details: dict[str, Any]
+) -> tuple[Any, Any, Any, Any, Any, dict[str, Any]]:
+    bins = stack.install_infra_and_deps()
+    stores_ok = stack.start_data_stores()
+    details["data_stores"] = {**stores_ok, "binaries": bins}
+    if not all(stores_ok.values()):
+        raise RuntimeError(f"Native data stores failed to start: {stores_ok}")
+    stack.run_migrations()
+    if not stack.start_ai_service() or not stack.start_api():
+        raise RuntimeError("Native API or ai-service failed to become live")
+    stack.start_worker_and_beat()
+    import httpx
+    from qdrant_client import QdrantClient
+    from sqlalchemy import create_engine
 
-        import httpx
-        from qdrant_client import QdrantClient
-        from sqlalchemy import create_engine
+    api = httpx.Client(base_url="http://127.0.0.1:8000", timeout=90.0)
+    ai_cli = httpx.Client(base_url="http://127.0.0.1:8100", headers={"X-Internal-Token": internal_token}, timeout=90.0)
+    qd, pg_eng = QdrantClient(url="http://127.0.0.1:6333", timeout=30.0), create_engine(base_env["VMS_DATABASE_URL"])
+    r_noauth, ai_meta = (
+        httpx.get("http://127.0.0.1:8100/internal/meta", timeout=5.0),
+        ai_cli.get("/internal/meta").json(),
+    )
+    details["startup_parity"] = {
+        "api_ready": api.get("/health/ready").status_code,
+        "ai_ready": httpx.get("http://127.0.0.1:8100/health/ready", timeout=10.0).status_code,
+        "ai_meta": ai_meta,
+    }
+    return api, ai_cli, qd, pg_eng, r_noauth, ai_meta
 
-        api = httpx.Client(base_url="http://127.0.0.1:8000", timeout=90.0)
-        ai_cli = httpx.Client(
-            base_url="http://127.0.0.1:8100", headers={"X-Internal-Token": internal_token}, timeout=90.0
-        )
-        qd = QdrantClient(url="http://127.0.0.1:6333", timeout=30.0)
-        pg_eng = create_engine(base_env["VMS_DATABASE_URL"])
 
-        r_noauth = httpx.get("http://127.0.0.1:8100/internal/meta", timeout=5.0)
-        ai_meta = ai_cli.get("/internal/meta").json()
-        details["startup_parity"] = {
-            "api_ready": api.get("/health/ready").status_code,
-            "ai_ready": httpx.get("http://127.0.0.1:8100/health/ready", timeout=10.0).status_code,
-            "ai_meta": ai_meta,
-        }
-        sec_gates.append(gate("internal_token_required", r_noauth.status_code == 401, r_noauth.status_code, 401))
+def _start_and_run_e2e_stack(
+    stack: NativeStack,
+    base_env: dict[str, str],
+    internal_token: str,
+    stress_s: float,
+    details: dict[str, Any],
+    errors: list[dict[str, Any]],
+) -> dict[str, Any]:
+    api, ai_cli, qd, pg_eng, r_noauth, ai_meta = _boot_e2e_clients(stack, base_env, internal_token, details)
+    j_out, ctx = run_core_journeys(api, ai_cli, qd, pg_eng, stack, active_gen=ai_meta["active_generation"])
+    details.update(j_out["details"])
+    ann_recall10 = run_live_ann_recall(ai_cli, qd, ctx["all_ov_paths"], ctx["ov_qtexts"])
+    stress = run_mixed_stress(
+        j_out["api"], ctx["hdr_a"], ctx["ws_a"], ctx["sel_qa"], ctx["ov_qtexts"], stress_s=stress_s, errors=errors
+    )
+    stack.stop_process("ai_service")
+    time.sleep(3.0)
+    after_mb, _ = nvidia_smi_mb()
+    freed_ratio = round(max(0.0, stress["gpu_peak_used_mb"] - after_mb) / max(stress["gpu_peak_used_mb"], 1.0), 4)
+    ai_gates, perf_gates, perf_metrics = build_e2e_ai_and_perf_gates(ann_recall10, ctx, stress, freed_ratio, stress_s)
+    perf_metrics["gpu_after_shutdown_mb"] = after_mb
+    sec_gates = [
+        gate("internal_token_required", r_noauth.status_code == 401, r_noauth.status_code, 401),
+        *j_out["sec_gates"],
+    ]
+    return {
+        "func_gates": j_out["func_gates"],
+        "sec_gates": sec_gates,
+        "ai_gates": ai_gates,
+        "perf_gates": perf_gates,
+        "preds": j_out["preds"],
+        "perf_metrics": perf_metrics,
+    }
 
-        j_out, ctx = run_core_journeys(api, ai_cli, qd, pg_eng, stack, active_gen=ai_meta["active_generation"])
-        func_gates.extend(j_out["func_gates"])
-        sec_gates.extend(j_out["sec_gates"])
-        preds.extend(j_out["preds"])
-        details.update(j_out["details"])
-        api = j_out["api"]
 
-        ann_recall10 = run_live_ann_recall(ai_cli, qd, ctx["all_ov_paths"], ctx["ov_qtexts"])
-        stress = run_mixed_stress(
-            api, ctx["hdr_a"], ctx["ws_a"], ctx["sel_qa"], ctx["ov_qtexts"], stress_s=stress_s, errors=errors
-        )
-
-        stack.stop_process("ai_service")
-        time.sleep(3.0)
-        after_mb, _ = nvidia_smi_mb()
-        freed_ratio = round(max(0.0, stress["gpu_peak_used_mb"] - after_mb) / max(stress["gpu_peak_used_mb"], 1.0), 4)
-
-        srch_stats = latency_stats(ctx["search_warm_ms"])
-        qa_c1_stats = latency_stats(ctx["qa_c1_ms"])
-        n_qa = max(len(ctx["sel_qa"]), 1)
-        ai_gates.extend(
-            [
-                gate(
-                    "ann_recall10_vs_exact_live_qdrant",
-                    ann_recall10 >= THRESHOLDS["ann_recall10_vs_exact_min"],
-                    ann_recall10,
-                    THRESHOLDS["ann_recall10_vs_exact_min"],
-                ),
-                gate(
-                    "schema_validity",
-                    ctx["qa_valid"] / n_qa >= THRESHOLDS["schema_valid_min"],
-                    round(ctx["qa_valid"] / n_qa, 4),
-                    THRESHOLDS["schema_valid_min"],
-                ),
-                gate(
-                    "citation_reference_validity",
-                    ctx["qa_cite_valid"] / n_qa >= THRESHOLDS["ref_valid_min"],
-                    round(ctx["qa_cite_valid"] / n_qa, 4),
-                    THRESHOLDS["ref_valid_min"],
-                ),
-                gate(
-                    "viinfo_evidence_recall5",
-                    None,
-                    None,
-                    THRESHOLDS["evidence_recall5_min"],
-                    note="Measured in dedicated offline validation suite; not executed inside E2E harness.",
-                ),
-                gate(
-                    "viinfo_rag_anls",
-                    None,
-                    None,
-                    THRESHOLDS["rag_anls_min"],
-                    note="Measured in dedicated offline validation suite; not executed inside E2E harness.",
-                ),
-                gate(
-                    "selective_answerable_coverage",
-                    None,
-                    None,
-                    THRESHOLDS["answerable_coverage_min"],
-                    note="Measured in dedicated offline validation suite; not executed inside E2E harness.",
-                ),
-                gate(
-                    "selective_verified_neg_refusal",
-                    None,
-                    None,
-                    THRESHOLDS["refusal_acc_min"],
-                    note="Measured in dedicated offline validation suite; not executed inside E2E harness.",
-                ),
-            ]
-        )
-        perf_gates.extend(
-            [
-                gate(
-                    "search_warm_p95_ms",
-                    srch_stats["p95_ms"] <= THRESHOLDS["warm_query_p95_ms_max"],
-                    srch_stats["p95_ms"],
-                    THRESHOLDS["warm_query_p95_ms_max"],
-                ),
-                gate(
-                    "qa_c1_p95_ms",
-                    qa_c1_stats["p95_ms"] <= THRESHOLDS["qa_c1_p95_ms_max"],
-                    qa_c1_stats["p95_ms"],
-                    THRESHOLDS["qa_c1_p95_ms_max"],
-                ),
-                gate(
-                    "operating_load_success_rate_c4",
-                    stress["stress_success_rate"] >= THRESHOLDS["operating_load_success_rate_min"],
-                    stress["stress_success_rate"],
-                    THRESHOLDS["operating_load_success_rate_min"],
-                ),
-                gate(
-                    "sustained_stress_duration_s",
-                    stress_s >= THRESHOLDS["stress_min_duration_s"],
-                    stress_s,
-                    THRESHOLDS["stress_min_duration_s"],
-                ),
-                gate(
-                    "peak_vram_ratio",
-                    stress["peak_ratio"] <= THRESHOLDS["peak_vram_reserved_ratio_max"],
-                    stress["peak_ratio"],
-                    THRESHOLDS["peak_vram_reserved_ratio_max"],
-                ),
-                gate(
-                    "gpu_memory_growth_ratio",
-                    stress["mem_growth_ratio"] <= THRESHOLDS["memory_growth_ratio_max"],
-                    stress["mem_growth_ratio"],
-                    THRESHOLDS["memory_growth_ratio_max"],
-                ),
-                gate(
-                    "shutdown_freed_ratio",
-                    freed_ratio >= THRESHOLDS["shutdown_freed_ratio_min"],
-                    freed_ratio,
-                    THRESHOLDS["shutdown_freed_ratio_min"],
-                ),
-            ]
-        )
-        perf_metrics = {
-            "search_warm_http_ms": srch_stats,
-            "qa_c1_http_ms": qa_c1_stats,
-            **stress,
-            "ann_recall10_vs_exact": ann_recall10,
-            "gpu_after_shutdown_mb": after_mb,
-            "shutdown_freed_ratio": freed_ratio,
-        }
-    except Exception as exc:
-        errors.append({"kind": "fatal", "err": repr(exc)})
-        func_gates.append(gate("e2e_execution_completed", False, str(exc)[:300], True))
-    finally:
-        stack.stop_all()
-
+def _write_e2e_outputs(
+    out: Path,
+    meta: tuple[str, str, str],
+    res: dict[str, Any],
+    details: dict[str, Any],
+    errors: list[dict[str, Any]],
+    elapsed_s: float,
+) -> None:
+    run_id, stage, source_sha = meta
     cat = {
-        "functional_status": aggregate_gate_status(func_gates, require_all_evaluated=True),
-        "security_status": aggregate_gate_status(sec_gates, require_all_evaluated=True),
-        "ai_quality_status": aggregate_gate_status(ai_gates, require_all_evaluated=True),
-        "performance_status": aggregate_gate_status(perf_gates, require_all_evaluated=True),
+        "functional_status": aggregate_gate_status(res["func_gates"], require_all_evaluated=True),
+        "security_status": aggregate_gate_status(res["sec_gates"], require_all_evaluated=True),
+        "ai_quality_status": aggregate_gate_status(res["ai_gates"], require_all_evaluated=True),
+        "performance_status": aggregate_gate_status(res["perf_gates"], require_all_evaluated=True),
     }
     overall = "FAIL" if "FAIL" in cat.values() else ("NOT_EVALUATED" if "NOT_EVALUATED" in cat.values() else "PASS")
     report = {
@@ -293,13 +188,13 @@ def main() -> None:
         "run_id": run_id,
         "overall_status": overall,
         **cat,
-        "functional_gates": func_gates,
-        "security_gates": sec_gates,
-        "ai_quality_gates": ai_gates,
-        "performance_gates": perf_gates,
+        "functional_gates": res["func_gates"],
+        "security_gates": res["sec_gates"],
+        "ai_quality_gates": res["ai_gates"],
+        "performance_gates": res["perf_gates"],
         "details": details,
         "error_count": len(errors),
-        "elapsed_s": round(time.perf_counter() - t0, 2),
+        "elapsed_s": round(elapsed_s, 2),
     }
     rp, pp, mp, ep = (
         out / "e2e_report.json",
@@ -307,12 +202,46 @@ def main() -> None:
         out / "performance_metrics.json",
         out / "error_traces.json",
     )
-    write_json(rp, report)
-    write_jsonl(pp, preds)
-    write_json(mp, perf_metrics)
-    write_json(ep, errors)
+    for fp, data in ((rp, report), (mp, res["perf_metrics"]), (ep, errors)):
+        write_json(fp, data)
+    write_jsonl(pp, res["preds"])
     _write_manifest(out, run_id, stage, source_sha, [rp, pp, mp, ep], {"overall_status": overall, **cat})
-    print(f"NATIVE_E2E OVERALL={overall} {cat} elapsed_s={report['elapsed_s']}", flush=True)
+
+
+def main() -> None:
+    t0 = time.perf_counter()
+    run_id, stage, source_sha = (
+        os.environ["VMS_RUN_ID"],
+        os.environ.get("VMS_STAGE", "serving-smoke"),
+        os.environ["VMS_SOURCE_SHA256"],
+    )
+    out = Path(os.environ["VMS_OUTPUT_DIR"])
+    out.mkdir(parents=True, exist_ok=True)
+    stress_s, core_dir = float(os.environ.get("VMS_E2E_STRESS_S", "900")), Path(os.environ["VMS_CORE_DIR"])
+    lock_path = find_input_file("release_lock.json", "vms-g4-locked-adapters-private")
+    work_root = _stage_work_root(core_dir, lock_path)
+    internal_token = "e2e-internal-token-32bytes-fixed"
+    stack = NativeStack(work_root, out / "service_logs", _build_e2e_base_env(work_root, lock_path, internal_token))
+    errors: list[dict[str, Any]] = []
+    details: dict[str, Any] = {}
+    res: dict[str, Any] = {
+        "func_gates": [],
+        "sec_gates": [],
+        "ai_gates": [],
+        "perf_gates": [],
+        "preds": [],
+        "perf_metrics": {},
+    }
+    try:
+        res = _start_and_run_e2e_stack(
+            stack, _build_e2e_base_env(work_root, lock_path, internal_token), internal_token, stress_s, details, errors
+        )
+    except Exception as exc:
+        errors.append({"kind": "fatal", "err": repr(exc)})
+        res["func_gates"].append(gate("e2e_execution_completed", False, str(exc)[:300], True))
+    finally:
+        stack.stop_all()
+    _write_e2e_outputs(out, (run_id, stage, source_sha), res, details, errors, time.perf_counter() - t0)
 
 
 if __name__ == "__main__":

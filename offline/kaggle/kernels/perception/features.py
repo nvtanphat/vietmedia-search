@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+from typing import Any
 
 from offline.evaluation import sha256_file, write_json
 from src.vietmedia.perception import (
@@ -19,47 +20,45 @@ from src.vietmedia.perception import (
 from src.vietmedia.retrieval import sample_uniform_frames_with_timestamps
 
 
+def _extract_clip_features(ms_root: Path, row: dict, asr: VietnameseASRAdapter, np_mod: Any) -> dict:
+    vp = ms_root / row["video"]
+    meta = probe_media_metadata(vp)
+    frames_pil, timestamps_ms = sample_uniform_frames_with_timestamps(vp, num_frames=8)
+    real_fps = float(meta["fps"]) if float(meta["fps"]) > 0 else 1.0
+    segs = select_adaptive_keyframes(
+        [np_mod.asarray(im) for im in frames_pil],
+        fps=real_fps,
+        clip_id=row["video"],
+        max_keyframes=4,
+        timestamps_ms=timestamps_ms,
+    )
+    asr_res = asr.transcribe(vp, has_audio_stream=meta["has_audio_stream"])
+    return {
+        "clip_id": row["video"],
+        "probe_backend": meta["probe_backend"],
+        "fps": meta["fps"],
+        "duration_ms": meta["duration_ms"],
+        "has_audio_stream": meta["has_audio_stream"],
+        "segment_count": len(segs),
+        "segments": [s.to_dict() for s in segs],
+        "asr_status": asr_res["status"],
+    }
+
+
 def main() -> None:
     import numpy as np
 
-    run_id = os.environ["VMS_RUN_ID"]
-    stage = os.environ.get("VMS_STAGE", "nb04")
-    source_sha = os.environ["VMS_SOURCE_SHA256"]
+    run_id, stage, source_sha = (
+        os.environ["VMS_RUN_ID"],
+        os.environ.get("VMS_STAGE", "nb04"),
+        os.environ["VMS_SOURCE_SHA256"],
+    )
     out = Path(os.environ["VMS_OUTPUT_DIR"])
     out.mkdir(parents=True, exist_ok=True)
-
     ms_root = Path(os.environ["VMS_MSVD_ROOT"])
     rows = json.loads((ms_root / "rows.json").read_text(encoding="utf-8"))[:20]
-
     asr = VietnameseASRAdapter()
-    segments_out = []
-    for r in rows:
-        vp = ms_root / r["video"]
-        meta = probe_media_metadata(vp)
-        frames_pil, timestamps_ms = sample_uniform_frames_with_timestamps(vp, num_frames=8)
-        frames_np = [np.asarray(im) for im in frames_pil]
-        real_fps = float(meta["fps"]) if float(meta["fps"]) > 0 else 1.0
-        segs = select_adaptive_keyframes(
-            frames_np,
-            fps=real_fps,
-            clip_id=r["video"],
-            max_keyframes=4,
-            timestamps_ms=timestamps_ms,
-        )
-        asr_res = asr.transcribe(vp, has_audio_stream=meta["has_audio_stream"])
-        segments_out.append(
-            {
-                "clip_id": r["video"],
-                "probe_backend": meta["probe_backend"],
-                "fps": meta["fps"],
-                "duration_ms": meta["duration_ms"],
-                "has_audio_stream": meta["has_audio_stream"],
-                "segment_count": len(segs),
-                "segments": [s.to_dict() for s in segs],
-                "asr_status": asr_res["status"],
-            }
-        )
-
+    segments_out = [_extract_clip_features(ms_root, r, asr, np) for r in rows]
     rp = out / "derived_features_report.json"
     write_json(
         rp,

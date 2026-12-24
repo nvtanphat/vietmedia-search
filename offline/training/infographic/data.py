@@ -65,29 +65,15 @@ def build_image_sha_canonical_map(
     return rel_to_canonical, rel_to_sha, dup_groups
 
 
-def build_infographic_anchors(
-    records: list[dict[str, Any]],
-    *,
-    rel_to_canonical: dict[str, str] | None = None,
-    max_positives_per_anchor: int = 4,
-    excluded_image_ids: set[str] | None = None,
-) -> tuple[list[InfographicAnchor], dict[str, Any]]:
-    """Group QA rows by normalized question into unique multi-positive retrieval anchors.
-
-    Excludes:
-    - Any record touching `excluded_image_ids` (fails closed on split leakage!).
-    - Underspecified generic questions mapping to > `max_positives_per_anchor` distinct
-      canonical images.
-    """
-    excl = excluded_image_ids or set()
+def _collect_anchor_groups(
+    records: list[dict[str, Any]], rel_to_canonical: dict[str, str] | None, excl: set[str]
+) -> tuple[dict[str, str], dict[str, set[str]], dict[str, set[str]]]:
     q_to_raw: dict[str, str] = {}
     q_to_pos: dict[str, set[str]] = defaultdict(set)
     q_to_kinds: dict[str, set[str]] = defaultdict(set)
     leaked = 0
-
     for rec in records:
-        q_raw = str(rec.get("question", "")).strip()
-        imgs = list(rec.get("image_paths") or [])
+        q_raw, imgs = str(rec.get("question", "")).strip(), list(rec.get("image_paths") or [])
         if not q_raw or not imgs:
             continue
         if any(im in excl for im in imgs):
@@ -97,12 +83,21 @@ def build_infographic_anchors(
         q_to_raw.setdefault(q_norm, q_raw)
         q_to_kinds[q_norm].add(str(rec.get("kind", "single")))
         for im in imgs:
-            canon = rel_to_canonical.get(im, im) if rel_to_canonical else im
-            q_to_pos[q_norm].add(canon)
-
+            q_to_pos[q_norm].add(rel_to_canonical.get(im, im) if rel_to_canonical else im)
     if leaked > 0:
         raise ValueError(f"Split leakage detected: {leaked} training records touch excluded val/dev/test images")
+    return q_to_raw, q_to_pos, q_to_kinds
 
+
+def build_infographic_anchors(
+    records: list[dict[str, Any]],
+    *,
+    rel_to_canonical: dict[str, str] | None = None,
+    max_positives_per_anchor: int = 4,
+    excluded_image_ids: set[str] | None = None,
+) -> tuple[list[InfographicAnchor], dict[str, Any]]:
+    """Group QA rows by normalized question into unique multi-positive retrieval anchors."""
+    q_to_raw, q_to_pos, q_to_kinds = _collect_anchor_groups(records, rel_to_canonical, excluded_image_ids or set())
     anchors: list[InfographicAnchor] = []
     skipped_generic: list[dict[str, Any]] = []
     for q_norm in sorted(q_to_pos.keys()):
@@ -112,22 +107,13 @@ def build_infographic_anchors(
             continue
         aid = hashlib.sha256(q_norm.encode("utf-8")).hexdigest()[:16]
         kind = "multi" if len(pos) > 1 or "multi" in q_to_kinds[q_norm] else "single"
-        anchors.append(
-            InfographicAnchor(
-                anchor_id=aid,
-                question=q_to_raw[q_norm],
-                normalized_question=q_norm,
-                positive_image_ids=pos,
-                kind=kind,
-            )
-        )
-
+        anchors.append(InfographicAnchor(aid, q_to_raw[q_norm], q_norm, pos, kind))
     audit = {
         "input_records": len(records),
         "unique_questions": len(q_to_pos),
         "kept_anchors": len(anchors),
-        "kept_single": sum(1 for a in anchors if a.kind == "single"),
-        "kept_multi": sum(1 for a in anchors if a.kind == "multi"),
+        "kept_single": sum(a.kind == "single" for a in anchors),
+        "kept_multi": sum(a.kind == "multi" for a in anchors),
         "skipped_generic_count": len(skipped_generic),
         "skipped_generic_samples": skipped_generic[:15],
         "max_positives_per_anchor": max_positives_per_anchor,
@@ -152,6 +138,14 @@ def load_ocr_cache_map(input_root: Path = Path("/kaggle/input")) -> dict[str, st
     return load_ocr_cache_texts(input_root)
 
 
+def _load_viinfo_test_imgs(vi_root: Path) -> set[str]:
+    s_test = json.loads((vi_root / "data" / "single_test.json").read_text(encoding="utf-8"))
+    m_test = json.loads((vi_root / "data" / "multi_test.json").read_text(encoding="utf-8"))
+    test_imgs = {str(r["image_path"]).replace("\\", "/") for r in s_test}
+    test_imgs.update(str(p).replace("\\", "/") for r in m_test for p in r.get("image_paths", []))
+    return test_imgs
+
+
 def load_infographic_splits_and_roots(splits_dir: Path, *, seed: int = DEFAULT_SEED) -> dict[str, Any]:
     """Download pinned ViInfographicVQA + MSVD-Vi datasets and load leak-isolated local split manifests."""
     import pandas as pd
@@ -165,14 +159,11 @@ def load_infographic_splits_and_roots(splits_dir: Path, *, seed: int = DEFAULT_S
         for r in df.to_dict(orient="records")
     ]
     ms_train, ms_dev, _ = split_msvd_by_url_group(ms_all, seed=seed, dev_ratio=0.15, test_ratio=0.15)
-    elig = load_jsonl(splits_dir / "eligible_full.jsonl")
-    val300 = load_jsonl(splits_dir / "val_300.jsonl")
-    dev60 = load_jsonl(splits_dir / "dev_60.jsonl")
-    s_test = json.loads((vi_root / "data" / "single_test.json").read_text(encoding="utf-8"))
-    m_test = json.loads((vi_root / "data" / "multi_test.json").read_text(encoding="utf-8"))
-    test_imgs = {str(r["image_path"]).replace("\\", "/") for r in s_test}
-    for r in m_test:
-        test_imgs.update(str(p).replace("\\", "/") for p in r.get("image_paths", []))
+    elig, val300, dev60 = (
+        load_jsonl(splits_dir / "eligible_full.jsonl"),
+        load_jsonl(splits_dir / "val_300.jsonl"),
+        load_jsonl(splits_dir / "dev_60.jsonl"),
+    )
     val_imgs = {p for r in val300 for p in r["image_paths"]}
     dev_imgs = {p for r in dev60 for p in r["image_paths"]}
     return {
@@ -184,5 +175,5 @@ def load_infographic_splits_and_roots(splits_dir: Path, *, seed: int = DEFAULT_S
         "eligible_full": elig,
         "val_300": val300,
         "dev_60": dev60,
-        "excluded_imgs": val_imgs | dev_imgs | test_imgs,
+        "excluded_imgs": val_imgs | dev_imgs | _load_viinfo_test_imgs(vi_root),
     }

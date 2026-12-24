@@ -95,12 +95,12 @@ apps/
   worker/       # Thin Celery CPU worker (ingest, purge, outbox dispatch, lease recovery)
   web/          # Next.js 15.5.12 + React 19 + TypeScript UI
 src/vietmedia/  # Canonical production AI runtime (zero apps/ or offline/ imports)
-  config.py     # ReleaseLock, RuntimePolicy, fail-closed policy loader
+  config/       # Typed ReleaseLock, RuntimePolicy domain schemas, fail-closed policy loader
   grounding.py  # EvidenceItem, QAClaim, GroundingAudit, citation checks
-  perception.py # Media probing, shot detection, keyframes, EasyOCR/PaddleOCR, ASR
+  perception/   # Media probing, shot detection, keyframes, EasyOCR/PaddleOCR, ASR
   retrieval/    # SigLIP-2 encoder, exact top-k, Vietnamese BM25, RRF, routing
   qa/           # Qwen3-VL adapter, dynamic resolution, Option C wrapper, RAG & selective policy
-  serving/      # DeadlineScheduler, AIRuntime, RemoteAIRuntime, internal FastAPI app
+  serving/      # DeadlineScheduler, model loader, bounded dispatch, AIRuntime, internal FastAPI app
 offline/        # Research, training, evaluation, release & Kaggle CLI (excluded from prod images)
   datasets/     # Dataset audit and corpus builders
   training/     # Unified SigLIP-2 & Qwen3-VL QLoRA trainers and checkpoint resume
@@ -118,7 +118,9 @@ docs/           # ARCHITECTURE, AI_PIPELINE, EVALUATION, DEPLOYMENT, API
 ### Local Verification (CPU)
 
 ```powershell
-ruff check apps src offline tests --select F401,F841,F811,F821
+ruff check apps src offline tests
+ruff format --check apps src offline tests
+python -m offline.check_code_quality
 python -m compileall -q apps src offline
 python -m unittest discover -s tests -q
 ```

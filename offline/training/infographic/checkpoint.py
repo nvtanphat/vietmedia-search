@@ -84,6 +84,64 @@ def snapshot_vision_fingerprint(model: Any) -> dict[str, float]:
     return {"vision_param_tensors": count, "vision_l2_sq_sum": total_norm}
 
 
+def _save_ckpt_files(
+    staging: Path, model: Any, optimizer: Any, scheduler_state: dict[str, Any], rng: random.Random, torch_mod: Any
+) -> tuple[Path, Path, Path]:
+    adapter_dir = staging / "adapter"
+    adapter_dir.mkdir(parents=True, exist_ok=True)
+    model.save_pretrained(str(adapter_dir))
+    opt_p, sch_p, rng_p = staging / "optimizer.pt", staging / "scheduler.json", staging / "rng_state.pt"
+    torch_mod.save(optimizer.state_dict(), opt_p)
+    sch_p.write_text(json.dumps(scheduler_state, indent=2) + "\n", encoding="utf-8")
+    rng_dict = {
+        "python_random": rng.getstate(),
+        "numpy_random": np.random.get_state(),
+        "torch_cpu": torch_mod.get_rng_state(),
+        "torch_cuda": torch_mod.cuda.get_rng_state_all() if torch_mod.cuda.is_available() else [],
+    }
+    torch_mod.save(rng_dict, rng_p)
+    return opt_p, sch_p, rng_p
+
+
+def _stage_lora_ckpt(
+    staging: Path,
+    model: Any,
+    optimizer: Any,
+    scheduler_state: dict[str, Any],
+    rng: random.Random,
+    global_step: int,
+    epoch: int,
+    data_cursor: int,
+    exposure_count: int,
+    dataset_hash: str,
+    config_hash: str,
+    best_val_metric: float | None,
+    torch_mod: Any,
+) -> CheckpointMetadata:
+    opt_p, sch_p, rng_p = _save_ckpt_files(staging, model, optimizer, scheduler_state, rng, torch_mod)
+    weights_rel = "adapter/adapter_model.safetensors"
+    return CheckpointMetadata(
+        checkpoint_kind="resumable_training",
+        base_model_id=SIGLIP2_MODEL_ID,
+        base_model_revision=SIGLIP2_MODEL_REV,
+        global_step=global_step,
+        epoch=epoch,
+        dataset_hash=dataset_hash,
+        config_hash=config_hash,
+        adapter_weights_file=weights_rel,
+        adapter_weights_sha256=file_sha256(staging / weights_rel),
+        optimizer_state_file="optimizer.pt",
+        optimizer_state_sha256=file_sha256(opt_p),
+        scheduler_state_file="scheduler.json",
+        scheduler_state_sha256=file_sha256(sch_p),
+        rng_state_file="rng_state.pt",
+        rng_state_sha256=file_sha256(rng_p),
+        data_cursor=data_cursor,
+        exposure_count=exposure_count,
+        best_val_metric=best_val_metric,
+    )
+
+
 def save_lora_ckpt(
     ckpt_dir: Path,
     *,
@@ -102,43 +160,20 @@ def save_lora_ckpt(
     import torch
 
     def _writer(staging: Path) -> CheckpointMetadata:
-        adapter_dir = staging / "adapter"
-        adapter_dir.mkdir(parents=True, exist_ok=True)
-        model.save_pretrained(str(adapter_dir))
-        opt_p = staging / "optimizer.pt"
-        sch_p = staging / "scheduler.json"
-        rng_p = staging / "rng_state.pt"
-        torch.save(optimizer.state_dict(), opt_p)
-        sch_p.write_text(json.dumps(scheduler_state, indent=2) + "\n", encoding="utf-8")
-        torch.save(
-            {
-                "python_random": rng.getstate(),
-                "numpy_random": np.random.get_state(),
-                "torch_cpu": torch.get_rng_state(),
-                "torch_cuda": torch.cuda.get_rng_state_all() if torch.cuda.is_available() else [],
-            },
-            rng_p,
-        )
-        weights_rel = "adapter/adapter_model.safetensors"
-        return CheckpointMetadata(
-            checkpoint_kind="resumable_training",
-            base_model_id=SIGLIP2_MODEL_ID,
-            base_model_revision=SIGLIP2_MODEL_REV,
-            global_step=global_step,
-            epoch=epoch,
-            dataset_hash=dataset_hash,
-            config_hash=config_hash,
-            adapter_weights_file=weights_rel,
-            adapter_weights_sha256=file_sha256(staging / weights_rel),
-            optimizer_state_file="optimizer.pt",
-            optimizer_state_sha256=file_sha256(opt_p),
-            scheduler_state_file="scheduler.json",
-            scheduler_state_sha256=file_sha256(sch_p),
-            rng_state_file="rng_state.pt",
-            rng_state_sha256=file_sha256(rng_p),
-            data_cursor=data_cursor,
-            exposure_count=exposure_count,
-            best_val_metric=best_val_metric,
+        return _stage_lora_ckpt(
+            staging,
+            model,
+            optimizer,
+            scheduler_state,
+            rng,
+            global_step,
+            epoch,
+            data_cursor,
+            exposure_count,
+            dataset_hash,
+            config_hash,
+            best_val_metric,
+            torch,
         )
 
     return commit_checkpoint_directory(ckpt_dir, _writer)

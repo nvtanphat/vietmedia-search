@@ -109,10 +109,23 @@ def chunked_exact_topk(
     return all_ids, all_scores
 
 
+def _read_frame_at(cap: Any, idx: int, fps: float) -> tuple[Any, int] | None:
+    import cv2
+    from PIL import Image
+
+    cap.set(cv2.CAP_PROP_POS_FRAMES, idx)
+    ok, bgr = cap.read()
+    if not ok:
+        return None
+    pos_ms = float(cap.get(cv2.CAP_PROP_POS_MSEC) or 0.0)
+    if pos_ms <= 0.0 and idx > 0 and fps > 0.0:
+        pos_ms = (idx / fps) * 1000.0
+    return Image.fromarray(cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)), int(round(pos_ms))
+
+
 def sample_uniform_frames_with_timestamps(video_path: Path, num_frames: int = 4) -> tuple[list[Any], list[int]]:
     """Deterministic uniform frame sampler returning (PIL frames, decoded PTS timestamps in ms)."""
     import cv2
-    from PIL import Image
 
     if not video_path.is_file():
         raise FileNotFoundError(f"Video file not found: {video_path}")
@@ -123,14 +136,10 @@ def sample_uniform_frames_with_timestamps(video_path: Path, num_frames: int = 4)
     out: list[Any] = []
     timestamps_ms: list[int] = []
     for idx in idxs:
-        cap.set(cv2.CAP_PROP_POS_FRAMES, idx)
-        ok, bgr = cap.read()
-        if ok:
-            pos_ms = float(cap.get(cv2.CAP_PROP_POS_MSEC) or 0.0)
-            if pos_ms <= 0.0 and idx > 0 and fps > 0.0:
-                pos_ms = (idx / fps) * 1000.0
-            out.append(Image.fromarray(cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)))
-            timestamps_ms.append(int(round(pos_ms)))
+        decoded = _read_frame_at(cap, idx, fps)
+        if decoded is not None:
+            out.append(decoded[0])
+            timestamps_ms.append(decoded[1])
     cap.release()
     if not out:
         raise RuntimeError(f"No readable frames decoded from {video_path}")

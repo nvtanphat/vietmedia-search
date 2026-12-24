@@ -115,6 +115,55 @@ def assert_job_fence_and_asset_live(
             raise JobSupersededError(f"Job {job_id} superseded (expected attempt={fence_attempt}, got={row})")
 
 
+def _update_expired_job_row(
+    db: Session, job_id: str, ts: datetime, *, state: str, stage: str, retryable: bool, last_error: str
+) -> int:
+    res = db.execute(
+        update(Job)
+        .where(Job.id == job_id, Job.state.in_(ACTIVE_JOB_STATES), Job.lease_until < ts)
+        .values(state=state, stage=stage, retryable=retryable, lease_until=None, last_error=last_error, updated_at=ts)
+        .execution_options(synchronize_session=False)
+    )
+    return int(res.rowcount or 0)
+
+
+def _recover_single_expired_job(db: Session, job: Job, max_attempts: int, ts: datetime) -> str:
+    if job.attempt >= max_attempts:
+        cnt = _update_expired_job_row(
+            db,
+            job.id,
+            ts,
+            state="FAILED_TERMINAL",
+            stage="FAILED_TERMINAL",
+            retryable=False,
+            last_error="lease_expired_max_attempts",
+        )
+        return "terminated" if cnt == 1 else "none"
+    cnt = _update_expired_job_row(
+        db,
+        job.id,
+        ts,
+        state="FAILED_RETRYABLE",
+        stage="LEASE_EXPIRED",
+        retryable=True,
+        last_error="lease_expired_requeued",
+    )
+    if cnt != 1:
+        return "none"
+    db.add(
+        OutboxEvent(
+            event_type="asset.delete" if job.job_type == "delete" else "asset.reindex",
+            payload={
+                "job_id": job.id,
+                "workspace_id": job.workspace_id,
+                "asset_id": job.asset_id,
+                "generation": job.generation,
+            },
+        )
+    )
+    return "requeued"
+
+
 def recover_expired_job_leases(db: Session, *, max_attempts: int, now: datetime | None = None) -> dict[str, int]:
     """Requeue expired in-flight jobs (or mark terminal after max_attempts) via durable outbox."""
     ts = now or datetime.now(UTC)
@@ -123,50 +172,10 @@ def recover_expired_job_leases(db: Session, *, max_attempts: int, now: datetime 
             select(Job).where(Job.state.in_(ACTIVE_JOB_STATES), Job.lease_until.is_not(None), Job.lease_until < ts)
         )
     )
-    requeued = terminated = 0
+    counts = {"requeued": 0, "terminated": 0}
     for job in expired:
-        if job.attempt >= max_attempts:
-            res = db.execute(
-                update(Job)
-                .where(Job.id == job.id, Job.state.in_(ACTIVE_JOB_STATES), Job.lease_until < ts)
-                .values(
-                    state="FAILED_TERMINAL",
-                    stage="FAILED_TERMINAL",
-                    retryable=False,
-                    lease_until=None,
-                    last_error="lease_expired_max_attempts",
-                    updated_at=ts,
-                )
-                .execution_options(synchronize_session=False)
-            )
-            terminated += int((res.rowcount or 0) == 1)
-        else:
-            res = db.execute(
-                update(Job)
-                .where(Job.id == job.id, Job.state.in_(ACTIVE_JOB_STATES), Job.lease_until < ts)
-                .values(
-                    state="FAILED_RETRYABLE",
-                    stage="LEASE_EXPIRED",
-                    retryable=True,
-                    lease_until=None,
-                    last_error="lease_expired_requeued",
-                    updated_at=ts,
-                )
-                .execution_options(synchronize_session=False)
-            )
-            if (res.rowcount or 0) == 1:
-                ev_type = "asset.delete" if job.job_type == "delete" else "asset.reindex"
-                db.add(
-                    OutboxEvent(
-                        event_type=ev_type,
-                        payload={
-                            "job_id": job.id,
-                            "workspace_id": job.workspace_id,
-                            "asset_id": job.asset_id,
-                            "generation": job.generation,
-                        },
-                    )
-                )
-                requeued += 1
+        outcome = _recover_single_expired_job(db, job, max_attempts, ts)
+        if outcome in counts:
+            counts[outcome] += 1
     db.commit()
-    return {"requeued": requeued, "terminated": terminated}
+    return counts

@@ -85,34 +85,27 @@ class RemoteAIRuntime:
         resp.raise_for_status()
         return dict(resp.json())
 
+    def _verify_remote_parity(self, body: dict[str, Any]) -> dict[str, Any] | None:
+        local_policy_ck = self.runtime_policy.checksum() if self.runtime_policy is not None else None
+        checks = (
+            ("config_hash_mismatch", body.get("config_hash"), self.lock_spec.config_hash()),
+            ("runtime_policy_checksum_mismatch", body.get("runtime_policy_checksum"), local_policy_ck),
+            ("active_generation_mismatch", body.get("active_generation"), self.active_generation),
+        )
+        for status_key, remote_val, expected_val in checks:
+            if expected_val is not None and remote_val and remote_val != expected_val:
+                return {"status": status_key, "expected": expected_val, "got": remote_val}
+        return None
+
     def ready(self) -> tuple[bool, dict[str, Any]]:
         try:
             resp = self._client.get("/health/ready", timeout=5.0)
             body = dict(resp.json())
         except Exception as exc:
             return False, {"status": "ai_service_unreachable", "error": str(exc)[:200]}
-        remote_hash = body.get("config_hash")
-        if remote_hash and remote_hash != self.lock_spec.config_hash():
-            return False, {
-                "status": "config_hash_mismatch",
-                "expected": self.lock_spec.config_hash(),
-                "got": remote_hash,
-            }
-        local_policy_ck = self.runtime_policy.checksum() if self.runtime_policy is not None else None
-        remote_policy_ck = body.get("runtime_policy_checksum")
-        if local_policy_ck is not None and remote_policy_ck is not None and remote_policy_ck != local_policy_ck:
-            return False, {
-                "status": "runtime_policy_checksum_mismatch",
-                "expected": local_policy_ck,
-                "got": remote_policy_ck,
-            }
-        remote_gen = body.get("active_generation")
-        if remote_gen and remote_gen != self.active_generation:
-            return False, {
-                "status": "active_generation_mismatch",
-                "expected": self.active_generation,
-                "got": remote_gen,
-            }
+        mismatch = self._verify_remote_parity(body)
+        if mismatch is not None:
+            return False, mismatch
         return resp.status_code == 200 and body.get("status") == "ready", body
 
     def encode_query_text(self, query_vi: str) -> tuple[np.ndarray, bool]:
@@ -177,7 +170,7 @@ class RemoteAIRuntime:
         retrieval_signals: dict[str, Any],
         mean_logprob: float | None = None,
     ) -> dict[str, Any]:
-        if not self.runtime_policy or not (self.runtime_policy.selective or {}).get("enabled"):
+        if not self.runtime_policy or not self.runtime_policy.selective.enabled:
             return {"enabled": False, "should_answer": True, "score": 1.0, "threshold": 0.0, "verify_latency_ms": 0.0}
         payload = {
             "question_vi": question_vi,

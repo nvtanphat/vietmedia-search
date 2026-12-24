@@ -12,6 +12,28 @@ from .preprocessing import VisionGridSpec, compute_visual_tokens_from_grid, prep
 logger = logging.getLogger(__name__)
 
 
+def _preprocess_for_grid(
+    config: QAConfig,
+    grid_spec: VisionGridSpec,
+    images: list[Any],
+    total_pixel_budget: int | None,
+    allocation_weights: list[float] | None,
+) -> list[Any]:
+    if not images:
+        return []
+    budget = total_pixel_budget if total_pixel_budget is not None else config.total_pixel_budget
+    return preprocess_qa_images(
+        images,
+        dynamic_resolution=config.dynamic_resolution,
+        max_image_side=config.max_image_side,
+        total_pixel_budget=budget,
+        per_image_min_pixels=config.per_image_min_pixels,
+        per_image_max_pixels=config.per_image_max_pixels,
+        patch_multiple=grid_spec.spatial_factor,
+        weights=allocation_weights,
+    )
+
+
 def prepare_chat_inputs(
     processor: Any,
     config: QAConfig,
@@ -23,22 +45,7 @@ def prepare_chat_inputs(
     allocation_weights: list[float] | None = None,
 ) -> tuple[dict[str, Any], list[Any], int, int, int]:
     """Preprocess images on true grid factor and run processor tokenization on CPU."""
-    budget = total_pixel_budget if total_pixel_budget is not None else config.total_pixel_budget
-    grid_factor = grid_spec.spatial_factor
-    processed_images = (
-        preprocess_qa_images(
-            images,
-            dynamic_resolution=config.dynamic_resolution,
-            max_image_side=config.max_image_side,
-            total_pixel_budget=budget,
-            per_image_min_pixels=config.per_image_min_pixels,
-            per_image_max_pixels=config.per_image_max_pixels,
-            patch_multiple=grid_factor,
-            weights=allocation_weights,
-        )
-        if images
-        else []
-    )
+    processed_images = _preprocess_for_grid(config, grid_spec, images, total_pixel_budget, allocation_weights)
     content: list[dict[str, Any]] = [{"type": "image", "image": img} for img in processed_images]
     content.append({"type": "text", "text": prompt})
     inputs = processor.apply_chat_template(
@@ -56,6 +63,34 @@ def prepare_chat_inputs(
     return inputs, processed_images, input_tokens, visual_tokens, total_pixels
 
 
+def _exact_processor_token_count(
+    processor: Any,
+    config: QAConfig,
+    grid_spec: VisionGridSpec,
+    prompt: str,
+    images: list[Any],
+    total_pixel_budget: int | None,
+    allocation_weights: list[float] | None,
+) -> dict[str, Any]:
+    _inp, _pimgs, in_tok, vis_tok, tot_px = prepare_chat_inputs(
+        processor,
+        config,
+        grid_spec,
+        prompt,
+        images,
+        total_pixel_budget=total_pixel_budget,
+        allocation_weights=allocation_weights,
+    )
+    return {
+        "exact": True,
+        "input_tokens": in_tok,
+        "visual_tokens": vis_tok,
+        "text_tokens": max(0, in_tok - vis_tok),
+        "total_pixels": tot_px,
+        "spatial_factor": grid_spec.spatial_factor,
+    }
+
+
 def estimate_tokens(
     processor: Any,
     config: QAConfig,
@@ -67,45 +102,16 @@ def estimate_tokens(
     allocation_weights: list[float] | None = None,
 ) -> dict[str, Any]:
     """Compute exact processor/tokenizer token counts for scheduler cost estimation."""
-    budget = total_pixel_budget if total_pixel_budget is not None else config.total_pixel_budget
-    grid_factor = grid_spec.spatial_factor
     if processor is not None and images:
         try:
-            _inp, _pimgs, input_tokens, visual_tokens, total_pixels = prepare_chat_inputs(
-                processor,
-                config,
-                grid_spec,
-                prompt,
-                images,
-                total_pixel_budget=budget,
-                allocation_weights=allocation_weights,
+            return _exact_processor_token_count(
+                processor, config, grid_spec, prompt, images, total_pixel_budget, allocation_weights
             )
-            return {
-                "exact": True,
-                "input_tokens": input_tokens,
-                "visual_tokens": visual_tokens,
-                "text_tokens": max(0, input_tokens - visual_tokens),
-                "total_pixels": total_pixels,
-                "spatial_factor": grid_factor,
-            }
         except Exception as exc:
             logger.warning("processor token estimation failed, using fallback: %s", exc)
-    est_vis = 0
-    tot_px = 0
-    if images:
-        processed_images = preprocess_qa_images(
-            images,
-            dynamic_resolution=config.dynamic_resolution,
-            max_image_side=config.max_image_side,
-            total_pixel_budget=budget,
-            per_image_min_pixels=config.per_image_min_pixels,
-            per_image_max_pixels=config.per_image_max_pixels,
-            patch_multiple=grid_factor,
-            weights=allocation_weights,
-        )
-        for im in processed_images:
-            est_vis += grid_spec.estimate_tokens(im.size[0], im.size[1])
-            tot_px += im.size[0] * im.size[1]
+    processed = _preprocess_for_grid(config, grid_spec, images, total_pixel_budget, allocation_weights)
+    est_vis = sum(grid_spec.estimate_tokens(im.size[0], im.size[1]) for im in processed)
+    tot_px = sum(im.size[0] * im.size[1] for im in processed)
     est_txt = max(1, len(prompt.split()) * 2)
     return {
         "exact": False,
@@ -113,7 +119,7 @@ def estimate_tokens(
         "visual_tokens": est_vis,
         "text_tokens": est_txt,
         "total_pixels": tot_px,
-        "spatial_factor": grid_factor,
+        "spatial_factor": grid_spec.spatial_factor,
     }
 
 

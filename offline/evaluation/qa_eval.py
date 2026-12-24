@@ -58,24 +58,23 @@ def write_jsonl(path: Path, rows: list[dict[str, Any]]) -> None:
             f.write(json.dumps(r, ensure_ascii=False) + "\n")
 
 
+def _normalize_single_qa_item(idx: int, r: dict[str, Any]) -> dict[str, Any]:
+    raw_imgs = r.get("image_paths") or ([r["image_path"]] if r.get("image_path") else [])
+    imgs = [str(p).replace("\\", "/") for p in raw_imgs]
+    return {
+        "question_id": str(r.get("question_id") or f"qa::{idx}"),
+        "kind": str(r.get("kind") or ("multi" if len(imgs) > 1 else "single")),
+        "image_paths": imgs,
+        "question": str(r.get("question", "")).strip(),
+        "answer": str(r.get("answer", "")).strip(),
+        "answer_source": str(r.get("answer_source") or "unknown"),
+    }
+
+
 def normalize_qa_items(raw: Any) -> list[dict[str, Any]]:
     """Normalize QA dataset JSON/list entries into a canonical schema."""
     rows = raw["items"] if isinstance(raw, dict) and "items" in raw else list(raw)
-    out: list[dict[str, Any]] = []
-    for idx, r in enumerate(rows):
-        imgs = r.get("image_paths") or ([r["image_path"]] if r.get("image_path") else [])
-        imgs = [str(p).replace("\\", "/") for p in imgs]
-        out.append(
-            {
-                "question_id": str(r.get("question_id") or f"qa::{idx}"),
-                "kind": str(r.get("kind") or ("multi" if len(imgs) > 1 else "single")),
-                "image_paths": imgs,
-                "question": str(r.get("question", "")).strip(),
-                "answer": str(r.get("answer", "")).strip(),
-                "answer_source": str(r.get("answer_source") or "unknown"),
-            }
-        )
-    return out
+    return [_normalize_single_qa_item(idx, r) for idx, r in enumerate(rows)]
 
 
 def score_qa_prediction(
@@ -113,25 +112,44 @@ def score_qa_prediction(
     }
 
 
+def _extract_qa_flags(sub: list[dict[str, Any]], key: str, legacy_key: str) -> list[bool]:
+    return [bool(r.get(key, r.get(legacy_key, False))) for r in sub]
+
+
 def aggregate_qa_rows(sub: list[dict[str, Any]]) -> dict[str, Any]:
     """Aggregate scored QA rows identically to locked G4 reports (empty-safe)."""
-    n = max(len(sub), 1)
+    if not sub:
+        return {
+            "count": 0,
+            "ANLS": 0.0,
+            "paper_ANLS": 0.0,
+            "Token_F1": 0.0,
+            "Exact_Match": 0.0,
+            "schema_valid_rate": 0.0,
+            "citation_reference_validity": 0.0,
+            "invalid_output_count": 0,
+            "semantic_claim_support_status": "unannotated_not_evaluated",
+            "avg_latency_ms": 0.0,
+            "p50_latency_ms": 0.0,
+            "p95_latency_ms": 0.0,
+        }
+    n = len(sub)
     lats = sorted(float(r.get("latency_ms", 0.0)) for r in sub)
-    schema_vals = [bool(r.get("schema_valid", r.get("option_c_schema_valid", False))) for r in sub]
-    ref_vals = [bool(r.get("citation_reference_valid", r.get("option_c_ref_valid", False))) for r in sub]
+    schema_vals = _extract_qa_flags(sub, "schema_valid", "option_c_schema_valid")
+    ref_vals = _extract_qa_flags(sub, "citation_reference_valid", "option_c_ref_valid")
     return {
-        "count": len(sub),
-        "ANLS": round(sum(float(r["anls"]) for r in sub) / n, 4) if sub else 0.0,
-        "paper_ANLS": round(sum(float(r["paper_anls"]) for r in sub) / n, 4) if sub else 0.0,
-        "Token_F1": round(sum(float(r["token_f1"]) for r in sub) / n, 4) if sub else 0.0,
-        "Exact_Match": round(sum(float(r["exact_match"]) for r in sub) / n, 4) if sub else 0.0,
-        "schema_valid_rate": round(sum(schema_vals) / n, 4) if sub else 0.0,
-        "citation_reference_validity": round(sum(ref_vals) / n, 4) if sub else 0.0,
+        "count": n,
+        "ANLS": round(sum(float(r["anls"]) for r in sub) / n, 4),
+        "paper_ANLS": round(sum(float(r["paper_anls"]) for r in sub) / n, 4),
+        "Token_F1": round(sum(float(r["token_f1"]) for r in sub) / n, 4),
+        "Exact_Match": round(sum(float(r["exact_match"]) for r in sub) / n, 4),
+        "schema_valid_rate": round(sum(schema_vals) / n, 4),
+        "citation_reference_validity": round(sum(ref_vals) / n, 4),
         "invalid_output_count": sum(r.get("status") == "invalid_output" for r in sub),
         "semantic_claim_support_status": "unannotated_not_evaluated",
-        "avg_latency_ms": round(sum(lats) / n, 1) if sub else 0.0,
-        "p50_latency_ms": round(lats[len(lats) // 2], 1) if lats else 0.0,
-        "p95_latency_ms": round(lats[min(len(lats) - 1, int(0.95 * len(lats)))], 1) if lats else 0.0,
+        "avg_latency_ms": round(sum(lats) / n, 1),
+        "p50_latency_ms": round(lats[n // 2], 1),
+        "p95_latency_ms": round(lats[min(n - 1, int(0.95 * n))], 1),
     }
 
 

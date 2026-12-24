@@ -40,6 +40,26 @@ def _copy_adapter(src_safetensors: Path, dst_dir: Path) -> dict[str, str]:
     return copied
 
 
+def _write_portable_lock(lock_path: Path, out_dir: Path) -> ReleaseLock:
+    portable_raw = json.loads(lock_path.read_text(encoding="utf-8"))
+    portable_raw["retrieval"]["adapter"]["path"] = "adapters/retrieval/adapter_model.safetensors"
+    portable_raw["qa"]["adapter"]["path"] = "adapters/qa/adapter_model.safetensors"
+    portable_lock_path = out_dir / "release_lock.json"
+    portable_lock_path.write_text(json.dumps(portable_raw, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    portable_lock = ReleaseLock.from_file(portable_lock_path)
+    portable_lock.validate(require_locked=True, verify_adapter_files=True, base_dir=out_dir)
+    return portable_lock
+
+
+def _copy_bundle_configs(repo_root: Path, out_dir: Path) -> None:
+    cfg_dir = out_dir / "configs"
+    cfg_dir.mkdir(parents=True, exist_ok=True)
+    for rel in ("configs/models.json", "configs/stages.json"):
+        src = repo_root / rel
+        if src.is_file():
+            shutil.copy2(src, cfg_dir / src.name)
+
+
 def build_bundle(
     lock_path: Path,
     repo_root: Path,
@@ -49,45 +69,22 @@ def build_bundle(
 ) -> Path:
     lock = ReleaseLock.from_file(lock_path)
     lock.validate(require_locked=True, verify_adapter_files=True, base_dir=repo_root)
-
     if out_dir.exists():
         raise FileExistsError(f"Refusing to overwrite existing release bundle dir: {out_dir}")
     out_dir.mkdir(parents=True, exist_ok=True)
-
     ret_src = (repo_root / lock.retrieval.adapter.path) if lock.retrieval.adapter else None
     qa_src = (repo_root / lock.qa.adapter.path) if lock.qa.adapter else None
     if ret_src is None or qa_src is None:
         raise ValueError("Portable G4 release bundle requires both retrieval and QA LoRA adapters")
-
     _copy_adapter(ret_src, out_dir / "adapters" / "retrieval")
     _copy_adapter(qa_src, out_dir / "adapters" / "qa")
-
     if include_rollback:
-        rb_qa_rel = "runs/48460896e55541ae/output/vms-output/lora_adapter/adapter_model.safetensors"
-        rb_qa = repo_root / rb_qa_rel
+        rb_qa = repo_root / "runs/48460896e55541ae/output/vms-output/lora_adapter/adapter_model.safetensors"
         if rb_qa.is_file():
             _copy_adapter(rb_qa, out_dir / "rollback" / "qa_exp_a_final")
-
-    portable_raw = json.loads(lock_path.read_text(encoding="utf-8"))
-    portable_raw["retrieval"]["adapter"]["path"] = "adapters/retrieval/adapter_model.safetensors"
-    portable_raw["qa"]["adapter"]["path"] = "adapters/qa/adapter_model.safetensors"
-    portable_lock_path = out_dir / "release_lock.json"
-    portable_lock_path.write_text(json.dumps(portable_raw, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-
-    # Verify the exported portable bundle is completely self-contained.
-    portable_lock = ReleaseLock.from_file(portable_lock_path)
-    portable_lock.validate(require_locked=True, verify_adapter_files=True, base_dir=out_dir)
-
-    cfg_dir = out_dir / "configs"
-    cfg_dir.mkdir(parents=True, exist_ok=True)
-    for rel in ("configs/models.json", "configs/stages.json"):
-        src = repo_root / rel
-        if src.is_file():
-            shutil.copy2(src, cfg_dir / src.name)
-
-    files: dict[str, str] = {
-        fp.relative_to(out_dir).as_posix(): _sha256(fp) for fp in sorted(out_dir.rglob("*")) if fp.is_file()
-    }
+    portable_lock = _write_portable_lock(lock_path, out_dir)
+    _copy_bundle_configs(repo_root, out_dir)
+    files = {fp.relative_to(out_dir).as_posix(): _sha256(fp) for fp in sorted(out_dir.rglob("*")) if fp.is_file()}
     manifest: dict[str, Any] = {
         "schema_version": 2,
         "kind": "portable_release_bundle",

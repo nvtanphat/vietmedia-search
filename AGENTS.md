@@ -34,7 +34,7 @@ Load **only** the skill(s) relevant to the active task (progressive disclosure):
 Run before commit and enforced in `.github/workflows/ci.yml`:
 
 - `ruff check apps src offline tests` & `ruff format --check apps src offline tests`
-- `python -m offline.check_code_quality`: enforces `<= 300` lines/file in `apps/` & `src/`, `<= 400` in `offline/`, `<= 12` source files/folder, no catch-all `utils.py`/`helpers.py`, `CC <= 28` in `apps/` & `src/` (`<= 60` in `offline/`, target `<= 10`), zero cross-file duplicate blocks (`>= 8` stmts), zero secret/local-path/fabricated-feature patterns, and strict `apps`/`src`/`offline` import boundaries.
+- `python -m offline.check_code_quality`: enforces `<= 300` lines/file across `apps/`, `src/`, `offline/`, and `apps/web/src/`, `<= 40` lines/function, `CC <= 10`, `<= 12` source files/folder, no catch-all `utils.py`/`helpers.py`, zero cross-file duplicate blocks (`>= 8` stmts), zero secret/local-path/fabricated-feature patterns, and strict `apps`/`src`/`offline` import boundaries.
 - `vulture apps src offline --min-confidence 80 --exclude "*/migrations/*,*/__pycache__/*"` (dead code)
 - `mypy --config-file pyproject.toml --follow-imports=skip src/vietmedia apps/api apps/worker` (static types)
 - `python -m unittest discover -s tests` + frontend `typecheck`/`lint`/`build` + Docker image isolation builds.

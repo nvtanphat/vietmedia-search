@@ -124,18 +124,13 @@ def build_verified_neg_pairs(
     return out
 
 
-def eval_split_rag_cached(
-    rt: AIRuntime,
-    split_name: str,
+def _build_top3_strategies(
     items: list[dict[str, Any]],
-    root: Path,
-    ocr_m: dict[str, str],
     bm25: Any,
     pq_e0: list[dict[str, Any]],
     pq_e2: list[dict[str, Any]],
-) -> tuple[dict[str, Any], list[dict[str, Any]], dict[str, list[dict[str, Any]]]]:
-    """Evaluate all 6 RAG/Oracle strategies through AIRuntime with deterministic generation cache."""
-    top3_by_strat = {
+) -> dict[str, list[list[str]]]:
+    return {
         "oracle": [list(it["image_paths"]) for it in items],
         "R1_ocr_bm25_k3": [[d for d, _ in bm25.search(it["question"], top_k=20)][:3] for it in items],
         "R0_visual_E0_k3": [r["top_k_docs"][:3] for r in pq_e0],
@@ -149,45 +144,127 @@ def eval_split_rag_cached(
             for it, r in zip(items, pq_e2)
         ],
     }
+
+
+def _eval_cached_item(
+    rt: AIRuntime,
+    split_name: str,
+    stag: str,
+    it: dict[str, Any],
+    chosen: list[str],
+    root: Path,
+    ocr_m: dict[str, str],
+    gen_cache: dict[tuple[str, tuple[str, ...]], tuple[Any, float]],
+) -> dict[str, Any]:
+    ck = (str(it["question_id"]), tuple(chosen))
+    if ck not in gen_cache:
+        imgs = [Image.open(root / rel).convert("RGB") for rel in chosen]
+        ev = [EvidenceItem(f"ev_{k}", rel, "image", ocr_text=ocr_m.get(rel) or None) for k, rel in enumerate(chosen)]
+        resp = rt.answer_qa(
+            question_vi=it["question"],
+            images=imgs,
+            evidence=ev,
+            qa_mode="QA-S" if stag == "oracle" else "QA-C0",
+            return_logprobs=True,
+        )
+        gen_cache[ck] = (resp, float(resp.latency_ms))
+    resp, lt = gen_cache[ck]
+    aud = resp.grounding_audit
+    sc = score_qa_prediction(
+        it,
+        pred_answer=resp.answer_vi,
+        status=resp.status,
+        latency_ms=lt,
+        validation_error=resp.validation_error,
+        citation_reference_valid=bool(aud.citation_reference_valid) if aud else False,
+        citation_complete=bool(aud.citation_complete) if aud else False,
+        semantic_claim_support_status="unannotated_not_evaluated",
+    )
+    sc["suite_group"] = f"{split_name}:{stag}"
+    sc["supplied_images"] = chosen
+    sc["mean_logprob"] = resp.mean_logprob
+    return sc
+
+
+def eval_split_rag_cached(
+    rt: AIRuntime,
+    split_name: str,
+    items: list[dict[str, Any]],
+    root: Path,
+    ocr_m: dict[str, str],
+    bm25: Any,
+    pq_e0: list[dict[str, Any]],
+    pq_e2: list[dict[str, Any]],
+) -> tuple[dict[str, Any], list[dict[str, Any]], dict[str, list[dict[str, Any]]]]:
+    """Evaluate all 6 RAG/Oracle strategies through AIRuntime with deterministic generation cache."""
+    top3_by_strat = _build_top3_strategies(items, bm25, pq_e0, pq_e2)
     gen_cache: dict[tuple[str, tuple[str, ...]], tuple[Any, float]] = {}
     out_metrics: dict[str, Any] = {}
     all_preds: list[dict[str, Any]] = []
     by_strat_preds: dict[str, list[dict[str, Any]]] = {}
     for stag, lists in top3_by_strat.items():
-        rows = []
-        for it, chosen in zip(items, lists):
-            ck = (str(it["question_id"]), tuple(chosen))
-            if ck not in gen_cache:
-                imgs = [Image.open(root / rel).convert("RGB") for rel in chosen]
-                ev = [
-                    EvidenceItem(f"ev_{k}", rel, "image", ocr_text=ocr_m.get(rel) or None)
-                    for k, rel in enumerate(chosen)
-                ]
-                resp = rt.answer_qa(
-                    question_vi=it["question"],
-                    images=imgs,
-                    evidence=ev,
-                    qa_mode="QA-S" if stag == "oracle" else "QA-C0",
-                    return_logprobs=True,
-                )
-                gen_cache[ck] = (resp, float(resp.latency_ms))
-            resp, lt = gen_cache[ck]
-            aud = resp.grounding_audit
-            sc = score_qa_prediction(
-                it,
-                pred_answer=resp.answer_vi,
-                status=resp.status,
-                latency_ms=lt,
-                validation_error=resp.validation_error,
-                citation_reference_valid=bool(aud.citation_reference_valid) if aud else False,
-                citation_complete=bool(aud.citation_complete) if aud else False,
-                semantic_claim_support_status="unannotated_not_evaluated",
-            )
-            sc["suite_group"] = f"{split_name}:{stag}"
-            sc["supplied_images"] = chosen
-            sc["mean_logprob"] = resp.mean_logprob
-            rows.append(sc)
+        rows = [
+            _eval_cached_item(rt, split_name, stag, it, chosen, root, ocr_m, gen_cache)
+            for it, chosen in zip(items, lists)
+        ]
         by_strat_preds[stag] = rows
         all_preds.extend(rows)
         out_metrics[stag] = summarize_qa_predictions(rows)["overall"]
     return out_metrics, all_preds, by_strat_preds
+
+
+def build_activation_summary(
+    e0: dict[str, Any], e2_ret: dict[str, Any], base_probe_t: Any, mean_cos: Any, min_cos: Any
+) -> dict[str, Any]:
+    """Summarize E0 vs E2 adapter activation and cosine distances."""
+    return {
+        "e0_loaded_sha": e0["meta"]["loaded_retrieval_adapter_sha256"],
+        "e0_effective_sha": e0["meta"]["effective_retrieval_adapter_sha256"],
+        "e0_adapter_active": e0["meta"]["retrieval_adapter_active"],
+        "e2_loaded_sha": e2_ret["e2_meta"]["loaded_retrieval_adapter_sha256"],
+        "e2_effective_sha": e2_ret["e2_meta"]["effective_retrieval_adapter_sha256"],
+        "e2_adapter_active": e2_ret["e2_meta"]["retrieval_adapter_active"],
+        "base_vs_e0_text_mean_cos": round(mean_cos(base_probe_t, e0["probe_t"]), 6),
+        "base_vs_e2_text_mean_cos": round(mean_cos(base_probe_t, e2_ret["e2_probe_t"]), 6),
+        "e0_vs_e2_text_mean_cos": round(mean_cos(e0["probe_t"], e2_ret["e2_probe_t"]), 6),
+        "e0_vs_e2_image_min_cos": round(min_cos(e0["probe_i"], e2_ret["e2_probe_i"]), 6),
+        "airuntime_vs_direct_e2_text_min_cos": round(e2_ret["rt_vs_direct_min_cos"], 6),
+        "e0_active_generation": e0["gen"],
+        "e2_active_generation": e2_ret["e2_gen"],
+        "cache_isolated": e2_ret["cache_isolated"],
+        "e0_cache_first_hit": e0["cache_first_hit"],
+    }
+
+
+def collect_parity_gates(
+    build_fn: Any,
+    ctx: dict[str, Any],
+    activation: dict[str, Any],
+    qa: dict[str, Any],
+    e2_ret: dict[str, Any],
+    api_contract: dict[str, Any],
+    peak_res_ratio: float,
+    cleanup: dict[str, float],
+) -> list[dict[str, Any]]:
+    """Invoke parity gate builder with unpacked context."""
+    return build_fn(
+        ctx["fail_closed"],
+        ctx["cg"],
+        ctx["ic"],
+        activation,
+        ctx["e0_sha"],
+        ctx["e2_sha"],
+        qa["e2_meta"],
+        ctx["lock"],
+        e2_ret["rt_vs_direct_min_cos"],
+        e2_ret["cache_isolated"],
+        api_contract,
+        e2_ret["e2_gen"],
+        e2_ret["ov_t2i_e2"],
+        e2_ret["ov_i2t_e2"],
+        e2_ret["ms_t2v_e2"],
+        qa["f50_rag"],
+        e2_ret["f50_m_e2"],
+        peak_res_ratio,
+        cleanup,
+    )

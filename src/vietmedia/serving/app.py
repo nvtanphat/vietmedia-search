@@ -70,6 +70,104 @@ def _decode_b64_images(images_b64: list[str]) -> list[Any]:
     return out
 
 
+def _call_bounded_endpoint(fn: Any) -> Any:
+    try:
+        return fn()
+    except InferenceQueueFullError as exc:
+        raise HTTPException(status_code=429, detail=str(exc), headers={"Retry-After": "2"}) from exc
+    except InferenceTimeoutError as exc:
+        raise HTTPException(status_code=504, detail=str(exc)) from exc
+
+
+def _register_health_routes(app: FastAPI) -> None:
+    @app.get("/health/live")
+    def live() -> dict[str, str]:
+        return {"status": "ok"}
+
+    @app.get("/health/ready")
+    def ready(response: Response) -> dict[str, Any]:
+        rt = app.state.runtime
+        ok, info = rt.ready()
+        if not ok:
+            response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
+        rp = getattr(rt, "runtime_policy", None)
+        return {
+            **info,
+            "runtime_status": info.get("status", "ok" if ok else "not_ready"),
+            "status": "ready" if ok else "not_ready",
+            "config_hash": rt.lock_spec.config_hash(),
+            "active_generation": getattr(rt, "active_generation", info.get("active_generation")),
+            "runtime_policy_checksum": rp.checksum() if rp is not None else info.get("runtime_policy_checksum"),
+        }
+
+    @app.get("/internal/meta", dependencies=[Depends(_require_internal_token)])
+    def meta() -> dict[str, Any]:
+        return app.state.runtime.metadata()
+
+
+def _handle_internal_qa(rt: Any, body: InternalQARequest) -> dict[str, Any]:
+    imgs = _decode_b64_images(body.images_b64)
+    ev = [
+        EvidenceItem(
+            evidence_id=e["evidence_id"],
+            source_image_id=e["source_image_id"],
+            media_type=e.get("media_type", "image"),
+        )
+        for e in body.evidence
+    ]
+    # Do NOT treat arbitrary caller-supplied evidence as ground-truth relevant sources.
+    resp = rt.answer_qa(
+        question_vi=body.question_vi,
+        images=imgs,
+        evidence=ev,
+        qa_mode=body.qa_mode,
+        annotated_relevant_sources=None,
+        return_logprobs=body.return_logprobs,
+    )
+    return {
+        "status": resp.status,
+        "qa_mode": resp.qa_mode,
+        "answer_vi": resp.answer_vi,
+        "cited_evidence_ids": resp.cited_evidence_ids,
+        "invalid_evidence_ids": resp.invalid_evidence_ids,
+        "validation_error": resp.validation_error,
+        "latency_ms": resp.latency_ms,
+        "mean_logprob": resp.mean_logprob,
+    }
+
+
+def _register_inference_routes(app: FastAPI) -> None:
+    @app.post("/internal/embed/text", dependencies=[Depends(_require_internal_token)])
+    def embed_text(body: EmbedTextRequest) -> dict[str, Any]:
+        rt = app.state.runtime
+        vecs = _call_bounded_endpoint(lambda: [rt.encode_query_text(txt)[0].tolist() for txt in body.texts])
+        return {"embeddings": vecs, "generation": rt.active_generation}
+
+    @app.post("/internal/embed/pil-images", dependencies=[Depends(_require_internal_token)])
+    def embed_pil_images(body: EmbedImagesRequest) -> dict[str, Any]:
+        rt = app.state.runtime
+        embs = _call_bounded_endpoint(lambda: rt.encode_pil_images(_decode_b64_images(body.images_b64)))
+        return {"embeddings": embs.tolist(), "generation": rt.active_generation}
+
+    @app.post("/internal/qa", dependencies=[Depends(_require_internal_token)])
+    def run_qa(body: InternalQARequest) -> dict[str, Any]:
+        return _call_bounded_endpoint(lambda: _handle_internal_qa(app.state.runtime, body))
+
+    @app.post("/internal/selective", dependencies=[Depends(_require_internal_token)])
+    def run_selective(body: InternalSelectiveRequest) -> dict[str, Any]:
+        rt = app.state.runtime
+        return _call_bounded_endpoint(
+            lambda: rt.evaluate_selective_gate(
+                question_vi=body.question_vi,
+                candidate_answer=body.candidate_answer,
+                images=_decode_b64_images(body.images_b64),
+                ocr_snippets=body.ocr_snippets,
+                retrieval_signals=body.retrieval_signals,
+                mean_logprob=body.mean_logprob,
+            )
+        )
+
+
 def create_serving_app(settings: Any = None, *, runtime: Any = None) -> FastAPI:
     cfg = settings if settings is not None else ServingSettings.from_env()
 
@@ -87,111 +185,8 @@ def create_serving_app(settings: Any = None, *, runtime: Any = None) -> FastAPI:
     app = FastAPI(title="VietMedia Internal AI Serving", version="2.1.0", lifespan=lifespan)
     app.state.settings = cfg
     app.state.runtime = runtime if runtime is not None else AIRuntime(cfg)
-
-    @app.get("/health/live")
-    def live() -> dict[str, str]:
-        return {"status": "ok"}
-
-    @app.get("/health/ready")
-    def ready(response: Response) -> dict[str, Any]:
-        ok, info = app.state.runtime.ready()
-        if not ok:
-            response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
-        rt = app.state.runtime
-        return {
-            **info,
-            "runtime_status": info.get("status", "ok" if ok else "not_ready"),
-            "status": "ready" if ok else "not_ready",
-            "config_hash": rt.lock_spec.config_hash(),
-            "active_generation": getattr(rt, "active_generation", info.get("active_generation")),
-            "runtime_policy_checksum": (
-                rt.runtime_policy.checksum()
-                if getattr(rt, "runtime_policy", None) is not None
-                else info.get("runtime_policy_checksum")
-            ),
-        }
-
-    @app.get("/internal/meta", dependencies=[Depends(_require_internal_token)])
-    def meta() -> dict[str, Any]:
-        return app.state.runtime.metadata()
-
-    @app.post("/internal/embed/text", dependencies=[Depends(_require_internal_token)])
-    def embed_text(body: EmbedTextRequest) -> dict[str, Any]:
-        try:
-            vecs = []
-            for txt in body.texts:
-                vec, _ = app.state.runtime.encode_query_text(txt)
-                vecs.append(vec.tolist())
-            return {"embeddings": vecs, "generation": app.state.runtime.active_generation}
-        except InferenceQueueFullError as exc:
-            raise HTTPException(status_code=429, detail=str(exc), headers={"Retry-After": "2"}) from exc
-        except InferenceTimeoutError as exc:
-            raise HTTPException(status_code=504, detail=str(exc)) from exc
-
-    @app.post("/internal/embed/pil-images", dependencies=[Depends(_require_internal_token)])
-    def embed_pil_images(body: EmbedImagesRequest) -> dict[str, Any]:
-        try:
-            imgs = _decode_b64_images(body.images_b64)
-            embs = app.state.runtime.encode_pil_images(imgs)
-            return {"embeddings": embs.tolist(), "generation": app.state.runtime.active_generation}
-        except InferenceQueueFullError as exc:
-            raise HTTPException(status_code=429, detail=str(exc), headers={"Retry-After": "2"}) from exc
-        except InferenceTimeoutError as exc:
-            raise HTTPException(status_code=504, detail=str(exc)) from exc
-
-    @app.post("/internal/qa", dependencies=[Depends(_require_internal_token)])
-    def run_qa(body: InternalQARequest) -> dict[str, Any]:
-        try:
-            imgs = _decode_b64_images(body.images_b64)
-            ev = [
-                EvidenceItem(
-                    evidence_id=e["evidence_id"],
-                    source_image_id=e["source_image_id"],
-                    media_type=e.get("media_type", "image"),
-                )
-                for e in body.evidence
-            ]
-            resp = app.state.runtime.answer_qa(
-                question_vi=body.question_vi,
-                images=imgs,
-                evidence=ev,
-                qa_mode=body.qa_mode,
-                # Do NOT treat arbitrary caller-supplied evidence as ground-truth relevant sources.
-                annotated_relevant_sources=None,
-                return_logprobs=body.return_logprobs,
-            )
-            return {
-                "status": resp.status,
-                "qa_mode": resp.qa_mode,
-                "answer_vi": resp.answer_vi,
-                "cited_evidence_ids": resp.cited_evidence_ids,
-                "invalid_evidence_ids": resp.invalid_evidence_ids,
-                "validation_error": resp.validation_error,
-                "latency_ms": resp.latency_ms,
-                "mean_logprob": resp.mean_logprob,
-            }
-        except InferenceQueueFullError as exc:
-            raise HTTPException(status_code=429, detail=str(exc), headers={"Retry-After": "2"}) from exc
-        except InferenceTimeoutError as exc:
-            raise HTTPException(status_code=504, detail=str(exc)) from exc
-
-    @app.post("/internal/selective", dependencies=[Depends(_require_internal_token)])
-    def run_selective(body: InternalSelectiveRequest) -> dict[str, Any]:
-        try:
-            imgs = _decode_b64_images(body.images_b64)
-            return app.state.runtime.evaluate_selective_gate(
-                question_vi=body.question_vi,
-                candidate_answer=body.candidate_answer,
-                images=imgs,
-                ocr_snippets=body.ocr_snippets,
-                retrieval_signals=body.retrieval_signals,
-                mean_logprob=body.mean_logprob,
-            )
-        except InferenceQueueFullError as exc:
-            raise HTTPException(status_code=429, detail=str(exc), headers={"Retry-After": "2"}) from exc
-        except InferenceTimeoutError as exc:
-            raise HTTPException(status_code=504, detail=str(exc)) from exc
-
+    _register_health_routes(app)
+    _register_inference_routes(app)
     return app
 
 

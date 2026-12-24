@@ -9,60 +9,15 @@ from __future__ import annotations
 import contextlib
 import os
 import shutil
-import socket
 import subprocess
 import sys
 import time
-import urllib.request
 from pathlib import Path
 from typing import Any
 
-QDRANT_URL = "https://github.com/qdrant/qdrant/releases/download/v1.12.4/qdrant-x86_64-unknown-linux-musl.tar.gz"
-MINIO_URL = "https://github.com/minio/minio/releases/download/RELEASE.2024-12-18T13-15-44Z/minio.linux-amd64.RELEASE.2024-12-18T13-15-44Z"
+from .native_setup import install_native_infra_and_deps, nvidia_smi_mb, port_open, run_cmd, wait_http
 
-
-def run_cmd(
-    cmd: list[str],
-    *,
-    input_text: str | None = None,
-    env: dict[str, str] | None = None,
-    cwd: Path | None = None,
-    timeout: int = 180,
-) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        cmd, input=input_text, env=env, cwd=str(cwd) if cwd else None, capture_output=True, text=True, timeout=timeout
-    )
-
-
-def wait_http(url: str, timeout_s: float = 60.0) -> bool:
-    t0 = time.monotonic()
-    while time.monotonic() - t0 < timeout_s:
-        try:
-            with urllib.request.urlopen(url, timeout=3.0) as resp:
-                if resp.status < 500:
-                    return True
-        except Exception:
-            time.sleep(0.5)
-    return False
-
-
-def port_open(port: int) -> bool:
-    try:
-        with socket.create_connection(("127.0.0.1", port), timeout=1.0):
-            return True
-    except OSError:
-        return False
-
-
-def nvidia_smi_mb() -> tuple[float, float]:
-    """Return (used_mb, total_mb) for GPU 0 via nvidia-smi."""
-    p = run_cmd(
-        ["nvidia-smi", "--id=0", "--query-gpu=memory.used,memory.total", "--format=csv,noheader,nounits"], timeout=10
-    )
-    if p.returncode != 0 or not p.stdout.strip():
-        return 0.0, 0.0
-    used_s, total_s = [x.strip() for x in p.stdout.strip().splitlines()[0].split(",")[:2]]
-    return float(used_s), float(total_s)
+__all__ = ["NativeStack", "nvidia_smi_mb", "port_open", "run_cmd", "wait_http"]
 
 
 class NativeStack:
@@ -77,63 +32,9 @@ class NativeStack:
         self.pg_ctl = ""
 
     def install_infra_and_deps(self) -> dict[str, Any]:
-        run_cmd(["apt-get", "update", "-qq"], timeout=120)
-        r_apt = run_cmd(
-            ["bash", "-lc", "DEBIAN_FRONTEND=noninteractive apt-get install -y -qq postgresql redis-server"],
-            timeout=180,
-        )
-        if r_apt.returncode != 0:
-            raise RuntimeError(f"apt install postgres/redis failed: {r_apt.stderr[-400:]}")
-        self.pg_ctl = shutil.which("pg_ctl") or str(next(Path("/usr/lib/postgresql").glob("*/bin/pg_ctl")))
-        self.initdb = shutil.which("initdb") or str(next(Path("/usr/lib/postgresql").glob("*/bin/initdb")))
-
-        qd_dir = Path("/tmp/vms_qdrant")
-        qd_dir.mkdir(parents=True, exist_ok=True)
-        if not (qd_dir / "qdrant").is_file():
-            r_q = run_cmd(["curl", "-fsSL", "-o", "/tmp/qdrant.tgz", QDRANT_URL], timeout=120)
-            if r_q.returncode != 0:
-                raise RuntimeError(f"Qdrant download failed: {r_q.stderr[-300:]}")
-            run_cmd(["tar", "-xzf", "/tmp/qdrant.tgz", "-C", str(qd_dir)])
-            run_cmd(["chmod", "+x", str(qd_dir / "qdrant")])
-
-        mn_dir = Path("/tmp/vms_minio")
-        mn_dir.mkdir(parents=True, exist_ok=True)
-        if not (mn_dir / "minio").is_file():
-            r_m = run_cmd(["curl", "-fsSL", "-o", str(mn_dir / "minio"), MINIO_URL], timeout=120)
-            if r_m.returncode != 0:
-                raise RuntimeError(f"MinIO download failed: {r_m.stderr[-300:]}")
-            run_cmd(["chmod", "+x", str(mn_dir / "minio")])
-
-        # Pin qdrant-client==1.12.2 to match server v1.12.4 cleanly.
-        pkgs = [
-            "transformers>=4.57.0",
-            "bitsandbytes>=0.45.0",
-            "accelerate>=1.0.0",
-            "peft>=0.14.0",
-            "sentencepiece",
-            "pillow",
-            "opencv-python-headless",
-            "qwen-vl-utils",
-            "easyocr",
-            "fastapi",
-            "uvicorn",
-            "pydantic>=2.7",
-            "pydantic-settings",
-            "httpx",
-            "python-multipart",
-            "sqlalchemy>=2.0",
-            "alembic",
-            "psycopg[binary]",
-            "boto3",
-            "qdrant-client==1.12.2",
-            "celery",
-            "redis",
-        ]
-        r_pip = run_cmd([sys.executable, "-m", "pip", "install", "-q", *pkgs], timeout=300)
-        if r_pip.returncode != 0:
-            raise RuntimeError(f"pip install failed: {r_pip.stderr[-600:]}")
-        run_cmd([sys.executable, "-m", "pip", "uninstall", "-y", "-q", "torchao"], timeout=60)
-        return {"pg_ctl": self.pg_ctl, "qdrant_bin": str(qd_dir / "qdrant"), "minio_bin": str(mn_dir / "minio")}
+        info = install_native_infra_and_deps()
+        self.pg_ctl, self.initdb = info["pg_ctl"], info["initdb"]
+        return info
 
     def _spawn(
         self, name: str, cmd: list[str], *, env: dict[str, str] | None = None, cwd: Path | None = None
@@ -143,13 +44,7 @@ class NativeStack:
         self.procs[name] = p
         return p
 
-    def start_data_stores(self) -> dict[str, bool]:
-        # 1. Redis
-        self._spawn("redis", ["redis-server", "--port", "6379", "--dir", "/tmp", "--daemonize", "no"])
-        time.sleep(1.0)
-        redis_ok = "PONG" in run_cmd(["redis-cli", "ping"], timeout=5).stdout
-
-        # 2. PostgreSQL 16
+    def _start_postgres(self) -> bool:
         pg_dir = Path("/tmp/vms_pg")
         if pg_dir.exists():
             shutil.rmtree(pg_dir, ignore_errors=True)
@@ -180,13 +75,9 @@ class NativeStack:
             input_text=sql,
             timeout=20,
         )
-        pg_ok = r_sql.returncode == 0 and port_open(5432)
+        return r_sql.returncode == 0 and port_open(5432)
 
-        # 3. Qdrant v1.12.4
-        self._spawn("qdrant", ["/tmp/vms_qdrant/qdrant"], cwd=Path("/tmp/vms_qdrant"))
-        qdrant_ok = wait_http("http://127.0.0.1:6333/readyz", 30.0)
-
-        # 4. MinIO
+    def _start_minio(self) -> bool:
         mn_data = Path("/tmp/vms_minio_data")
         mn_data.mkdir(parents=True, exist_ok=True)
         env_m = {
@@ -219,7 +110,16 @@ class NativeStack:
                 region_name="us-east-1",
             )
             s3.create_bucket(Bucket=self.base_env["VMS_S3_BUCKET"])
-        return {"redis": redis_ok, "postgres": pg_ok, "qdrant": qdrant_ok, "minio": minio_ok}
+        return minio_ok
+
+    def start_data_stores(self) -> dict[str, bool]:
+        self._spawn("redis", ["redis-server", "--port", "6379", "--dir", "/tmp", "--daemonize", "no"])
+        time.sleep(1.0)
+        redis_ok = "PONG" in run_cmd(["redis-cli", "ping"], timeout=5).stdout
+        pg_ok = self._start_postgres()
+        self._spawn("qdrant", ["/tmp/vms_qdrant/qdrant"], cwd=Path("/tmp/vms_qdrant"))
+        qdrant_ok = wait_http("http://127.0.0.1:6333/readyz", 30.0)
+        return {"redis": redis_ok, "postgres": pg_ok, "qdrant": qdrant_ok, "minio": self._start_minio()}
 
     def run_migrations(self) -> bool:
         r = run_cmd(
@@ -290,39 +190,31 @@ class NativeStack:
             "VMS_AI_ENABLE_LOCAL_LOAD": "false",
             "VMS_AI_SERVICE_URL": "http://127.0.0.1:8100",
         }
-        self._spawn(
-            "worker_cpu",
-            [
-                sys.executable,
-                "-m",
-                "celery",
-                "-A",
-                "apps.worker.celery_app:celery_app",
-                "worker",
-                "-Q",
-                "cpu",
-                "--concurrency=1",
-                "--loglevel=INFO",
-            ],
-            env=env,
-            cwd=self.work_root,
-        )
-        self._spawn(
+        worker_cmd = [
+            sys.executable,
+            "-m",
+            "celery",
+            "-A",
+            "apps.worker.celery_app:celery_app",
+            "worker",
+            "-Q",
+            "cpu",
+            "--concurrency=1",
+            "--loglevel=INFO",
+        ]
+        beat_cmd = [
+            sys.executable,
+            "-m",
+            "celery",
+            "-A",
+            "apps.worker.celery_app:celery_app",
             "beat",
-            [
-                sys.executable,
-                "-m",
-                "celery",
-                "-A",
-                "apps.worker.celery_app:celery_app",
-                "beat",
-                "--loglevel=INFO",
-                "-s",
-                "/tmp/celerybeat-schedule",
-            ],
-            env=env,
-            cwd=self.work_root,
-        )
+            "--loglevel=INFO",
+            "-s",
+            "/tmp/celerybeat-schedule",
+        ]
+        self._spawn("worker_cpu", worker_cmd, env=env, cwd=self.work_root)
+        self._spawn("beat", beat_cmd, env=env, cwd=self.work_root)
         time.sleep(3.0)
 
     def stop_process(self, name: str, timeout_s: float = 10.0) -> None:

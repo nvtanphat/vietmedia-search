@@ -171,15 +171,40 @@ def eval_all_dev(
     v_t = encode_texts(model, processor, [it["question"] for it in val300_items], device)
     v_m, v_q = eval_viinfo_split(v_t, val300_img_embs, val300_img_ids, val300_items)
 
-    metrics = {
-        "openviic_dev_t2i": ov_t2i,
-        "openviic_dev_i2t": ov_i2t,
-        "msvd_dev_t2v": ms_m,
-        "viinfo_val300": v_m,
-    }
+    metrics = {"openviic_dev_t2i": ov_t2i, "openviic_dev_i2t": ov_i2t, "msvd_dev_t2v": ms_m, "viinfo_val300": v_m}
     if return_per_query:
         return metrics, {"ov_t2i": ov_t2i_q, "ov_i2t": ov_i2t_q, "ms_t2v": ms_q, "vi_val300": v_q}
     return metrics
+
+
+def _old_tasks_ok(cand: dict[str, Any], e0: dict[str, Any], tol: float) -> bool:
+    return all(
+        cand[k]["Recall@1"] >= e0[k]["Recall@1"] - tol for k in ("openviic_dev_t2i", "openviic_dev_i2t", "msvd_dev_t2v")
+    )
+
+
+def _try_wise_interpolation(
+    name: str,
+    st: dict[str, Any],
+    base_state: dict[str, Any],
+    e0: dict[str, Any],
+    dev_results: dict[str, dict[str, Any]],
+    wise_results: dict[str, Any],
+    wise_alphas: tuple[float, ...],
+    tol: float,
+    eval_state_fn: Any,
+    best: tuple[str, dict[str, Any], float],
+) -> tuple[str, dict[str, Any], float]:
+    best_name, best_state, best_r5 = best
+    for alpha in wise_alphas:
+        merged = interpolate_lora_state_dict(base_state, st, alpha)
+        w_key = f"{name}_wise_a{alpha}"
+        wr = eval_state_fn(merged)
+        wise_results[w_key] = wr
+        dev_results[w_key] = wr
+        if _old_tasks_ok(wr, e0, tol) and wr["viinfo_val300"]["Recall@5"] > best_r5:
+            best_name, best_state, best_r5 = w_key, merged, float(wr["viinfo_val300"]["Recall@5"])
+    return best_name, best_state, best_r5
 
 
 def select_winner_on_dev(
@@ -191,42 +216,30 @@ def select_winner_on_dev(
     wise_alphas: tuple[float, ...] = (0.2, 0.4, 0.6, 0.8),
     eval_state_fn: Any = None,
 ) -> tuple[str, dict[str, Any], dict[str, Any]]:
-    """Select candidate STRICTLY on dev metrics with non-regression checks on OpenViIC/MSVD-Vi.
-
-    Returns (winner_name, winner_state, wise_ft_results). Never accepts frozen test metrics.
-    """
+    """Select candidate STRICTLY on dev metrics with non-regression checks on OpenViIC/MSVD-Vi."""
     e0 = dev_results["E0_locked"]
-    best_name = "E0_locked"
-    best_state = base_state
-    best_vi_r5 = float(e0["viinfo_val300"]["Recall@5"])
+    best = ("E0_locked", base_state, float(e0["viinfo_val300"]["Recall@5"]))
     wise_results: dict[str, Any] = {}
-
-    def _old_tasks_ok(d: dict[str, Any]) -> bool:
-        return (
-            d["openviic_dev_t2i"]["Recall@1"] >= e0["openviic_dev_t2i"]["Recall@1"] - non_regression_tol
-            and d["openviic_dev_i2t"]["Recall@1"] >= e0["openviic_dev_i2t"]["Recall@1"] - non_regression_tol
-            and d["msvd_dev_t2v"]["Recall@1"] >= e0["msvd_dev_t2v"]["Recall@1"] - non_regression_tol
-        )
-
     for name, st in candidate_states.items():
         if name == "E0_locked":
             continue
-        if _old_tasks_ok(dev_results[name]) and dev_results[name]["viinfo_val300"]["Recall@5"] > best_vi_r5:
-            best_name = name
-            best_state = st
-            best_vi_r5 = float(dev_results[name]["viinfo_val300"]["Recall@5"])
-        elif not _old_tasks_ok(dev_results[name]) and eval_state_fn is not None:
-            for alpha in wise_alphas:
-                merged = interpolate_lora_state_dict(base_state, st, alpha)
-                w_key = f"{name}_wise_a{alpha}"
-                wr = eval_state_fn(merged)
-                wise_results[w_key] = wr
-                dev_results[w_key] = wr
-                if _old_tasks_ok(wr) and wr["viinfo_val300"]["Recall@5"] > best_vi_r5:
-                    best_name = w_key
-                    best_state = merged
-                    best_vi_r5 = float(wr["viinfo_val300"]["Recall@5"])
-    return best_name, best_state, wise_results
+        if _old_tasks_ok(dev_results[name], e0, non_regression_tol):
+            if dev_results[name]["viinfo_val300"]["Recall@5"] > best[2]:
+                best = (name, st, float(dev_results[name]["viinfo_val300"]["Recall@5"]))
+        elif eval_state_fn is not None:
+            best = _try_wise_interpolation(
+                name,
+                st,
+                base_state,
+                e0,
+                dev_results,
+                wise_results,
+                wise_alphas,
+                non_regression_tol,
+                eval_state_fn,
+                best,
+            )
+    return best[0], best[1], wise_results
 
 
 def eval_rag_top3_strategies(

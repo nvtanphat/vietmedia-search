@@ -59,25 +59,47 @@ def compute_ocr_cache_fingerprint(cache_path: Path) -> str:
         return hashlib.file_digest(f, "sha256").hexdigest()
 
 
+def _extract_paddle_inner(res: Any) -> dict[str, Any]:
+    raw_json = getattr(res, "json", None)
+    data = raw_json if isinstance(raw_json, dict) else (res if isinstance(res, dict) else {})
+    inner = data.get("res", data) if isinstance(data, dict) else {}
+    return inner if isinstance(inner, dict) else {}
+
+
+def _format_paddle_poly(poly_raw: Any) -> list[list[float]]:
+    pts = poly_raw.tolist() if hasattr(poly_raw, "tolist") else poly_raw
+    return [[round(float(pt[0]), 1), round(float(pt[1]), 1)] for pt in pts]
+
+
+def _first_attr(inner: dict[str, Any], res: Any, keys: tuple[str, ...]) -> Any:
+    for k in keys:
+        val = inner.get(k)
+        if val is not None:
+            return val
+        attr_val = getattr(res, k, None)
+        if attr_val is not None:
+            return attr_val
+    return ()
+
+
+def _collect_paddle_spans(res: Any) -> list[dict[str, Any]]:
+    inner = _extract_paddle_inner(res)
+    texts = _first_attr(inner, res, ("rec_texts",))
+    scores = _first_attr(inner, res, ("rec_scores",))
+    polys = _first_attr(inner, res, ("dt_polys", "rec_polys"))
+    spans: list[dict[str, Any]] = []
+    for i, txt in enumerate(texts):
+        if s_txt := str(txt).strip():
+            sc = float(scores[i]) if i < len(scores) else 0.0
+            poly = _format_paddle_poly(polys[i] if i < len(polys) else ())
+            spans.append({"text": s_txt, "confidence": round(sc, 4), "polygon": poly})
+    return spans
+
+
 def _parse_paddle_v3(results: list[Any]) -> list[dict[str, Any]]:
     spans: list[dict[str, Any]] = []
     for res in results:
-        data = (
-            res.json if hasattr(res, "json") and isinstance(res.json, dict) else (res if isinstance(res, dict) else {})
-        )
-        inner = data.get("res", data) if isinstance(data, dict) else {}
-        texts = inner.get("rec_texts") or getattr(res, "rec_texts", None) or []
-        scores = inner.get("rec_scores") or getattr(res, "rec_scores", None) or []
-        polys = inner.get("dt_polys") or inner.get("rec_polys") or getattr(res, "dt_polys", None) or []
-        for i, txt in enumerate(texts):
-            s_txt = str(txt).strip()
-            if not s_txt:
-                continue
-            sc = float(scores[i]) if i < len(scores) else 0.0
-            poly_raw = polys[i] if i < len(polys) else []
-            pts = poly_raw.tolist() if hasattr(poly_raw, "tolist") else poly_raw
-            poly = [[round(float(pt[0]), 1), round(float(pt[1]), 1)] for pt in pts]
-            spans.append({"text": s_txt, "confidence": round(sc, 4), "polygon": poly})
+        spans.extend(_collect_paddle_spans(res))
     return spans
 
 

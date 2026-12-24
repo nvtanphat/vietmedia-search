@@ -37,37 +37,23 @@ class VisionGridSpec:
         return max(1, (gw * gh) // max(1, self.merge_area))
 
 
+def _read_grid_attrs(obj: Any, merge_attr: str, cur: tuple[int, int, int]) -> tuple[int, int, int]:
+    if obj is None:
+        return cur
+    ps = getattr(obj, "patch_size", None) or cur[0]
+    ms = getattr(obj, merge_attr, None) or getattr(obj, "spatial_merge_size", None) or getattr(obj, "merge_size", None)
+    tp = getattr(obj, "temporal_patch_size", None) or cur[2]
+    return int(ps), int(ms or cur[1]), int(tp)
+
+
 def resolve_vision_grid_spec(processor: Any = None, model_config: Any = None) -> VisionGridSpec:
     """Read patch_size, spatial_merge_size, and temporal_patch_size from processor or model config."""
-    patch_size = DEFAULT_QWEN3_VL_PATCH_SIZE
-    merge_size = DEFAULT_QWEN3_VL_MERGE_SIZE
-    temporal = 2
-
-    img_proc = getattr(processor, "image_processor", None) if processor is not None else None
-    if img_proc is not None:
-        ps = getattr(img_proc, "patch_size", None)
-        ms = getattr(img_proc, "merge_size", None) or getattr(img_proc, "spatial_merge_size", None)
-        tp = getattr(img_proc, "temporal_patch_size", None)
-        if ps:
-            patch_size = int(ps)
-        if ms:
-            merge_size = int(ms)
-        if tp:
-            temporal = int(tp)
-
-    vc = getattr(model_config, "vision_config", None) if model_config is not None else None
-    if vc is not None:
-        ps = getattr(vc, "patch_size", None)
-        ms = getattr(vc, "spatial_merge_size", None) or getattr(vc, "merge_size", None)
-        tp = getattr(vc, "temporal_patch_size", None)
-        if ps:
-            patch_size = int(ps)
-        if ms:
-            merge_size = int(ms)
-        if tp:
-            temporal = int(tp)
-
-    return VisionGridSpec(patch_size=patch_size, spatial_merge_size=merge_size, temporal_patch_size=temporal)
+    cur = (DEFAULT_QWEN3_VL_PATCH_SIZE, DEFAULT_QWEN3_VL_MERGE_SIZE, 2)
+    cur = _read_grid_attrs(getattr(processor, "image_processor", None) if processor else None, "merge_size", cur)
+    cur = _read_grid_attrs(
+        getattr(model_config, "vision_config", None) if model_config else None, "spatial_merge_size", cur
+    )
+    return VisionGridSpec(patch_size=cur[0], spatial_merge_size=cur[1], temporal_patch_size=cur[2])
 
 
 def compute_visual_tokens_from_grid(image_grid_thw: Any, spatial_merge_size: int = DEFAULT_QWEN3_VL_MERGE_SIZE) -> int:
@@ -93,6 +79,42 @@ def resize_image_max_side(img: Any, max_side: int = 768) -> Any:
     return img.resize((max(1, int(w * scale)), max(1, int(h * scale))))
 
 
+def _compute_pixel_targets(
+    n: int,
+    total_pixel_budget: int,
+    min_px: int,
+    max_px: int,
+    patch_multiple: int,
+    weights: list[float] | None,
+) -> list[int]:
+    if weights is not None and len(weights) == n and sum(max(0.0, float(w)) for w in weights) > 0.0:
+        pos_w = [max(0.05, float(w)) for w in weights]
+        w_sum = sum(pos_w)
+        targets = [min(max_px, max(min_px, int(total_pixel_budget * (w / w_sum)))) for w in pos_w]
+    else:
+        targets = [min(max_px, max(min_px, total_pixel_budget // n))] * n
+    tot_px = sum(targets)
+    if tot_px > total_pixel_budget:
+        scale_b = total_pixel_budget / tot_px
+        floor_px = patch_multiple * patch_multiple
+        targets = [max(floor_px, int(b * scale_b)) for b in targets]
+    return targets
+
+
+def _snap_size_to_grid(w: int, h: int, target_px: int, patch_multiple: int) -> tuple[int, int]:
+    w, h = max(1, int(w)), max(1, int(h))
+    area = w * h
+    scale = 1.0 if area <= target_px else (target_px / area) ** 0.5
+    tw = max(patch_multiple, int(round((w * scale) / patch_multiple)) * patch_multiple)
+    th = max(patch_multiple, int(round((h * scale) / patch_multiple)) * patch_multiple)
+    while tw * th > target_px and max(tw, th) > patch_multiple:
+        if tw >= th and tw > patch_multiple:
+            tw -= patch_multiple
+        else:
+            th -= patch_multiple
+    return tw, th
+
+
 def allocate_dynamic_image_sizes(
     image_sizes: list[tuple[int, int]],
     total_pixel_budget: int = 1_200_000,
@@ -101,54 +123,18 @@ def allocate_dynamic_image_sizes(
     patch_multiple: int = DEFAULT_QWEN3_VL_FACTOR,
     weights: list[float] | None = None,
 ) -> list[tuple[int, int]]:
-    """Allocate deterministic, aspect-ratio-preserving (width, height) targets under a shared pixel budget.
-
-    Snaps dimensions to multiples of the model's true `patch_size * spatial_merge_size` grid (32px
-    for Qwen3-VL-8B-Instruct). Optional positive `weights` enable evidence-aware allocation (V2)
-    at an identical total pixel/visual-token budget.
-    """
+    """Allocate deterministic, aspect-ratio-preserving (width, height) targets under a shared pixel budget."""
     if not image_sizes:
         raise ValueError("image_sizes must be non-empty")
     if total_pixel_budget <= 0 or patch_multiple <= 0:
         raise ValueError("total_pixel_budget and patch_multiple must be positive")
-    n = len(image_sizes)
     min_px = max(patch_multiple * patch_multiple, int(per_image_min_pixels))
     max_px = max(min_px, int(per_image_max_pixels))
-
-    if weights is not None and len(weights) == n and sum(max(0.0, float(w)) for w in weights) > 0.0:
-        pos_w = [max(0.05, float(w)) for w in weights]
-        w_sum = sum(pos_w)
-        raw_budgets = [total_pixel_budget * (w / w_sum) for w in pos_w]
-        targets_px = [min(max_px, max(min_px, int(b))) for b in raw_budgets]
-    else:
-        uniform = min(max_px, max(min_px, total_pixel_budget // n))
-        targets_px = [uniform] * n
-
-    # Enforce hard total_pixel_budget ceiling strictly across all images.
-    tot_px = sum(targets_px)
-    if tot_px > total_pixel_budget:
-        scale_b = total_pixel_budget / tot_px
-        floor_px = patch_multiple * patch_multiple
-        targets_px = [max(floor_px, int(b * scale_b)) for b in targets_px]
-
-    out: list[tuple[int, int]] = []
-    for (w, h), target_px in zip(image_sizes, targets_px, strict=True):
-        w = max(1, int(w))
-        h = max(1, int(h))
-        area = w * h
-        scale = 1.0 if area <= target_px else (target_px / area) ** 0.5
-        tw = max(patch_multiple, int(round((w * scale) / patch_multiple)) * patch_multiple)
-        th = max(patch_multiple, int(round((h * scale) / patch_multiple)) * patch_multiple)
-        # Snap down if rounding pushed image above its allocated pixel budget.
-        while tw * th > target_px and max(tw, th) > patch_multiple:
-            if tw >= th and tw > patch_multiple:
-                tw -= patch_multiple
-            elif th > patch_multiple:
-                th -= patch_multiple
-            else:
-                break
-        out.append((tw, th))
-    return out
+    targets_px = _compute_pixel_targets(len(image_sizes), total_pixel_budget, min_px, max_px, patch_multiple, weights)
+    return [
+        _snap_size_to_grid(w, h, target_px, patch_multiple)
+        for (w, h), target_px in zip(image_sizes, targets_px, strict=True)
+    ]
 
 
 def resize_images_dynamic(

@@ -12,9 +12,11 @@ from pathlib import Path
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from src.vietmedia.config import SchedulerPolicyConfig
 from src.vietmedia.serving.runtime import ServingSettings
 
 _SERVING_DEFAULTS = ServingSettings()
+_SCHEDULER_DEFAULTS = SchedulerPolicyConfig()
 
 
 class Settings(BaseSettings):
@@ -60,12 +62,12 @@ class Settings(BaseSettings):
     ai_service_url: str = _SERVING_DEFAULTS.ai_service_url
     ai_service_token: str = _SERVING_DEFAULTS.ai_service_token
     ai_device: str = _SERVING_DEFAULTS.ai_device
-    ai_inference_timeout_s: float = Field(default=_SERVING_DEFAULTS.ai_inference_timeout_s, gt=0.0)
-    ai_gpu_concurrency: int = Field(default=_SERVING_DEFAULTS.ai_gpu_concurrency, ge=1, le=8)
-    ai_queue_max_size: int = Field(default=_SERVING_DEFAULTS.ai_queue_max_size, ge=0, le=256)
+    ai_inference_timeout_s: float = Field(default=_SCHEDULER_DEFAULTS.inference_timeout_s, gt=0.0)
+    ai_gpu_concurrency: int = Field(default=_SCHEDULER_DEFAULTS.max_concurrency, ge=1, le=8)
+    ai_queue_max_size: int = Field(default=_SCHEDULER_DEFAULTS.max_queue, ge=0, le=256)
     ai_scheduler_policy: str = _SERVING_DEFAULTS.ai_scheduler_policy
     ai_anti_starvation_max_retrieval: int = Field(
-        default=_SERVING_DEFAULTS.ai_anti_starvation_max_retrieval, ge=1, le=64
+        default=_SCHEDULER_DEFAULTS.anti_starvation_max_retrieval, ge=1, le=64
     )
     ai_verify_adapter_files: bool = _SERVING_DEFAULTS.ai_verify_adapter_files
     ai_enable_local_load: bool = _SERVING_DEFAULTS.ai_enable_local_load

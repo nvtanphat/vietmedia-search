@@ -21,41 +21,7 @@ from src.vietmedia.serving.client import build_runtime
 logger = logging.getLogger("vietmedia.api")
 
 
-def create_app(
-    settings: Settings | None = None,
-    *,
-    db_engine: Any = None,
-    store: Any = None,
-    qdrant: Any = None,
-    runtime: Any = None,
-    skip_runtime_init: bool = False,
-) -> FastAPI:
-    cfg = settings or get_settings()
-
-    @asynccontextmanager
-    async def lifespan(app: FastAPI):
-        yield
-        if app.state.runtime is not None and hasattr(app.state.runtime, "shutdown"):
-            app.state.runtime.shutdown()
-
-    app = FastAPI(
-        title="VietMedia Search API",
-        version="2.1.0",
-        description="Vietnamese multimodal media retrieval and grounded infographic QA API.",
-        lifespan=lifespan,
-    )
-    app.state.settings = cfg
-    app.state.db_engine = db_engine or create_db_engine(cfg.database_url)
-    app.state.store = store or ObjectStore(cfg)
-    app.state.qdrant = qdrant or QdrantStore(cfg)
-    app.state.metrics = {"requests_total": 0, "errors_total": 0}
-    if runtime is not None:
-        app.state.runtime = runtime
-    elif skip_runtime_init:
-        app.state.runtime = None
-    else:
-        app.state.runtime = build_runtime(cfg)
-
+def _attach_middleware(app: FastAPI, cfg: Settings) -> None:
     app.add_middleware(
         CORSMiddleware,
         allow_origins=cfg.cors_origin_list(),
@@ -87,13 +53,39 @@ def create_app(
         )
         return response
 
-    app.include_router(health.router)
-    app.include_router(auth.router)
-    app.include_router(workspaces.router)
-    app.include_router(assets.router)
-    app.include_router(jobs.router)
-    app.include_router(search.router)
-    app.include_router(qa.router)
+
+def create_app(
+    settings: Settings | None = None,
+    *,
+    db_engine: Any = None,
+    store: Any = None,
+    qdrant: Any = None,
+    runtime: Any = None,
+    skip_runtime_init: bool = False,
+) -> FastAPI:
+    cfg = settings or get_settings()
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        yield
+        if app.state.runtime is not None and hasattr(app.state.runtime, "shutdown"):
+            app.state.runtime.shutdown()
+
+    app = FastAPI(
+        title="VietMedia Search API",
+        version="2.1.0",
+        description="Vietnamese multimodal media retrieval and grounded infographic QA API.",
+        lifespan=lifespan,
+    )
+    app.state.settings = cfg
+    app.state.db_engine = db_engine or create_db_engine(cfg.database_url)
+    app.state.store = store or ObjectStore(cfg)
+    app.state.qdrant = qdrant or QdrantStore(cfg)
+    app.state.metrics = {"requests_total": 0, "errors_total": 0}
+    app.state.runtime = runtime if runtime is not None else (None if skip_runtime_init else build_runtime(cfg))
+    _attach_middleware(app, cfg)
+    for router in (health.router, auth.router, workspaces.router, assets.router, jobs.router, search.router, qa.router):
+        app.include_router(router)
     return app
 
 

@@ -60,37 +60,33 @@ def build_evidence_extract_prompt(question_vi: str, evidence_ids: list[str]) -> 
     )
 
 
-def parse_evidence_extraction(raw_text: str, evidence_ids: list[str]) -> dict[str, Any]:
-    """Parse joint per-image notes, classify relevant vs distractor IDs, and extract optional EXPR."""
-    valid_set = set(evidence_ids)
+def _parse_ev_notes(raw_text: str, valid_set: set[str]) -> tuple[dict[str, str], str | None]:
     notes: dict[str, str] = {}
     expr: str | None = None
     for line in str(raw_text or "").splitlines():
-        s = line.strip()
-        if not s:
+        if not (s := line.strip()):
             continue
-        m_expr = re.match(r"^(?:EXPR|BIỂU THỨC)\s*:\s*(.+)$", s, flags=re.IGNORECASE)
-        if m_expr:
+        if m_expr := re.match(r"^(?:EXPR|BIỂU THỨC)\s*:\s*(.+)$", s, flags=re.IGNORECASE):
             expr = m_expr.group(1).strip().strip("`")
-            continue
-        m_ev = re.match(r"^\[?(ev_\d+)\]?\s*:\s*(.+)$", s, flags=re.IGNORECASE)
-        if m_ev and m_ev.group(1).lower() in valid_set:
+        elif (m_ev := re.match(r"^\[?(ev_\d+)\]?\s*:\s*(.+)$", s, flags=re.IGNORECASE)) and m_ev.group(
+            1
+        ).lower() in valid_set:
             notes[m_ev.group(1).lower()] = m_ev.group(2).strip()
+    return notes, expr
 
+
+def parse_evidence_extraction(raw_text: str, evidence_ids: list[str]) -> dict[str, Any]:
+    """Parse joint per-image notes, classify relevant vs distractor IDs, and extract optional EXPR."""
+    notes, expr = _parse_ev_notes(raw_text, set(evidence_ids))
     absent_tokens = ("không có", "khong co", "không liên quan", "n/a", "none")
-    relevant_ids: list[str] = []
-    dropped_distractors: list[str] = []
+    relevant_ids, dropped_distractors = [], []
     for eid in evidence_ids:
         note = notes.get(eid)
-        if note is None:
-            relevant_ids.append(eid)
-            continue
-        nlow = norm_vi(note)
-        if nlow in absent_tokens or nlow.startswith("không có"):
+        nlow = norm_vi(note) if note is not None else ""
+        if note is not None and (nlow in absent_tokens or nlow.startswith("không có")):
             dropped_distractors.append(eid)
         else:
             relevant_ids.append(eid)
-
     return {
         "notes": notes,
         "relevant_ids": relevant_ids,
@@ -101,19 +97,28 @@ def parse_evidence_extraction(raw_text: str, evidence_ids: list[str]) -> dict[st
     }
 
 
+def _eval_binop(node: ast.BinOp) -> float:
+    left, right = _eval_ast_node(node.left), _eval_ast_node(node.right)
+    if isinstance(node.op, ast.Div) and abs(right) < 1e-12:
+        raise ZeroDivisionError("division by zero")
+    return float(_SAFE_BINOPS[type(node.op)](left, right))
+
+
 def _eval_ast_node(node: ast.AST) -> float:
     if isinstance(node, ast.Expression):
         return _eval_ast_node(node.body)
-    if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)) and not isinstance(node.value, bool):
+    if isinstance(node, ast.Constant) and not isinstance(node.value, bool) and isinstance(node.value, (int, float)):
         return float(node.value)
     if isinstance(node, ast.UnaryOp) and type(node.op) in _SAFE_UNARYOPS:
         return float(_SAFE_UNARYOPS[type(node.op)](_eval_ast_node(node.operand)))
     if isinstance(node, ast.BinOp) and type(node.op) in _SAFE_BINOPS:
-        left, right = _eval_ast_node(node.left), _eval_ast_node(node.right)
-        if isinstance(node.op, ast.Div) and abs(right) < 1e-12:
-            raise ZeroDivisionError("division by zero")
-        return float(_SAFE_BINOPS[type(node.op)](left, right))
+        return _eval_binop(node)
     raise ValueError(f"Disallowed AST node: {type(node).__name__}")
+
+
+def _operands_grounded(operands: list[str], source_text: str) -> bool:
+    src_nums = canonical_num_set(source_text)
+    return all(op in src_nums or (op.lstrip("0") or "0") in src_nums for op in operands)
 
 
 def safe_eval_arithmetic(expr: str, source_text: str) -> str | None:
@@ -124,10 +129,7 @@ def safe_eval_arithmetic(expr: str, source_text: str) -> str | None:
     if not re.fullmatch(r"[0-9+\-*/().\s]+", clean):
         return None
     operands = DIGIT_RE.findall(clean)
-    if len(operands) < 2:
-        return None
-    src_nums = canonical_num_set(source_text)
-    if any(op not in src_nums and (op.lstrip("0") or "0") not in src_nums for op in operands):
+    if len(operands) < 2 or not _operands_grounded(operands, source_text):
         return None
     try:
         val = _eval_ast_node(ast.parse(clean, mode="eval"))

@@ -108,6 +108,14 @@ class SiglipRetrievalEncoder:
         imgs = [Image.open(p).convert("RGB") for p in image_paths]
         return self.encode_pil_images(imgs, batch_size=batch_size)
 
+    def _build_text_kwargs(self, padding: str | bool | None, max_length: int | None) -> dict[str, Any]:
+        pad = self.config.padding if padding is None else padding
+        ml = self.config.max_length if max_length is None else max_length
+        kwargs: dict[str, Any] = {"padding": pad, "truncation": True, "return_tensors": "pt"}
+        if pad == "max_length":
+            kwargs["max_length"] = ml
+        return kwargs
+
     def encode_texts(
         self,
         texts: list[str],
@@ -120,16 +128,10 @@ class SiglipRetrievalEncoder:
             raise RuntimeError("Call load() before encode_texts()")
         import torch
 
-        pad = self.config.padding if padding is None else padding
-        ml = self.config.max_length if max_length is None else max_length
         lc = self.config.lowercase if lowercase is None else lowercase
         bs = (batch_size or self.config.batch_size) * 2
         proc_texts = [normalize_query_vi(t, lowercase=lc) for t in texts]
-
-        kwargs: dict[str, Any] = {"padding": pad, "truncation": True, "return_tensors": "pt"}
-        if pad == "max_length":
-            kwargs["max_length"] = ml
-
+        kwargs = self._build_text_kwargs(padding, max_length)
         chunks = []
         for i in range(0, len(proc_texts), bs):
             with torch.inference_mode():

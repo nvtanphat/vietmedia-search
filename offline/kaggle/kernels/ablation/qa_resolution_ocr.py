@@ -7,7 +7,6 @@ Zero ground-truth leakage: OCR is extracted strictly from raw dev_60 images.
 from __future__ import annotations
 
 import os
-import platform
 import subprocess
 import sys
 import time
@@ -21,6 +20,7 @@ from offline.evaluation.qa_metrics import (
     compute_paper_anls,
     compute_token_f1,
 )
+from offline.evaluation.validation.rag.diag_outputs import write_diagnostic_outputs
 from offline.training.qlora import (
     collect_per_device_vram,
     extract_canonical_qa_pair,
@@ -79,6 +79,88 @@ def _summarize(rows: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
+def _run_ocr_only_cell(adapter: Qwen3VLAdapter, q_text: str, evidence: list[EvidenceItem], torch_mod: Any) -> Any:
+    prompt = f"Trả lời ngắn gọn bằng tiếng Việt chỉ dựa trên OCR được cung cấp.\n{q_text}"
+    t0 = time.perf_counter()
+    inputs = adapter.processor.apply_chat_template(
+        [{"role": "user", "content": [{"type": "text", "text": prompt}]}],
+        tokenize=True,
+        add_generation_prompt=True,
+        return_dict=True,
+        return_tensors="pt",
+    ).to(adapter.model.device)
+    with torch_mod.inference_mode():
+        gen = adapter.model.generate(**inputs, max_new_tokens=adapter.config.max_new_tokens, do_sample=False)
+    raw_text = adapter.processor.batch_decode(
+        [o[len(i) :] for i, o in zip(inputs["input_ids"], gen)], skip_special_tokens=True
+    )[0]
+    return wrap_direct_answer_as_grounded_response(
+        raw_text, evidence, qa_mode="QA-S", latency_ms=(time.perf_counter() - t0) * 1000.0
+    )
+
+
+def _answer_item_with_mode(
+    adapter: Qwen3VLAdapter,
+    data_root: Path,
+    img_refs: list[str],
+    question_vi: str,
+    evidence: list[EvidenceItem],
+    ocr_by_ref: dict[str, str] | None,
+    include_images: bool,
+    torch_mod: Any,
+) -> Any:
+    from PIL import Image
+
+    if include_images and ocr_by_ref is None:
+        imgs = [Image.open(resolve_image_path(data_root, r)).convert("RGB") for r in img_refs]
+        return adapter.answer(question_vi, imgs, evidence, qa_mode="QA-S")
+    ocr_blocks = [ocr_by_ref[r] for r in img_refs if ocr_by_ref and ocr_by_ref.get(r)]
+    q_text = f"OCR trích xuất theo từng ảnh:\n{chr(10).join(ocr_blocks) or '(không có OCR trích xuất)'}\n\nCâu hỏi: {question_vi}"
+    if not include_images:
+        return _run_ocr_only_cell(adapter, q_text, evidence, torch_mod)
+    imgs = [Image.open(resolve_image_path(data_root, r)).convert("RGB") for r in img_refs]
+    return adapter.answer(q_text, imgs, evidence, qa_mode="QA-S")
+
+
+def _eval_single_item(
+    adapter: Qwen3VLAdapter,
+    data_root: Path,
+    item: dict[str, Any],
+    ocr_by_ref: dict[str, str] | None,
+    include_images: bool,
+    torch_mod: Any,
+) -> dict[str, Any]:
+    img_refs, question_vi, gt = extract_canonical_qa_pair(item)
+    evidence = [
+        EvidenceItem(
+            evidence_id=f"ev_{i}",
+            source_image_id=ref,
+            media_type="image",
+            ocr_text=(ocr_by_ref.get(ref) if ocr_by_ref else None),
+        )
+        for i, ref in enumerate(img_refs)
+    ]
+    resp = _answer_item_with_mode(
+        adapter, data_root, img_refs, question_vi, evidence, ocr_by_ref, include_images, torch_mod
+    )
+    ref_valid = bool(resp.grounding_audit.citation_reference_valid)
+    return {
+        "question_id": item["question_id"],
+        "kind": item.get("kind") or ("single" if len(img_refs) == 1 else "multi"),
+        "status": resp.status,
+        "ground_truth": gt,
+        "pred_answer": resp.answer_vi,
+        "anls": round(compute_anls(resp.answer_vi, gt), 4),
+        "paper_anls": round(compute_paper_anls(resp.answer_vi, gt), 4),
+        "token_f1": round(compute_token_f1(resp.answer_vi, gt), 4),
+        "exact_match": round(compute_exact_match(resp.answer_vi, gt), 4),
+        "schema_valid": resp.status in ("answered", "insufficient_evidence") and resp.validation_error is None,
+        "citation_reference_valid": ref_valid,
+        "citation_ref_valid": ref_valid,
+        "latency_ms": round(resp.latency_ms, 1),
+    }
+
+
 def _eval_with_adapter(
     adapter: Qwen3VLAdapter,
     data_root: Path,
@@ -88,70 +170,9 @@ def _eval_with_adapter(
     include_images: bool = True,
 ) -> dict[str, Any]:
     import torch
-    from PIL import Image
 
-    rows_out: list[dict[str, Any]] = []
-    for item in dev_rows:
-        img_refs, question_vi, gt = extract_canonical_qa_pair(item)
-        evidence = [
-            EvidenceItem(
-                evidence_id=f"ev_{i}",
-                source_image_id=ref,
-                media_type="image",
-                ocr_text=(ocr_by_ref.get(ref) if ocr_by_ref else None),
-            )
-            for i, ref in enumerate(img_refs)
-        ]
-        if include_images and ocr_by_ref is None:
-            images = [Image.open(resolve_image_path(data_root, ref)).convert("RGB") for ref in img_refs]
-            resp = adapter.answer(question_vi, images, evidence, qa_mode="QA-S")
-        else:
-            ocr_blocks = [ocr_by_ref.get(ref, "") for ref in img_refs if ocr_by_ref and ocr_by_ref.get(ref)]
-            ocr_text = "\n".join(ocr_blocks) if ocr_blocks else "(không có OCR trích xuất)"
-            q_text = f"OCR trích xuất theo từng ảnh:\n{ocr_text}\n\nCâu hỏi: {question_vi}"
-            if include_images:
-                images = [Image.open(resolve_image_path(data_root, ref)).convert("RGB") for ref in img_refs]
-                resp = adapter.answer(q_text, images, evidence, qa_mode="QA-S")
-            else:
-                prompt = f"Trả lời ngắn gọn bằng tiếng Việt chỉ dựa trên OCR được cung cấp.\n{q_text}"
-                messages = [{"role": "user", "content": [{"type": "text", "text": prompt}]}]
-                t0 = time.perf_counter()
-                inputs = adapter.processor.apply_chat_template(
-                    messages, tokenize=True, add_generation_prompt=True, return_dict=True, return_tensors="pt"
-                )
-                inputs = {k: v.to(adapter.model.device) if hasattr(v, "to") else v for k, v in inputs.items()}
-                with torch.inference_mode():
-                    gen = adapter.model.generate(
-                        **inputs, max_new_tokens=adapter.config.max_new_tokens, do_sample=False
-                    )
-                trimmed = [o[len(i) :] for i, o in zip(inputs["input_ids"], gen)]
-                raw_text = adapter.processor.batch_decode(trimmed, skip_special_tokens=True)[0]
-                latency_ms = (time.perf_counter() - t0) * 1000.0
-                resp = wrap_direct_answer_as_grounded_response(
-                    raw_text, evidence, qa_mode="QA-S", latency_ms=latency_ms
-                )
-
-        rows_out.append(
-            {
-                "question_id": item["question_id"],
-                "kind": item.get("kind") or ("single" if len(img_refs) == 1 else "multi"),
-                "status": resp.status,
-                "ground_truth": gt,
-                "pred_answer": resp.answer_vi,
-                "anls": round(compute_anls(resp.answer_vi, gt), 4),
-                "paper_anls": round(compute_paper_anls(resp.answer_vi, gt), 4),
-                "token_f1": round(compute_token_f1(resp.answer_vi, gt), 4),
-                "exact_match": round(compute_exact_match(resp.answer_vi, gt), 4),
-                "schema_valid": resp.status in ("answered", "insufficient_evidence") and resp.validation_error is None,
-                "citation_reference_valid": bool(resp.grounding_audit.citation_reference_valid),
-                "citation_ref_valid": bool(resp.grounding_audit.citation_reference_valid),
-                "latency_ms": round(resp.latency_ms, 1),
-            }
-        )
-
-    single = [r for r in rows_out if r["kind"] == "single"]
-    multi = [r for r in rows_out if r["kind"] == "multi"]
-    print(f"[{mode_name}] overall={_summarize(rows_out)}", flush=True)
+    rows_out = [_eval_single_item(adapter, data_root, item, ocr_by_ref, include_images, torch) for item in dev_rows]
+    single, multi = [r for r in rows_out if r["kind"] == "single"], [r for r in rows_out if r["kind"] == "multi"]
     return {
         "mode": mode_name,
         "overall": _summarize(rows_out),
@@ -161,47 +182,30 @@ def _eval_with_adapter(
     }
 
 
-def main() -> None:
-    run_id = os.environ["VMS_RUN_ID"]
-    stage = os.environ.get("VMS_STAGE", "nb05-qa-qlora")
-    source_sha = os.environ["VMS_SOURCE_SHA256"]
-    out = Path(os.environ["VMS_OUTPUT_DIR"])
-    out.mkdir(parents=True, exist_ok=True)
-
-    _install_deps()
+def _extract_dev60_ocr(
+    data_root: Path, dev_rows: list[dict[str, Any]], out: Path, torch_mod: Any
+) -> tuple[dict[str, str], float, str]:
     import easyocr
-    import torch
 
-    corpus_marker = _find_by_marker("dev_60.jsonl")
-    data_root = corpus_marker.parent
-    dev_rows = load_jsonl(corpus_marker)
-    e1_adapter_path = _find_by_marker("adapter_model.safetensors", expected_sha=E1_SHA256)
-    e2_adapter_path = _find_by_marker("adapter_model.safetensors", expected_sha=E2_SHA256)
-    print(f"Located E1={e1_adapter_path} E2={e2_adapter_path} dev_rows={len(dev_rows)}", flush=True)
-
-    # 1. Extract real Vietnamese OCR strictly from raw dev_60 images (zero GT leakage).
     unique_refs = sorted({ref for item in dev_rows for ref in item["image_paths"]})
-    t_ocr0 = time.perf_counter()
+    t0 = time.perf_counter()
     reader = easyocr.Reader(["vi", "en"], gpu=True, verbose=False)
     ocr_raw: dict[str, list[dict[str, Any]]] = {}
     ocr_by_ref: dict[str, str] = {}
     for ref in unique_refs:
-        img_path = resolve_image_path(data_root, ref)
-        raw = reader.readtext(str(img_path), detail=1)
         spans = [
             {
                 "polygon": [[float(pt[0]), float(pt[1])] for pt in box],
                 "text": str(txt),
                 "confidence": round(float(conf), 4),
             }
-            for box, txt, conf in raw
+            for box, txt, conf in reader.readtext(str(resolve_image_path(data_root, ref)), detail=1)
         ]
         ocr_raw[ref] = spans
         ocr_by_ref[ref] = format_ocr_context(spans, source_image_id=ref, min_confidence=0.35, max_chars=900)
-    ocr_time_s = round(time.perf_counter() - t_ocr0, 2)
+    ocr_time_s = round(time.perf_counter() - t0, 2)
     del reader
-    torch.cuda.empty_cache()
-
+    torch_mod.cuda.empty_cache()
     ocr_cache_path = out / "ocr_dev60_cache.json"
     write_json(
         ocr_cache_path,
@@ -213,120 +217,74 @@ def main() -> None:
             "spans": ocr_raw,
         },
     )
-    ocr_sha = sha256_file(ocr_cache_path)
-    print(f"OCR extracted for {len(unique_refs)} unique images in {ocr_time_s}s sha={ocr_sha[:16]}", flush=True)
+    return ocr_by_ref, ocr_time_s, sha256_file(ocr_cache_path)
 
-    # 2. Load E2 once via canonical QAConfig + Qwen3VLAdapter and verify production parity.
-    results: dict[str, Any] = {}
-    e2_cfg_dyn = QAConfig(
+
+def _mk_qa_cfg(adapter_path: Path, sha: str, *, dynamic_resolution: bool) -> QAConfig:
+    return QAConfig(
         model_revision=BASE_REV,
         processor_revision=BASE_REV,
         mode="qlora",
-        dynamic_resolution=True,
+        dynamic_resolution=dynamic_resolution,
         total_pixel_budget=1_200_000,
-        response_strategy="option_c_direct_wrapper",
-        adapter=LoRAAdapterSpec(path=str(e2_adapter_path), sha256=E2_SHA256, base_model_id="Qwen/Qwen3-VL-8B-Instruct"),
-    )
-    adapter = Qwen3VLAdapter(e2_cfg_dyn)
-    adapter.load()
-    results["E2_dyn_1.2M"] = _eval_with_adapter(adapter, data_root, dev_rows, "E2_dyn_1.2M")
-    results["D2_E2_ocr_only"] = _eval_with_adapter(
-        adapter, data_root, dev_rows, "D2_E2_ocr_only", ocr_by_ref=ocr_by_ref, include_images=False
-    )
-    results["D3_E2_dyn_plus_ocr"] = _eval_with_adapter(
-        adapter, data_root, dev_rows, "D3_E2_dyn_plus_ocr", ocr_by_ref=ocr_by_ref, include_images=True
-    )
-
-    adapter.config = QAConfig(
-        model_revision=BASE_REV,
-        processor_revision=BASE_REV,
-        mode="qlora",
-        dynamic_resolution=False,
         max_image_side=768,
         response_strategy="option_c_direct_wrapper",
-        adapter=LoRAAdapterSpec(path=str(e2_adapter_path), sha256=E2_SHA256, base_model_id="Qwen/Qwen3-VL-8B-Instruct"),
+        adapter=LoRAAdapterSpec(path=str(adapter_path), sha256=sha, base_model_id="Qwen/Qwen3-VL-8B-Instruct"),
     )
-    results["E2_fixed_768"] = _eval_with_adapter(adapter, data_root, dev_rows, "E2_fixed_768")
-    vram_e2 = collect_per_device_vram(torch)
-    adapter.unload()
-    torch.cuda.empty_cache()
 
-    # 3. Load E1 via canonical Qwen3VLAdapter for the remaining 2x2 cells.
-    e1_cfg_dyn = QAConfig(
-        model_revision=BASE_REV,
-        processor_revision=BASE_REV,
-        mode="qlora",
-        dynamic_resolution=True,
-        total_pixel_budget=1_200_000,
-        response_strategy="option_c_direct_wrapper",
-        adapter=LoRAAdapterSpec(path=str(e1_adapter_path), sha256=E1_SHA256, base_model_id="Qwen/Qwen3-VL-8B-Instruct"),
-    )
-    adapter_e1 = Qwen3VLAdapter(e1_cfg_dyn)
+
+def _run_2x2_diag_evals(
+    data_root: Path,
+    dev_rows: list[dict[str, Any]],
+    ocr_by_ref: dict[str, str],
+    e1_path: Path,
+    e2_path: Path,
+    torch_mod: Any,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    adapter = Qwen3VLAdapter(_mk_qa_cfg(e2_path, E2_SHA256, dynamic_resolution=True))
+    adapter.load()
+    results: dict[str, Any] = {
+        "E2_dyn_1.2M": _eval_with_adapter(adapter, data_root, dev_rows, "E2_dyn_1.2M"),
+        "D2_E2_ocr_only": _eval_with_adapter(
+            adapter, data_root, dev_rows, "D2_E2_ocr_only", ocr_by_ref=ocr_by_ref, include_images=False
+        ),
+        "D3_E2_dyn_plus_ocr": _eval_with_adapter(
+            adapter, data_root, dev_rows, "D3_E2_dyn_plus_ocr", ocr_by_ref=ocr_by_ref, include_images=True
+        ),
+    }
+    adapter.config = _mk_qa_cfg(e2_path, E2_SHA256, dynamic_resolution=False)
+    results["E2_fixed_768"] = _eval_with_adapter(adapter, data_root, dev_rows, "E2_fixed_768")
+    vram_e2 = collect_per_device_vram(torch_mod)
+    adapter.unload()
+    torch_mod.cuda.empty_cache()
+    adapter_e1 = Qwen3VLAdapter(_mk_qa_cfg(e1_path, E1_SHA256, dynamic_resolution=True))
     adapter_e1.load()
     results["E1_dyn_1.2M"] = _eval_with_adapter(adapter_e1, data_root, dev_rows, "E1_dyn_1.2M")
-    adapter_e1.config = QAConfig(
-        model_revision=BASE_REV,
-        processor_revision=BASE_REV,
-        mode="qlora",
-        dynamic_resolution=False,
-        max_image_side=768,
-        response_strategy="option_c_direct_wrapper",
-        adapter=LoRAAdapterSpec(path=str(e1_adapter_path), sha256=E1_SHA256, base_model_id="Qwen/Qwen3-VL-8B-Instruct"),
-    )
+    adapter_e1.config = _mk_qa_cfg(e1_path, E1_SHA256, dynamic_resolution=False)
     results["E1_fixed_768"] = _eval_with_adapter(adapter_e1, data_root, dev_rows, "E1_fixed_768")
+    return results, vram_e2
 
-    summary = {
-        "schema_version": 1,
-        "kind": "g3_diagnostic_2x2_and_ocr",
-        "stage": stage,
-        "run_id": run_id,
-        "core_sha256": os.environ.get("VMS_CORE_SHA256"),
-        "base_model_revision": BASE_REV,
-        "e1_adapter_sha256": E1_SHA256,
-        "e2_adapter_sha256": E2_SHA256,
-        "ocr_cache_sha256": ocr_sha,
-        "ocr_time_s": ocr_time_s,
-        "python": platform.python_version(),
-        "torch": torch.__version__,
-        "per_device_vram_e2": vram_e2,
-        "summary": {
-            k: {"overall": v["overall"], "single": v["single"], "multi": v["multi"]} for k, v in results.items()
-        },
-    }
-    rp = out / "diagnostic_report.json"
-    pp = out / "diagnostic_predictions.json"
-    cp = out / "diagnostic_summary.csv"
-    write_json(rp, summary)
-    write_json(pp, results)
-    lines = [
-        "mode,subset,count,ANLS,Token_F1,Exact_Match,schema_valid_rate,citation_ref_valid_rate,avg_latency_ms,p50_latency_ms,p95_latency_ms"
-    ]
-    for k, v in results.items():
-        for sub in ("overall", "single", "multi"):
-            m = v[sub]
-            lines.append(
-                f"{k},{sub},{m['count']},{m['ANLS']},{m['Token_F1']},{m['Exact_Match']},{m['schema_valid_rate']},{m['citation_ref_valid_rate']},{m['avg_latency_ms']},{m['p50_latency_ms']},{m['p95_latency_ms']}"
-            )
-    cp.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
-    write_json(
-        out / "manifest.json",
-        {
-            "schema_version": 1,
-            "kind": "g3_diagnostic_2x2_and_ocr",
-            "stage": stage,
-            "run_id": run_id,
-            "source_sha256": source_sha,
-            "files": {
-                "diagnostic_report.json": sha256_file(rp),
-                "diagnostic_predictions.json": sha256_file(pp),
-                "diagnostic_summary.csv": sha256_file(cp),
-                "ocr_dev60_cache.json": ocr_sha,
-            },
-        },
+def main() -> None:
+    run_id, stage, source_sha = (
+        os.environ["VMS_RUN_ID"],
+        os.environ.get("VMS_STAGE", "nb05-qa-qlora"),
+        os.environ["VMS_SOURCE_SHA256"],
     )
-    (out / "SUCCESS").write_text(run_id + "\n", encoding="utf-8")
-    print("G3 DIAGNOSTIC 2x2 + OCR COMPLETE", flush=True)
+    out = Path(os.environ["VMS_OUTPUT_DIR"])
+    out.mkdir(parents=True, exist_ok=True)
+    _install_deps()
+    import torch
+
+    corpus_marker = _find_by_marker("dev_60.jsonl")
+    data_root, dev_rows = corpus_marker.parent, load_jsonl(corpus_marker)
+    e1_path = _find_by_marker("adapter_model.safetensors", expected_sha=E1_SHA256)
+    e2_path = _find_by_marker("adapter_model.safetensors", expected_sha=E2_SHA256)
+    ocr_by_ref, ocr_time_s, ocr_sha = _extract_dev60_ocr(data_root, dev_rows, out, torch)
+    results, vram_e2 = _run_2x2_diag_evals(data_root, dev_rows, ocr_by_ref, e1_path, e2_path, torch)
+    write_diagnostic_outputs(
+        out, (run_id, stage, source_sha), BASE_REV, (E1_SHA256, E2_SHA256, ocr_sha), ocr_time_s, vram_e2, results, torch
+    )
 
 
 if __name__ == "__main__":

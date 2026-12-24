@@ -14,6 +14,7 @@ from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCAN_ROOTS = ("apps", "src", "offline")
+WEB_SRC_ROOT = "apps/web/src"
 EXCLUDE_DIRS = {
     ".git",
     "__pycache__",
@@ -51,7 +52,18 @@ def _cyclomatic_complexity(node: ast.AST) -> int:
     cc = 1
     for child in ast.walk(node):
         if isinstance(
-            child, (ast.If, ast.While, ast.For, ast.AsyncFor, ast.ExceptHandler, ast.With, ast.AsyncWith, ast.IfExp)
+            child,
+            (
+                ast.If,
+                ast.While,
+                ast.For,
+                ast.AsyncFor,
+                ast.ExceptHandler,
+                ast.With,
+                ast.AsyncWith,
+                ast.IfExp,
+                ast.Assert,
+            ),
         ):
             cc += 1
         elif isinstance(child, ast.BoolOp):
@@ -73,33 +85,53 @@ def _iter_python_files(root: Path) -> list[Path]:
     return files
 
 
+def _iter_web_files(root: Path) -> list[Path]:
+    base = root / WEB_SRC_ROOT
+    if not base.is_dir():
+        return []
+    out: list[Path] = []
+    for p in sorted(base.rglob("*")):
+        if (
+            p.is_file()
+            and p.suffix in (".ts", ".tsx")
+            and not p.name.endswith(".d.ts")
+            and not any(part in EXCLUDE_DIRS for part in p.parts)
+        ):
+            out.append(p)
+    return out
+
+
+def _imported_modules(node: ast.AST) -> list[str]:
+    if isinstance(node, ast.Import):
+        return [alias.name for alias in node.names]
+    if isinstance(node, ast.ImportFrom) and node.module:
+        return [node.module]
+    return []
+
+
 def _check_boundaries(rel: str, tree: ast.AST) -> list[str]:
     violations: list[str] = []
     in_src = rel.startswith("src/vietmedia/")
-    in_apps = rel.startswith("apps/")
-    if not (in_src or in_apps):
+    if not (in_src or rel.startswith("apps/")):
         return violations
     for node in ast.walk(tree):
-        names: list[str] = []
-        if isinstance(node, ast.Import):
-            names = [alias.name for alias in node.names]
-        elif isinstance(node, ast.ImportFrom) and node.module:
-            names = [node.module]
-        for mod in names:
+        for mod in _imported_modules(node):
+            ln = getattr(node, "lineno", 1)
             if mod == "offline" or mod.startswith("offline."):
-                violations.append(f"{rel}:{getattr(node, 'lineno', 1)} forbidden import '{mod}' from production")
+                violations.append(f"{rel}:{ln} forbidden import '{mod}' from production")
             if in_src and (mod == "apps" or mod.startswith("apps.")):
-                violations.append(f"{rel}:{getattr(node, 'lineno', 1)} forbidden import '{mod}' from src/vietmedia")
+                violations.append(f"{rel}:{ln} forbidden import '{mod}' from src/vietmedia")
     return violations
 
 
 def _scan_text_patterns(rel: str, text: str) -> list[str]:
     errors: list[str] = []
+    is_checker = rel == "offline/check_code_quality.py"
     for idx, line in enumerate(text.splitlines(), start=1):
         for label, pat in _SECRET_PATTERNS:
             if pat.search(line):
                 errors.append(f"secret pattern ({label}): {rel}:{idx}")
-        if rel != "offline/check_code_quality.py":
+        if not is_checker:
             for label, pat in _HARDCODE_PATTERNS:
                 if pat.search(line):
                     errors.append(f"hardcoding violation ({label}): {rel}:{idx}")
@@ -113,131 +145,133 @@ def _collect_duplicate_blocks(parsed: list[tuple[str, ast.AST]], window: int = 8
             if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 continue
             stmts = [ast.dump(s, include_attributes=False) for s in node.body]
-            if len(stmts) < window:
-                continue
-            for i in range(len(stmts) - window + 1):
+            for i in range(max(0, len(stmts) - window + 1)):
                 digest = hashlib.sha1("\n".join(stmts[i : i + window]).encode("utf-8")).hexdigest()[:16]
                 seen[digest].add(f"{rel}:{node.name}")
-    dups: list[str] = []
-    for locs in seen.values():
-        files = {loc.split(":", 1)[0] for loc in locs}
-        if len(files) >= 2:
-            dups.append(" <-> ".join(sorted(locs)[:3]))
+    dups = [
+        " <-> ".join(sorted(locs)[:3]) for locs in seen.values() if len({loc.split(":", 1)[0] for loc in locs}) >= 2
+    ]
     return sorted(set(dups))
+
+
+def _audit_python_file(
+    fp: Path,
+    root: Path,
+    *,
+    max_lines: int,
+    max_fn_lines: int,
+    max_cc: int,
+    folder_counts: dict[str, int],
+    parsed: list[tuple[str, ast.AST]],
+) -> list[str]:
+    errors: list[str] = []
+    rel = fp.relative_to(root).as_posix()
+    text = fp.read_text(encoding="utf-8")
+    n_lines = len(text.splitlines())
+    folder = fp.parent.relative_to(root).as_posix()
+    if fp.name != "__init__.py":
+        folder_counts[folder] = folder_counts.get(folder, 0) + 1
+    if _is_forbidden_name(fp):
+        errors.append(f"forbidden catch-all filename: {rel}")
+    if n_lines > max_lines:
+        errors.append(f"file exceeds {max_lines} lines ({n_lines}): {rel}")
+    errors.extend(_scan_text_patterns(rel, text))
+    tree = ast.parse(text, filename=rel)
+    parsed.append((rel, tree))
+    errors.extend(_check_boundaries(rel, tree))
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            cc = _cyclomatic_complexity(node)
+            fn_len = getattr(node, "end_lineno", node.lineno) - node.lineno + 1
+            if fn_len > max_fn_lines:
+                errors.append(f"function exceeds {max_fn_lines} lines ({fn_len}): {rel}:{node.lineno}:{node.name}")
+            if cc > max_cc:
+                errors.append(f"function exceeds CC cap {max_cc} (CC={cc}): {rel}:{node.lineno}:{node.name}")
+    return errors
+
+
+def _audit_web_files(root: Path, *, max_lines: int, folder_counts: dict[str, int]) -> tuple[int, list[str]]:
+    web_files = _iter_web_files(root)
+    errors: list[str] = []
+    for fp in web_files:
+        rel = fp.relative_to(root).as_posix()
+        text = fp.read_text(encoding="utf-8")
+        n_lines = len(text.splitlines())
+        folder = fp.parent.relative_to(root).as_posix()
+        folder_counts[folder] = folder_counts.get(folder, 0) + 1
+        if _is_forbidden_name(fp):
+            errors.append(f"forbidden catch-all filename: {rel}")
+        if n_lines > max_lines:
+            errors.append(f"file exceeds {max_lines} lines ({n_lines}): {rel}")
+        errors.extend(_scan_text_patterns(rel, text))
+    return len(web_files), errors
 
 
 def run_audit(
     root: Path = REPO_ROOT,
     *,
-    max_lines: int = 400,
-    prod_max_lines: int = 300,
-    warn_lines: int = 300,
+    max_lines: int = 300,
+    max_fn_lines: int = 40,
     max_folder_files: int = 12,
-    warn_cc: int = 10,
-    prod_max_cc: int = 28,
-    max_cc: int = 60,
+    max_cc: int = 10,
     dup_window: int = 8,
 ) -> dict[str, Any]:
-    """Scan Python source files and return hard violations and advisory metrics."""
-    files = _iter_python_files(root)
-    folder_counts: dict[str, int] = {}
-    hard_errors: list[str] = []
-    files_warn: list[dict[str, Any]] = []
-    cc_warn: list[dict[str, Any]] = []
-    parsed: list[tuple[str, ast.AST]] = []
-
-    for fp in files:
-        rel = fp.relative_to(root).as_posix()
-        is_prod = rel.startswith(("src/", "apps/"))
-        text = fp.read_text(encoding="utf-8")
-        n_lines = len(text.splitlines())
-        folder = fp.parent.relative_to(root).as_posix()
-        if fp.name != "__init__.py":
-            folder_counts[folder] = folder_counts.get(folder, 0) + 1
-
-        if _is_forbidden_name(fp):
-            hard_errors.append(f"forbidden catch-all filename: {rel}")
-        file_cap = prod_max_lines if is_prod else max_lines
-        if n_lines > file_cap:
-            hard_errors.append(f"file exceeds {file_cap} lines ({n_lines}): {rel}")
-        elif n_lines > warn_lines:
-            files_warn.append({"file": rel, "lines": n_lines})
-
-        hard_errors.extend(_scan_text_patterns(rel, text))
-        tree = ast.parse(text, filename=rel)
-        parsed.append((rel, tree))
-        hard_errors.extend(_check_boundaries(rel, tree))
-        fn_cap = prod_max_cc if is_prod else max_cc
-        for node in ast.walk(tree):
-            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                cc = _cyclomatic_complexity(node)
-                fn_len = getattr(node, "end_lineno", node.lineno) - node.lineno + 1
-                if cc > fn_cap:
-                    hard_errors.append(f"function exceeds CC cap {fn_cap} (CC={cc}): {rel}:{node.lineno}:{node.name}")
-                elif cc > warn_cc:
-                    cc_warn.append({"file": rel, "line": node.lineno, "function": node.name, "cc": cc, "lines": fn_len})
-
-    for folder, count in sorted(folder_counts.items()):
-        if count > max_folder_files:
-            hard_errors.append(f"folder exceeds {max_folder_files} source files ({count}): {folder}")
+    """Scan Python and TypeScript/TSX source files and enforce strict quality gates."""
+    py_files, folder_counts, hard_errors, parsed = _iter_python_files(root), {}, [], []
+    cfg = {"max_lines": max_lines, "max_fn_lines": max_fn_lines, "max_cc": max_cc}
+    for fp in py_files:
+        hard_errors.extend(_audit_python_file(fp, root, **cfg, folder_counts=folder_counts, parsed=parsed))
+    web_count, web_errors = _audit_web_files(root, max_lines=max_lines, folder_counts=folder_counts)
+    hard_errors.extend(web_errors)
+    hard_errors.extend(
+        f"folder exceeds {max_folder_files} source files ({count}): {folder}"
+        for folder, count in sorted(folder_counts.items())
+        if count > max_folder_files
+    )
     dup_blocks = _collect_duplicate_blocks(parsed, window=dup_window)
-    for dup in dup_blocks:
-        hard_errors.append(f"cross-file duplicate block (>={dup_window} stmts): {dup}")
-
-    files_warn.sort(key=lambda x: -x["lines"])
-    cc_warn.sort(key=lambda x: (-x["cc"], -x["lines"], x["file"]))
+    hard_errors.extend(f"cross-file duplicate block (>={dup_window} stmts): {dup}" for dup in dup_blocks)
     return {
-        "scanned_files": len(files),
+        "scanned_files": len(py_files) + web_count,
+        "scanned_python_files": len(py_files),
+        "scanned_web_files": web_count,
         "hard_error_count": len(hard_errors),
         "hard_errors": hard_errors,
         "duplicate_block_count": len(dup_blocks),
-        "files_over_warn_lines": files_warn,
-        "functions_over_warn_cc": cc_warn,
         "max_folder_files": max(folder_counts.values(), default=0),
     }
 
 
-def main(argv: list[str] | None = None) -> int:
+def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--json", action="store_true", help="Print full JSON report")
-    parser.add_argument("--max-lines", type=int, default=400)
-    parser.add_argument("--prod-max-lines", type=int, default=300)
-    parser.add_argument("--warn-lines", type=int, default=300)
+    parser.add_argument("--root", type=Path, default=REPO_ROOT)
+    parser.add_argument("--max-lines", type=int, default=300)
+    parser.add_argument("--max-fn-lines", type=int, default=40)
     parser.add_argument("--max-folder-files", type=int, default=12)
-    parser.add_argument("--warn-cc", type=int, default=10)
-    parser.add_argument("--prod-max-cc", type=int, default=28)
-    parser.add_argument("--max-cc", type=int, default=60)
-    parser.add_argument("--strict-cc", action="store_true")
-    parser.add_argument("--strict-lines", action="store_true")
-    args = parser.parse_args(argv)
+    parser.add_argument("--max-cc", type=int, default=10)
+    return parser
 
+
+def main(argv: list[str] | None = None) -> int:
+    args = _build_parser().parse_args(argv)
     rep = run_audit(
-        REPO_ROOT,
+        args.root,
         max_lines=args.max_lines,
-        prod_max_lines=args.prod_max_lines,
-        warn_lines=args.warn_lines,
+        max_fn_lines=args.max_fn_lines,
         max_folder_files=args.max_folder_files,
-        warn_cc=args.warn_cc,
-        prod_max_cc=args.prod_max_cc,
         max_cc=args.max_cc,
     )
     if args.json:
         print(json.dumps(rep, indent=2, ensure_ascii=False))
     else:
         print(
-            f"CODE_QUALITY scanned={rep['scanned_files']} hard_errors={rep['hard_error_count']} "
-            f"dups={rep['duplicate_block_count']} files_gt_{args.warn_lines}={len(rep['files_over_warn_lines'])} "
-            f"fns_cc_gt_{args.warn_cc}={len(rep['functions_over_warn_cc'])} "
-            f"max_folder_files={rep['max_folder_files']}"
+            f"CODE_QUALITY scanned={rep['scanned_files']} py={rep['scanned_python_files']} "
+            f"web={rep['scanned_web_files']} hard_errors={rep['hard_error_count']} "
+            f"dups={rep['duplicate_block_count']} max_folder_files={rep['max_folder_files']}"
         )
         for err in rep["hard_errors"]:
             print(f"ERROR: {err}", file=sys.stderr)
-    failed = rep["hard_error_count"] > 0
-    if args.strict_cc and rep["functions_over_warn_cc"]:
-        failed = True
-    if args.strict_lines and rep["files_over_warn_lines"]:
-        failed = True
-    return 1 if failed else 0
+    return 1 if rep["hard_error_count"] > 0 else 0
 
 
 if __name__ == "__main__":

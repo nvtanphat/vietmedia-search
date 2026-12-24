@@ -57,28 +57,34 @@ def _parse_fps(rate: str) -> float:
     return float(num) / float(den) if float(den) > 0 else 0.0
 
 
+def _extract_stream_fps(vstream: dict[str, Any] | None) -> float:
+    if not vstream:
+        return 0.0
+    rate = vstream.get("avg_frame_rate") or vstream.get("r_frame_rate") or "0/1"
+    return _parse_fps(str(rate))
+
+
+def _parse_ffprobe_info(info: dict[str, Any]) -> dict[str, Any]:
+    streams = info.get("streams") or []
+    vstream: dict[str, Any] = next((s for s in streams if s.get("codec_type") == "video"), {})
+    nb = str(vstream.get("nb_frames") or "")
+    fmt_dur = (info.get("format") or {}).get("duration")
+    dur_s = float(fmt_dur if fmt_dur is not None else vstream.get("duration", 0.0))
+    return {
+        "probe_backend": "ffprobe",
+        "fps": round(_extract_stream_fps(vstream or None), 4),
+        "duration_ms": int(round(dur_s * 1000.0)),
+        "frame_count": int(nb) if nb.isdigit() else 0,
+        "has_audio_stream": any(s.get("codec_type") == "audio" for s in streams),
+    }
+
+
 def _probe_with_ffprobe(ffprobe: str, media_path: Path) -> dict[str, Any] | None:
     cmd = [ffprobe, "-v", "error", "-print_format", "json", "-show_format", "-show_streams", str(media_path)]
     proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
     if proc.returncode != 0 or not proc.stdout.strip():
         return None
-    info = json.loads(proc.stdout)
-    streams = info.get("streams") or []
-    has_audio = any(s.get("codec_type") == "audio" for s in streams)
-    vstream = next((s for s in streams if s.get("codec_type") == "video"), None)
-    fps = _parse_fps(str(vstream.get("avg_frame_rate") or vstream.get("r_frame_rate") or "0/1")) if vstream else 0.0
-    nb = vstream.get("nb_frames") if vstream else None
-    frame_count = int(nb) if nb and str(nb).isdigit() else 0
-    dur_s = float((info.get("format") or {}).get("duration") or 0.0)
-    if dur_s <= 0.0 and vstream is not None and vstream.get("duration"):
-        dur_s = float(vstream["duration"])
-    return {
-        "probe_backend": "ffprobe",
-        "fps": round(fps, 4),
-        "duration_ms": int(round(dur_s * 1000.0)),
-        "frame_count": frame_count,
-        "has_audio_stream": has_audio,
-    }
+    return _parse_ffprobe_info(json.loads(proc.stdout))
 
 
 def probe_media_metadata(media_path: Path) -> dict[str, Any]:
@@ -126,6 +132,23 @@ def _resolve_end_ms(end: int, fps: float, timestamps_ms: list[int] | None) -> in
     return int(timestamps_ms[end])
 
 
+def _idx_to_ms(idx: int, fps: float, timestamps_ms: list[int] | None) -> int:
+    if timestamps_ms is not None:
+        return int(timestamps_ms[idx])
+    return int(round((idx / fps) * 1000.0))
+
+
+def _validate_keyframe_inputs(
+    frames: list[np.ndarray], fps: float, max_keyframes: int, timestamps_ms: list[int] | None
+) -> None:
+    if not frames or max_keyframes <= 0:
+        raise ValueError("frames must be non-empty and max_keyframes must be positive")
+    if timestamps_ms is not None and len(timestamps_ms) != len(frames):
+        raise ValueError("timestamps_ms length must match frames length")
+    if timestamps_ms is None and fps <= 0:
+        raise ValueError("fps must be positive")
+
+
 def select_adaptive_keyframes(
     frames: list[np.ndarray],
     fps: float = 1.0,
@@ -135,31 +158,20 @@ def select_adaptive_keyframes(
     timestamps_ms: list[int] | None = None,
 ) -> list[VideoSegment]:
     """Segment a video into shot-based VideoSegments with bounded adaptive keyframes."""
-    if not frames:
-        raise ValueError("frames must be non-empty")
-    if timestamps_ms is not None and len(timestamps_ms) != len(frames):
-        raise ValueError("timestamps_ms length must match frames length")
-    if timestamps_ms is None and fps <= 0:
-        raise ValueError("fps must be positive")
-    if max_keyframes <= 0:
-        raise ValueError("max_keyframes must be positive")
-
+    _validate_keyframe_inputs(frames, fps, max_keyframes, timestamps_ms)
     boundaries = detect_shot_boundaries(frames, threshold=threshold)
     segments: list[VideoSegment] = []
     for seg_idx, start in enumerate(boundaries):
         end = boundaries[seg_idx + 1] - 1 if seg_idx + 1 < len(boundaries) else len(frames) - 1
         mid = (start + end) // 2
-        start_ms = int(timestamps_ms[start]) if timestamps_ms is not None else int(round((start / fps) * 1000.0))
-        mid_ms = int(timestamps_ms[mid]) if timestamps_ms is not None else int(round((mid / fps) * 1000.0))
-        end_ms = _resolve_end_ms(end, fps, timestamps_ms)
         segments.append(
             VideoSegment(
                 segment_id=f"{clip_id}::seg{seg_idx}",
                 clip_id=clip_id,
-                start_ms=start_ms,
-                end_ms=end_ms,
+                start_ms=_idx_to_ms(start, fps, timestamps_ms),
+                end_ms=_resolve_end_ms(end, fps, timestamps_ms),
                 keyframe_indices=[mid],
-                keyframe_timestamps_ms=[mid_ms],
+                keyframe_timestamps_ms=[_idx_to_ms(mid, fps, timestamps_ms)],
             )
         )
     if len(segments) > max_keyframes:

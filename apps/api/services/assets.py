@@ -18,13 +18,7 @@ from apps.api.services.asset_views import serialize_asset_detail
 from apps.api.services.jobs import cancel_active_asset_jobs
 from apps.api.storage import ObjectStore, build_object_key
 
-__all__ = [
-    "complete_upload",
-    "create_upload_intent",
-    "request_delete",
-    "request_reindex",
-    "serialize_asset_detail",
-]
+__all__ = ["complete_upload", "create_upload_intent", "request_delete", "request_reindex", "serialize_asset_detail"]
 
 logger = logging.getLogger(__name__)
 _ALLOWED_MIMES = {
@@ -100,6 +94,55 @@ def _intent_response(
     }
 
 
+def _validate_upload_request(mime: str, size_bytes: int, sha256: str, settings: Settings) -> tuple[str, str, str]:
+    if mime not in _ALLOWED_MIMES:
+        raise HTTPException(status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, detail=f"unsupported_mime:{mime}")
+    if size_bytes <= 0 or size_bytes > settings.max_upload_bytes:
+        raise HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail="upload_size_out_of_range")
+    clean_sha = sha256.strip().lower()
+    if not re.fullmatch(r"[0-9a-f]{64}", clean_sha):
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="invalid_sha256")
+    kind, ext = _ALLOWED_MIMES[mime]
+    return clean_sha, kind, ext
+
+
+def _persist_new_asset_and_version(
+    db: Session,
+    *,
+    workspace_id: str,
+    kind: str,
+    safe_name: str,
+    generation: str,
+    idempotency_key: str,
+    clean_sha: str,
+    ext: str,
+    mime: str,
+    size_bytes: int,
+) -> tuple[Asset, AssetVersion]:
+    asset = Asset(
+        workspace_id=workspace_id,
+        kind=kind,
+        filename=safe_name,
+        status="UPLOADING",
+        active_generation=generation,
+        idempotency_key=idempotency_key,
+    )
+    db.add(asset)
+    db.flush()
+    ver = AssetVersion(
+        asset_id=asset.id,
+        sha256=clean_sha,
+        blob_key=build_object_key(workspace_id, asset.id, clean_sha, "raw", clean_sha, ext),
+        mime=mime,
+        bytes=size_bytes,
+        has_audio=False,
+        metadata_json={"original_filename": safe_name},
+    )
+    db.add(ver)
+    db.commit()
+    return asset, ver
+
+
 def create_upload_intent(
     db: Session,
     store: ObjectStore,
@@ -114,13 +157,7 @@ def create_upload_intent(
     generation: str,
 ) -> dict[str, Any]:
     """Validate upload metadata and create or replay an idempotent upload intent."""
-    if mime not in _ALLOWED_MIMES:
-        raise HTTPException(status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, detail=f"unsupported_mime:{mime}")
-    if size_bytes <= 0 or size_bytes > settings.max_upload_bytes:
-        raise HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail="upload_size_out_of_range")
-    clean_sha = sha256.strip().lower()
-    if not re.fullmatch(r"[0-9a-f]{64}", clean_sha):
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="invalid_sha256")
+    clean_sha, kind, ext = _validate_upload_request(mime, size_bytes, sha256, settings)
     existing = db.scalar(
         select(Asset).where(
             Asset.workspace_id == workspace_id, Asset.idempotency_key == idempotency_key, Asset.deleted_at.is_(None)
@@ -132,30 +169,18 @@ def create_upload_intent(
         )
         if ver is not None:
             return _intent_response(store, settings, existing, ver, replay=True)
-    kind, ext = _ALLOWED_MIMES[mime]
-    safe_name = _safe_filename(filename)
-    asset = Asset(
+    asset, ver = _persist_new_asset_and_version(
+        db,
         workspace_id=workspace_id,
         kind=kind,
-        filename=safe_name,
-        status="UPLOADING",
-        active_generation=generation,
+        safe_name=_safe_filename(filename),
+        generation=generation,
         idempotency_key=idempotency_key,
-    )
-    db.add(asset)
-    db.flush()
-    blob_key = build_object_key(workspace_id, asset.id, clean_sha, "raw", clean_sha, ext)
-    ver = AssetVersion(
-        asset_id=asset.id,
-        sha256=clean_sha,
-        blob_key=blob_key,
+        clean_sha=clean_sha,
+        ext=ext,
         mime=mime,
-        bytes=size_bytes,
-        has_audio=False,
-        metadata_json={"original_filename": safe_name},
+        size_bytes=size_bytes,
     )
-    db.add(ver)
-    db.commit()
     return _intent_response(store, settings, asset, ver, replay=False)
 
 
@@ -253,8 +278,7 @@ def request_delete(db: Session, *, workspace_id: str, asset_id: str, generation:
     if asset is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="asset_not_found")
     if asset.deleted_at is None:
-        asset.deleted_at = datetime.now(UTC)
-        asset.status = "DELETING"
+        asset.deleted_at, asset.status = datetime.now(UTC), "DELETING"
     cancel_active_asset_jobs(db, asset.id, reason="asset_deleted")
     ver = db.scalar(
         select(AssetVersion).where(AssetVersion.asset_id == asset.id).order_by(AssetVersion.created_at.desc())

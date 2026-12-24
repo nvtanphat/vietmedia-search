@@ -86,31 +86,27 @@ def load_dev_eval_kwargs(
 
 def run_mine_ocr(out: Path, run_id: str, stage: str, source_sha: str) -> None:
     """Shard-extract and cache EasyOCR text for eligible ViInfographicVQA images."""
-    t0 = time.perf_counter()
     splits_dir = find_input_file("canonical_manifest.json", "vms-info-splits-private").parent
     data = load_infographic_splits_and_roots(splits_dir, seed=DEFAULT_SEED)
     vi_root = data["vi_root"]
     elig_rels = sorted({p for r in data["eligible_full"] for p in r["image_paths"]})
     rel_to_canon, _, _ = build_image_sha_canonical_map(elig_rels, vi_root)
     canon_ids = sorted(set(rel_to_canon.values()))
-    shard_idx = int(os.environ.get("VMS_OCR_SHARD_IDX", "0"))
-    num_shards = int(os.environ.get("VMS_OCR_NUM_SHARDS", "1"))
+    shard_idx, num_shards = (
+        int(os.environ.get("VMS_OCR_SHARD_IDX", "0")),
+        int(os.environ.get("VMS_OCR_NUM_SHARDS", "1")),
+    )
     max_side = int(os.environ.get("VMS_OCR_MAX_SIDE", "960"))
     todo = [gid for i, gid in enumerate(canon_ids) if i % num_shards == shard_idx]
     ad = VietnameseOCRAdapter(lang="vi", backend="easyocr", max_side=max_side)
     ad.load()
     texts: dict[str, str] = {}
     lats_ms: list[float] = []
-    for idx, gid in enumerate(todo, start=1):
+    for gid in todo:
         ti = time.perf_counter()
         spans = ad.extract_text(vi_root / gid)
         lats_ms.append(round((time.perf_counter() - ti) * 1000.0, 1))
         texts[gid] = format_ocr_context(spans, source_image_id=None, min_confidence=0.25, max_chars=2400)
-        if idx % 200 == 0 or idx == len(todo):
-            print(
-                f"[mine_ocr] {idx}/{len(todo)} avg_ms={sum(lats_ms) / len(lats_ms):.1f} elapsed={time.perf_counter() - t0:.1f}s",
-                flush=True,
-            )
     cp = out / f"ocr_cache_elig_s{shard_idx}of{num_shards}.json"
     write_json(
         cp,
@@ -121,7 +117,7 @@ def run_mine_ocr(out: Path, run_id: str, stage: str, source_sha: str) -> None:
             "shard_idx": shard_idx,
             "num_shards": num_shards,
             "count": len(texts),
-            "non_empty": sum(1 for v in texts.values() if v.strip()),
+            "non_empty": sum(bool(v.strip()) for v in texts.values()),
             "texts": texts,
             "avg_ms": round(sum(lats_ms) / max(len(lats_ms), 1), 1),
         },
@@ -129,57 +125,50 @@ def run_mine_ocr(out: Path, run_id: str, stage: str, source_sha: str) -> None:
     write_info_manifest(out, "infographic_ocr_cache", stage, run_id, source_sha, [cp])
 
 
-def load_or_encode_vision_cache(
-    mode: str, model: Any, processor: Any, data: dict[str, Any], anchors: list[Any], canon_ids: list[str], device: str
-) -> tuple[
-    list[Any],
-    list[str],
-    np.ndarray,
-    list[str],
-    np.ndarray,
-    list[str],
-    np.ndarray,
-    list[str],
-    np.ndarray,
-    list[str],
-    np.ndarray,
-]:
-    """Load precomputed E0 vision embeddings cache or encode the required splits once."""
+def _unpack_vision_cache(anchors: list[Any], emb_cache: dict[str, Any]) -> tuple[Any, ...]:
+    return (
+        anchors,
+        [str(x) for x in emb_cache["elig_ids"].tolist()],
+        emb_cache["elig_embs"].astype(np.float32),
+        [str(x) for x in emb_cache["ms_tr_ids"].tolist()],
+        emb_cache["ms_tr_embs"].astype(np.float32),
+        [str(x) for x in emb_cache["ov_dev_ids"].tolist()],
+        emb_cache["ov_dev_embs"].astype(np.float32),
+        [str(x) for x in emb_cache["ms_dev_ids"].tolist()],
+        emb_cache["ms_dev_embs"].astype(np.float32),
+        [str(x) for x in emb_cache["v300_ids"].tolist()],
+        emb_cache["v300_embs"].astype(np.float32),
+    )
+
+
+def _encode_smoke_vision_cache(
+    model: Any, processor: Any, data: dict[str, Any], anchors: list[Any], canon_ids: list[str], device: str
+) -> tuple[Any, ...]:
+    anchors = anchors[:64]
+    elig_ids = sorted({pid for a in anchors for pid in a.positive_image_ids} | set(canon_ids[:64]))
+    ms_tr_ids = [r["video"] for r in data["ms_train"][:32]]
+    empty = np.zeros((0, 1152), dtype=np.float32)
+    return (
+        anchors,
+        elig_ids,
+        encode_images(model, processor, [data["vi_root"] / r for r in elig_ids], device),
+        ms_tr_ids,
+        encode_videos(model, processor, [data["ms_root"] / v for v in ms_tr_ids], device),
+        [],
+        empty,
+        [],
+        empty,
+        [],
+        empty,
+    )
+
+
+def _encode_full_vision_cache(
+    model: Any, processor: Any, data: dict[str, Any], anchors: list[Any], canon_ids: list[str], device: str
+) -> tuple[Any, ...]:
     vi_root, ms_root = data["vi_root"], data["ms_root"]
-    emb_cache = _try_load_cached_npz("e0_vision_cache.npz")
-    if emb_cache is not None and "elig_ids" in emb_cache:
-        return (
-            anchors,
-            [str(x) for x in emb_cache["elig_ids"].tolist()],
-            emb_cache["elig_embs"].astype(np.float32),
-            [str(x) for x in emb_cache["ms_tr_ids"].tolist()],
-            emb_cache["ms_tr_embs"].astype(np.float32),
-            [str(x) for x in emb_cache["ov_dev_ids"].tolist()],
-            emb_cache["ov_dev_embs"].astype(np.float32),
-            [str(x) for x in emb_cache["ms_dev_ids"].tolist()],
-            emb_cache["ms_dev_embs"].astype(np.float32),
-            [str(x) for x in emb_cache["v300_ids"].tolist()],
-            emb_cache["v300_embs"].astype(np.float32),
-        )
-    if mode == "smoke":
-        anchors = anchors[:64]
-        elig_ids = sorted({pid for a in anchors for pid in a.positive_image_ids} | set(canon_ids[:64]))
-        ms_tr_ids = [r["video"] for r in data["ms_train"][:32]]
-        return (
-            anchors,
-            elig_ids,
-            encode_images(model, processor, [vi_root / r for r in elig_ids], device),
-            ms_tr_ids,
-            encode_videos(model, processor, [ms_root / v for v in ms_tr_ids], device),
-            [],
-            np.zeros((0, 1152), dtype=np.float32),
-            [],
-            np.zeros((0, 1152), dtype=np.float32),
-            [],
-            np.zeros((0, 1152), dtype=np.float32),
-        )
     ov_dev_root = find_input_file("dev.json", "vms-openviic-dev").parent
-    ov_dev_ids, ov_dev_paths, _, _, _, _ = load_openviic_split(
+    ov_dev_ids, ov_dev_paths, *_ = load_openviic_split(
         ov_dev_root / "dev.json", ov_dev_root / "images", require_existing_images=True
     )
     ms_tr_ids = [r["video"] for r in data["ms_train"]]
@@ -198,3 +187,63 @@ def load_or_encode_vision_cache(
         v300_ids,
         encode_images(model, processor, [vi_root / r for r in v300_ids], device),
     )
+
+
+def load_or_encode_vision_cache(
+    mode: str, model: Any, processor: Any, data: dict[str, Any], anchors: list[Any], canon_ids: list[str], device: str
+) -> tuple[Any, ...]:
+    """Load precomputed E0 vision embeddings cache or encode the required splits once."""
+    emb_cache = _try_load_cached_npz("e0_vision_cache.npz")
+    if emb_cache is not None and "elig_ids" in emb_cache:
+        return _unpack_vision_cache(anchors, emb_cache)
+    if mode == "smoke":
+        return _encode_smoke_vision_cache(model, processor, data, anchors, canon_ids, device)
+    return _encode_full_vision_cache(model, processor, data, anchors, canon_ids, device)
+
+
+def _save_final_info_ckpt(kw: dict[str, Any], cfg: Any, out_dir: Path) -> None:
+    if cfg.mode == "smoke":
+        return
+    kw["save_ckpt_fn"](
+        out_dir / "final_resumable_ckpt",
+        model=kw["model"],
+        optimizer=kw["opt"],
+        scheduler_state={"opt_step": kw["opt_step"], "ms_cursor": kw["ms_cursor"]},
+        rng=kw["rng"],
+        global_step=kw["opt_step"],
+        epoch=cfg.epochs,
+        data_cursor=kw["cursor"],
+        exposure_count=kw["total_micro_steps"] * cfg.b_info,
+        dataset_hash=kw["dataset_hash"],
+        config_hash=kw["cfg_hash"],
+        best_val_metric=round(kw["best_score"], 6),
+    )
+
+
+def finalize_infographic_training(**kw: Any) -> dict[str, Any]:
+    """Verify frozen vision tower invariants, save final resumable checkpoint, and return summary."""
+    model, cfg, out_dir, best_dir, torch_mod = kw["model"], kw["cfg"], kw["out_dir"], kw["best_dir"], kw["torch_mod"]
+    vis_delta = abs(kw["snapshot_fn"](model)["vision_l2_sq_sum"] - kw["vis_fp_before"]["vision_l2_sq_sum"])
+    if vis_delta != 0.0:
+        raise RuntimeError(f"Vision tower drifted! delta={vis_delta}")
+    _save_final_info_ckpt(kw, cfg, out_dir)
+    peak_vram = (
+        round(torch_mod.cuda.max_memory_allocated() / (1024 * 1024), 1) if torch_mod.cuda.is_available() else 0.0
+    )
+    final_ckpt = out_dir / "final_resumable_ckpt"
+    return {
+        "config": kw["cfg_dict"],
+        "config_hash": kw["cfg_hash"],
+        "vision_l2_delta": vis_delta,
+        "text_lora_trainable_params": kw["n_txt_params"],
+        "step0_dev": kw["e0_dev"],
+        "eval_history": kw["eval_history"],
+        "best_selection_score": round(kw["best_score"], 6),
+        "losses": kw["losses"],
+        "grad_norms": kw["grad_norms"],
+        "peak_vram_mb": peak_vram,
+        "train_s": round(time.perf_counter() - kw["t_train"], 2),
+        "resume_recheck_loss_diff": round(kw["resume_loss_diff"], 6),
+        "best_dir": best_dir if best_dir.is_dir() else None,
+        "final_ckpt_dir": final_ckpt if final_ckpt.is_dir() else None,
+    }
