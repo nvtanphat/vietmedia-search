@@ -5,11 +5,9 @@
 [![Next.js 15.5](https://img.shields.io/badge/Next.js-15.5.12-000000?logo=next.js&logoColor=white)](apps/web/package.json)
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 
-## Problem Statement
+Self-hosted Vietnamese multimodal search and citation-grounded Visual QA for images, infographics, and short video clips. Runs both `SigLIP-2` (retrieval) and 4-bit `Qwen3-VL-8B` (Visual QA) concurrently on a single 16 GB GPU (NVIDIA Tesla T4) with workspace-level isolation and no external inference APIs.
 
-Organizations managing Vietnamese images, short video clips, and text-dense infographics struggle with keyword-only search and ungrounded multimodal QA. VietMedia Search delivers semantic Vietnamese media retrieval and citation-tracked Visual QA on top of open-weight local models sized to run on a single 16 GB GPU (NVIDIA Tesla T4) with full data isolation and no external inference APIs.
-
-## Product Capabilities
+## Capabilities
 
 - **Multimodal Vietnamese Retrieval:** Text-to-image, image-to-text, and clip-level text-to-video search using fine-tuned `SigLIP-2` dual-tower embeddings (`dim=1152`) combined with Vietnamese-aware Okapi BM25 and Reciprocal Rank Fusion (RRF).
 - **Grounded Visual QA:** Single- and multi-image question answering over selected assets or workspace-wide retrieval-augmented context using 4-bit quantized `Qwen3-VL-8B-Instruct` with dynamic resolution (`1.2M` pixel budget aligned to Qwen3-VL's `32px` spatial grid) and clean `EasyOCR` text indexing.
@@ -95,7 +93,7 @@ src/vietmedia/  # Canonical production AI runtime (zero apps/ or offline/ import
   grounding.py  # EvidenceItem, QAClaim, GroundingAudit, citation checks
   perception/   # Media probing, shot detection, keyframes, EasyOCR/PaddleOCR, ASR
   retrieval/    # SigLIP-2 encoder, exact top-k, Vietnamese BM25, RRF, routing
-  qa/           # Qwen3-VL adapter, dynamic resolution, Option C wrapper, RAG & selective policy
+  qa/           # Qwen3-VL adapter, dynamic resolution, direct-answer wrapper, RAG & selective policy
   serving/      # DeadlineScheduler, model loader, bounded dispatch, AIRuntime, internal FastAPI app
 offline/        # Research, training, evaluation, release & Kaggle CLI (excluded from prod images)
   datasets/     # Dataset audit and corpus builders
@@ -113,7 +111,7 @@ docs/           # ARCHITECTURE, AI_PIPELINE, EVALUATION, DEPLOYMENT, API
 
 ### Local Verification (CPU)
 
-```powershell
+```bash
 ruff check apps src offline tests
 ruff format --check apps src offline tests
 python -m offline.check_code_quality
@@ -132,14 +130,14 @@ npm --prefix apps/web run build
 
 Copy `.env.example` to `.env`, set strong secrets (`POSTGRES_PASSWORD`, `VMS_S3_ACCESS_KEY`, `VMS_S3_SECRET_KEY`, `VMS_AUTH_JWT_SECRET`, `VMS_AI_SERVICE_TOKEN`), and place the locked release bundle at the path configured by `VMS_RELEASE_BUNDLE_HOST_DIR`. Resource limits (`mem_limit`, `cpus`), `VMS_AI_GPU_CONCURRENCY=1`, and lazy model loading (`VMS_AI_PRELOAD_MODELS=false`) are configured by default in [deployment/docker-compose.yml](deployment/docker-compose.yml).
 
-```powershell
-Copy-Item .env.example .env
+```bash
+cp .env.example .env
 
 # Full stack with single-GPU-owner ai-service (requires >= 16 GB NVIDIA VRAM):
-docker compose -f deployment/docker-compose.yml --profile gpu up --build -d
+docker compose --env-file .env -f deployment/docker-compose.yml --profile gpu up --build -d
 
-# Resource-saving CPU-only demo stack (UI, Auth, Upload, MinIO, Postgres, Qdrant, Celery; AI endpoints fail closed with 503):
-docker compose -f deployment/docker-compose.yml up --build -d
+# Resource-saving CPU-only stack (UI, Auth, Upload, MinIO, Postgres, Qdrant, Celery; AI endpoints return 503):
+docker compose --env-file .env -f deployment/docker-compose.yml up --build -d
 ```
 
 Default ports: Web UI `3000`, API `8000`, Qdrant `6333`, MinIO API/Console `9000`/`9001`.
