@@ -49,7 +49,7 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [docs/AI_PIPELINE.md](docs/
 |---|---|
 | **AI & Serving** | PyTorch, Transformers, PEFT, bitsandbytes (4-bit NF4), `SigLIP-2 SO400M`, `Qwen3-VL-8B-Instruct`, `EasyOCR`, FastAPI (`ai-service`) |
 | **Backend & Async** | FastAPI, Pydantic, SQLAlchemy 2, Alembic, PostgreSQL 16, Celery, Redis 7 |
-| **Search & Storage** | Qdrant `v1.12.4` (versioned vector collections), MinIO (`RELEASE.2024-12-18`), custom Vietnamese BM25 + RRF |
+| **Search & Storage** | Qdrant `v1.12.4` (versioned vector collections), MinIO (`cgr.dev/chainguard/minio`), custom Vietnamese BM25 + RRF |
 | **Frontend** | Next.js `15.5.12`, React 19, TypeScript |
 | **Packaging & CI** | Docker, Docker Compose (`--profile gpu` / CPU-only), GitHub Actions (lint, tests, frontend build, CPU/GPU image builds) |
 
@@ -75,11 +75,12 @@ All acceptance thresholds are immutable and evaluated strictly against frozen or
 |---|---|---|---|
 | Live Qdrant `ANN Recall@10` vs exact (`2,001` imgs / `200` queries) | `1.0000` | `≥ 0.98` | **PASS** |
 | Functional & security journeys (auth, upload, ingest, search, QA, retry, purge, RBAC) | `9/9` functional, `3/3` security, `0` orphans | `100%` | **PASS** |
-| Warm HTTP search `P95` / `QA-S c=1` HTTP `P95` | `27.09 ms` / `8,922.21 ms` | `≤ 500 ms` / `≤ 15,000 ms` | **PASS** |
-| Sustained mixed stress (`c=4`, `≥ 15 min`, live HTTP) | `332/332` (`100.0%`), peak VRAM `69.69%`, mem growth `4.12%` | `≥ 99%`, `≤ 90%`, `≤ 5%` | **PASS** |
+| Warm HTTP search `P95` / `QA-S c=1` HTTP `P95` | `24.74 ms` / `9,341.51 ms` | `≤ 500 ms` / `≤ 15,000 ms` | **PASS** |
+| Sustained mixed stress (`c=4`, `≥ 15 min`, live HTTP) | `324/324` (`100.0%`), peak VRAM `69.69%`, mem growth `4.12%` | `≥ 99%`, `≤ 90%`, `≤ 5%` | **PASS** |
 | Shutdown VRAM release | `100.0%` freed (`0 MB` remaining) | `≥ 95%` | **PASS** |
 | Schema & citation reference validity | `100.0%` | `≥ 99%` | **PASS** |
-| Live Docker Compose GPU deployment | Not yet executed on local host | Required for live deployment | **NOT_EVALUATED** |
+| Local Docker Compose CPU stack + Browser E2E | Auth, MinIO upload, Celery ingest, Library, fail-closed `503` (`~464 MiB` RAM) | Functional & zero console errors | **PASS** |
+| Local Docker Compose `--profile gpu` deployment | Requires NVIDIA GPU (`≥ 16 GB` VRAM); covered natively on Kaggle T4 | Target GPU host required | **NOT_EVALUATED** |
 
 ### Known Limitations
 
@@ -121,21 +122,28 @@ docs/           # ARCHITECTURE, AI_PIPELINE, EVALUATION, DEPLOYMENT, API
 ruff check apps src offline tests
 ruff format --check apps src offline tests
 python -m offline.check_code_quality
-python -m compileall -q apps src offline
+vulture apps src offline --min-confidence 80 --exclude "*/migrations/*,*/__pycache__/*"
+mypy --config-file pyproject.toml --follow-imports=skip src/vietmedia apps/api apps/worker
+python -m compileall -q apps src offline tests
 python -m unittest discover -s tests -q
+
+# Frontend checks (apps/web)
+npm --prefix apps/web run typecheck
+npm --prefix apps/web run lint
+npm --prefix apps/web run build
 ```
 
 ### Docker Compose Deployment
 
-Copy `.env.example` to `.env`, set strong secrets (`POSTGRES_PASSWORD`, `VMS_S3_ACCESS_KEY`, `VMS_S3_SECRET_KEY`, `VMS_AUTH_JWT_SECRET`, `VMS_AI_SERVICE_TOKEN`), and place the locked release bundle at the path configured by `VMS_RELEASE_BUNDLE_HOST_DIR`.
+Copy `.env.example` to `.env`, set strong secrets (`POSTGRES_PASSWORD`, `VMS_S3_ACCESS_KEY`, `VMS_S3_SECRET_KEY`, `VMS_AUTH_JWT_SECRET`, `VMS_AI_SERVICE_TOKEN`), and place the locked release bundle at the path configured by `VMS_RELEASE_BUNDLE_HOST_DIR`. Resource limits (`mem_limit`, `cpus`), `VMS_AI_GPU_CONCURRENCY=1`, and lazy model loading (`VMS_AI_PRELOAD_MODELS=false`) are configured by default in [deployment/docker-compose.yml](deployment/docker-compose.yml).
 
 ```powershell
 Copy-Item .env.example .env
 
-# Full stack with single-GPU-owner ai-service (recommended):
+# Full stack with single-GPU-owner ai-service (requires >= 16 GB NVIDIA VRAM):
 docker compose -f deployment/docker-compose.yml --profile gpu up --build -d
 
-# CPU-only API/infra stack (ai-service disabled; /health/ready returns 503):
+# Resource-saving CPU-only demo stack (UI, Auth, Upload, MinIO, Postgres, Qdrant, Celery; AI endpoints fail closed with 503):
 docker compose -f deployment/docker-compose.yml up --build -d
 ```
 
