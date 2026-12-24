@@ -82,6 +82,8 @@ class RemoteAIRuntime:
             raise InferenceQueueFullError(resp.text or "ai-service queue saturated")
         if resp.status_code == 504:
             raise InferenceTimeoutError(resp.text or "ai-service inference timed out")
+        if resp.status_code in (502, 503, 530):
+            raise RuntimeError(f"ai-service unavailable: HTTP {resp.status_code}")
         resp.raise_for_status()
         return dict(resp.json())
 
