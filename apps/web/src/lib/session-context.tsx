@@ -1,0 +1,101 @@
+"use client";
+
+import { createContext, useCallback, useContext, useEffect, useState } from "react";
+import { api } from "@/lib/api";
+import { clearStoredSession, getStoredToken, getStoredWorkspaceId, setStoredWorkspaceId } from "@/lib/storage";
+import type { UserProfile, Workspace } from "@/lib/types";
+
+export interface SelectedMediaItem {
+  asset_id: string;
+  filename: string;
+  kind: "image" | "video";
+  thumbnail_url: string | null;
+  start_ms?: number | null;
+  end_ms?: number | null;
+}
+
+interface SessionContextValue {
+  health: "checking" | "ready" | "offline";
+  user: UserProfile | null;
+  workspaces: Workspace[];
+  activeWs: string;
+  selectedMedia: SelectedMediaItem[];
+  setAuthSession: (u: UserProfile, wss: Workspace[], wsId: string) => void;
+  changeWorkspace: (id: string) => void;
+  logout: () => void;
+  openAuth: () => void;
+  toggleSelectedMedia: (item: SelectedMediaItem) => void;
+  removeSelectedMedia: (assetId: string) => void;
+  clearSelectedMedia: () => void;
+}
+
+const SessionContext = createContext<SessionContextValue | null>(null);
+
+export function useSession(): SessionContextValue {
+  const ctx = useContext(SessionContext);
+  if (!ctx) throw new Error("useSession must be used inside SessionProvider");
+  return ctx;
+}
+
+function useSelectionState() {
+  const [selectedMedia, setSelectedMedia] = useState<SelectedMediaItem[]>([]);
+  const toggleSelectedMedia = useCallback((item: SelectedMediaItem) => {
+    setSelectedMedia((prev) =>
+      prev.some((m) => m.asset_id === item.asset_id) ? prev.filter((m) => m.asset_id !== item.asset_id) : [...prev, item],
+    );
+  }, []);
+  const removeSelectedMedia = useCallback((assetId: string) => {
+    setSelectedMedia((prev) => prev.filter((m) => m.asset_id !== assetId));
+  }, []);
+  const clearSelectedMedia = useCallback(() => setSelectedMedia([]), []);
+  return { selectedMedia, toggleSelectedMedia, removeSelectedMedia, clearSelectedMedia };
+}
+
+function useAuthLifecycle() {
+  const [health, setHealth] = useState<"checking" | "ready" | "offline">("checking");
+  const [user, setUser] = useState<UserProfile | null>(null);
+  const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
+  const [activeWs, setActiveWs] = useState("");
+
+  const loadSession = useCallback(async () => {
+    const savedWs = getStoredWorkspaceId();
+    setActiveWs(savedWs);
+    if (!getStoredToken()) { setUser(null); setWorkspaces([]); return; }
+    try {
+      const me = await api.me();
+      setUser(me.user);
+      setWorkspaces(me.workspaces);
+      if (!savedWs && me.workspaces[0]) { setStoredWorkspaceId(me.workspaces[0].id); setActiveWs(me.workspaces[0].id); }
+    } catch { clearStoredSession(); setUser(null); setWorkspaces([]); setActiveWs(""); }
+  }, []);
+
+  useEffect(() => {
+    void loadSession();
+    api.healthReady().then((r) => setHealth(r.status === "ready" ? "ready" : "offline")).catch(() => setHealth("offline"));
+  }, [loadSession]);
+
+  return { health, user, workspaces, activeWs, setUser, setWorkspaces, setActiveWs };
+}
+
+export function SessionProvider({ children, onOpenAuth }: { children: React.ReactNode; onOpenAuth: () => void }) {
+  const auth = useAuthLifecycle();
+  const sel = useSelectionState();
+
+  const setAuthSession = useCallback((u: UserProfile, wss: Workspace[], wsId: string) => {
+    auth.setUser(u); auth.setWorkspaces(wss); auth.setActiveWs(wsId);
+  }, [auth]);
+
+  const changeWorkspace = useCallback((id: string) => {
+    setStoredWorkspaceId(id); auth.setActiveWs(id); sel.clearSelectedMedia(); window.location.reload();
+  }, [auth, sel]);
+
+  const logout = useCallback(() => {
+    clearStoredSession(); auth.setUser(null); auth.setWorkspaces([]); auth.setActiveWs(""); sel.clearSelectedMedia(); window.location.reload();
+  }, [auth, sel]);
+
+  return (
+    <SessionContext.Provider value={{ ...auth, ...sel, setAuthSession, changeWorkspace, logout, openAuth: onOpenAuth }}>
+      {children}
+    </SessionContext.Provider>
+  );
+}

@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { X } from "lucide-react";
 import { api } from "@/lib/api";
 import { setStoredToken, setStoredWorkspaceId } from "@/lib/storage";
 import type { UserProfile, Workspace } from "@/lib/types";
@@ -10,95 +11,89 @@ interface AuthModalProps {
   onAuthenticated: (user: UserProfile, workspaces: Workspace[], activeWs: string) => void;
 }
 
-export function AuthModal({ onClose, onAuthenticated }: AuthModalProps) {
-  const [authMode, setAuthMode] = useState<"login" | "register">("login");
-  const [email, setEmail] = useState("");
-  const [password, setPassword] = useState("");
-  const [displayName, setDisplayName] = useState("");
-  const [authError, setAuthError] = useState<string | null>(null);
-  const [submitting, setSubmitting] = useState(false);
+const INPUT_CLS = "w-full rounded-xl bg-canvas-50 border border-canvas-300 px-3.5 py-2.5 text-sm text-ink-950 focus:outline-none focus:border-brand-600";
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setSubmitting(true);
-    setAuthError(null);
-    try {
-      const name = displayName || email.split("@")[0];
-      const data = authMode === "register" ? await api.register({ email, password, display_name: name }) : await api.login({ email, password });
-      setStoredToken(data.access_token);
-      const firstWs = data.workspaces[0]?.id ?? "";
-      if (firstWs) setStoredWorkspaceId(firstWs);
-      onAuthenticated(data.user, data.workspaces, firstWs);
-      window.location.reload();
-    } catch (err) {
-      setAuthError(err instanceof Error ? err.message : "Đăng nhập thất bại.");
-    } finally {
-      setSubmitting(false);
-    }
-  };
-
+function ModeTabs({ mode, onChange }: { mode: "login" | "register"; onChange: (m: "login" | "register") => void }) {
+  const btnCls = (active: boolean) =>
+    active ? "bg-brand-600 text-white" : "bg-canvas-100 text-ink-700 hover:bg-canvas-200";
   return (
-    <div className="fixed inset-0 bg-black/70 flex items-center justify-center p-4 z-50">
-      <AuthFormCard
-        authMode={authMode} email={email} password={password} displayName={displayName}
-        authError={authError} submitting={submitting}
-        onToggleMode={() => { setAuthMode(authMode === "login" ? "register" : "login"); setAuthError(null); }}
-        onEmailChange={setEmail} onPasswordChange={setPassword} onDisplayNameChange={setDisplayName}
-        onClose={onClose} onSubmit={handleSubmit}
-      />
+    <div className="grid grid-cols-2 gap-2 text-xs font-semibold">
+      <button type="button" onClick={() => onChange("login")} className={`py-2 rounded-xl transition ${btnCls(mode === "login")}`}>Đăng nhập</button>
+      <button type="button" onClick={() => onChange("register")} className={`py-2 rounded-xl transition ${btnCls(mode === "register")}`}>Đăng ký</button>
     </div>
   );
 }
 
-interface AuthFormCardProps {
-  authMode: "login" | "register";
+function AuthFields(p: {
+  mode: "login" | "register";
   email: string;
   password: string;
   displayName: string;
-  authError: string | null;
-  submitting: boolean;
-  onToggleMode: () => void;
-  onEmailChange: (v: string) => void;
-  onPasswordChange: (v: string) => void;
-  onDisplayNameChange: (v: string) => void;
-  onClose: () => void;
-  onSubmit: (e: React.FormEvent) => void;
-}
-
-function AuthFormCard(p: AuthFormCardProps) {
-  const submitLabel = p.submitting ? "Đang xử lý…" : p.authMode === "login" ? "Đăng nhập" : "Đăng ký";
+  workspaceName: string;
+  onEmail: (v: string) => void;
+  onPassword: (v: string) => void;
+  onDisplayName: (v: string) => void;
+  onWorkspaceName: (v: string) => void;
+}) {
   return (
-    <form onSubmit={p.onSubmit} className="w-full max-w-md rounded-xl bg-ink-900 border border-ink-700 p-5 space-y-4">
-      <div className="flex items-center justify-between">
-        <h2 className="text-base font-semibold">{p.authMode === "login" ? "Đăng nhập VietMedia Studio" : "Tạo tài khoản mới"}</h2>
-        <button type="button" onClick={p.onToggleMode} className="text-xs text-signal-400 hover:underline">
-          {p.authMode === "login" ? "Chưa có tài khoản?" : "Đã có tài khoản?"}
-        </button>
-      </div>
-      {p.authMode === "register" && <AuthField label="Tên hiển thị" value={p.displayName} onChange={p.onDisplayNameChange} />}
-      <AuthField label="Email" type="email" value={p.email} onChange={p.onEmailChange} />
-      <AuthField label="Mật khẩu" type="password" minLength={p.authMode === "register" ? 8 : 1} value={p.password} onChange={p.onPasswordChange} />
-      {p.authError && <p className="text-xs text-rose-300">{p.authError}</p>}
-      <div className="flex justify-end gap-2 pt-2">
-        <button type="button" onClick={p.onClose} className="px-3 py-1.5 text-sm rounded-lg border border-ink-700 text-ink-300 hover:bg-ink-800">Hủy</button>
-        <button type="submit" disabled={p.submitting} className="px-4 py-1.5 text-sm rounded-lg bg-signal-500 text-ink-950 font-semibold hover:bg-signal-400 disabled:opacity-50">{submitLabel}</button>
-      </div>
-    </form>
+    <>
+      {p.mode === "register" && (
+        <>
+          <input required value={p.displayName} onChange={(e) => p.onDisplayName(e.target.value)} placeholder="Tên hiển thị (VD: Minh Anh)" className={INPUT_CLS} />
+          <input value={p.workspaceName} onChange={(e) => p.onWorkspaceName(e.target.value)} placeholder="Tên workspace (tùy chọn)" className={INPUT_CLS} />
+        </>
+      )}
+      <input type="email" required value={p.email} onChange={(e) => p.onEmail(e.target.value)} placeholder="Email" className={INPUT_CLS} />
+      <input type="password" required minLength={8} value={p.password} onChange={(e) => p.onPassword(e.target.value)} placeholder="Mật khẩu (>= 8 ký tự)" className={INPUT_CLS} />
+    </>
   );
 }
 
-function AuthField({ label, type = "text", minLength, value, onChange }: { label: string; type?: string; minLength?: number; value: string; onChange: (v: string) => void }) {
+function useAuthForm(onAuthenticated: AuthModalProps["onAuthenticated"]) {
+  const [mode, setMode] = useState<"login" | "register">("login");
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [displayName, setDisplayName] = useState("");
+  const [workspaceName, setWorkspaceName] = useState("Thư viện của tôi");
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setLoading(true); setError(null);
+    try {
+      const resp = mode === "login"
+        ? await api.login({ email, password })
+        : await api.register({ email, password, display_name: displayName, workspace_name: workspaceName || undefined });
+      const wsId = resp.workspaces[0]?.id ?? "";
+      setStoredToken(resp.access_token);
+      if (wsId) setStoredWorkspaceId(wsId);
+      onAuthenticated(resp.user, resp.workspaces, wsId);
+    } catch (err) { setError(err instanceof Error ? err.message : "Xác thực thất bại."); }
+    finally { setLoading(false); }
+  };
+
+  return { mode, setMode, email, setEmail, password, setPassword, displayName, setDisplayName, workspaceName, setWorkspaceName, loading, error, submit };
+}
+
+export function AuthModal({ onClose, onAuthenticated }: AuthModalProps) {
+  const f = useAuthForm(onAuthenticated);
   return (
-    <label className="block text-xs text-ink-300 space-y-1">
-      <span>{label}</span>
-      <input
-        required
-        type={type}
-        minLength={minLength}
-        value={value}
-        onChange={(e) => onChange(e.target.value)}
-        className="w-full rounded-lg bg-ink-950 border border-ink-700 px-3 py-2 text-sm text-white focus:outline-none focus:border-signal-500"
-      />
-    </label>
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-[1px] p-4">
+      <div className="w-full max-w-md rounded-2xl border border-canvas-300 bg-white p-6 space-y-4 shadow-xl">
+        <div className="flex items-center justify-between">
+          <h2 className="text-base font-bold text-ink-950">{f.mode === "login" ? "Đăng nhập VietMedia" : "Tạo tài khoản mới"}</h2>
+          <button type="button" onClick={onClose} className="p-1.5 rounded-lg text-ink-500 hover:bg-canvas-100"><X className="w-4 h-4" /></button>
+        </div>
+        <ModeTabs mode={f.mode} onChange={f.setMode} />
+        <form onSubmit={f.submit} className="space-y-3">
+          <AuthFields mode={f.mode} email={f.email} password={f.password} displayName={f.displayName} workspaceName={f.workspaceName} onEmail={f.setEmail} onPassword={f.setPassword} onDisplayName={f.setDisplayName} onWorkspaceName={f.setWorkspaceName} />
+          {f.error && <div className="rounded-xl bg-rose-50 border border-rose-200 px-3 py-2 text-xs text-rose-700">{f.error}</div>}
+          <button type="submit" disabled={f.loading} className="w-full py-2.5 rounded-xl bg-brand-600 text-white font-semibold text-sm hover:bg-brand-700 disabled:opacity-50 transition">
+            {f.loading ? "Đang xử lý…" : f.mode === "login" ? "Đăng nhập" : "Tạo tài khoản"}
+          </button>
+        </form>
+      </div>
+    </div>
   );
 }

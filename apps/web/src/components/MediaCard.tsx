@@ -1,6 +1,6 @@
 "use client";
 
-import { Film, Image as ImageIcon } from "lucide-react";
+import { Check, Film, Image as ImageIcon, Play } from "lucide-react";
 import { formatMs } from "@/lib/hash";
 
 interface MediaCardProps {
@@ -11,16 +11,12 @@ interface MediaCardProps {
   durationMs?: number | null;
   startMs?: number | null;
   endMs?: number | null;
-  rankingScore?: number;
   selected?: boolean;
   onClick?: () => void;
+  onToggleSelect?: () => void;
 }
 
-function formatDurationBadge(
-  startMs?: number | null,
-  endMs?: number | null,
-  durationMs?: number | null,
-): string | null {
+function formatDurationBadge(startMs?: number | null, endMs?: number | null, durationMs?: number | null): string | null {
   if (startMs !== null && startMs !== undefined && endMs !== null && endMs !== undefined) {
     return `${formatMs(startMs)} – ${formatMs(endMs)}`;
   }
@@ -28,53 +24,76 @@ function formatDurationBadge(
 }
 
 function statusBadgeClass(status: string): string {
-  if (status === "READY") return "bg-emerald-500/15 text-emerald-300";
-  if (status.startsWith("FAILED")) return "bg-rose-500/15 text-rose-300";
-  return "bg-amber-500/15 text-amber-300";
+  if (status === "READY") return "bg-brand-100 text-brand-700";
+  if (status.startsWith("FAILED")) return "bg-rose-100 text-rose-700";
+  return "bg-amber-100 text-amber-800";
 }
 
-function CardThumbnail({ title, kind, thumbnailUrl, rankingScore, badge }: {
-  title: string;
-  kind: "image" | "video";
-  thumbnailUrl?: string | null;
-  rankingScore?: number;
-  badge: string | null;
-}) {
+function SelectCheck({ selected, onToggle }: { selected?: boolean; onToggle?: () => void }) {
+  if (!onToggle && !selected) return null;
+  const btnCls = selected
+    ? "bg-brand-600 border-brand-600 text-white opacity-100"
+    : "bg-white/90 border-canvas-300 text-ink-700 opacity-0 group-hover:opacity-100";
   return (
-    <div className="relative aspect-video bg-ink-950 overflow-hidden">
-      {thumbnailUrl ? (
+    <button
+      type="button"
+      aria-label={selected ? "Bỏ chọn media" : "Chọn media để hỏi AI"}
+      onClick={(e) => {
+        e.stopPropagation();
+        onToggle?.();
+      }}
+      className={`absolute top-2.5 right-2.5 w-6 h-6 rounded-full border flex items-center justify-center shadow-sm transition ${btnCls}`}
+    >
+      <Check className="w-3.5 h-3.5 stroke-[2.5]" />
+    </button>
+  );
+}
+
+function CardThumbnail(p: { title: string; kind: "image" | "video"; thumbnailUrl?: string | null; badge: string | null; selected?: boolean; onToggleSelect?: () => void }) {
+  return (
+    <div className="relative aspect-[16/10] bg-canvas-200 overflow-hidden">
+      {p.thumbnailUrl ? (
         // eslint-disable-next-line @next/next/no-img-element
-        <img src={thumbnailUrl} alt={title} className="w-full h-full object-cover group-hover:scale-[1.02] transition" />
+        <img src={p.thumbnailUrl} alt={p.title} className="w-full h-full object-cover group-hover:scale-[1.02] transition duration-300" />
       ) : (
-        <div className="w-full h-full flex items-center justify-center text-ink-500">
-          {kind === "video" ? <Film className="w-8 h-8" /> : <ImageIcon className="w-8 h-8" />}
+        <div className="w-full h-full flex items-center justify-center text-ink-300">
+          {p.kind === "video" ? <Film className="w-8 h-8" /> : <ImageIcon className="w-8 h-8" />}
         </div>
       )}
-      <span className="absolute top-2 left-2 px-2 py-0.5 rounded bg-black/75 text-[11px] font-medium uppercase tracking-wide text-ink-100">{kind}</span>
-      {typeof rankingScore === "number" && (
-        <span className="absolute top-2 right-2 px-2 py-0.5 rounded bg-signal-500/90 text-[11px] font-semibold text-ink-950">
-          score {rankingScore.toFixed(3)}
+      <SelectCheck selected={p.selected} onToggle={p.onToggleSelect} />
+      {p.badge && (
+        <span className="absolute bottom-2.5 right-2.5 inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-black/75 text-[11px] font-medium text-white">
+          <Play className="w-2.5 h-2.5 fill-current" />
+          {p.badge}
         </span>
       )}
-      {badge && <span className="absolute bottom-2 right-2 px-2 py-0.5 rounded bg-black/80 text-[11px] text-ink-100">{badge}</span>}
     </div>
   );
 }
 
 export function MediaCard(p: MediaCardProps) {
   const badge = formatDurationBadge(p.startMs, p.endMs, p.durationMs);
-  const borderCls = p.selected ? "border-signal-400 ring-1 ring-signal-400" : "border-ink-800 hover:border-ink-700";
+  const borderCls = p.selected
+    ? "border-brand-600 ring-2 ring-brand-600/20"
+    : "border-canvas-300 hover:border-ink-300";
+
   return (
-    <button type="button" onClick={p.onClick} className={`text-left group rounded-xl overflow-hidden border transition bg-ink-900 ${borderCls}`}>
-      <CardThumbnail title={p.title} kind={p.kind} thumbnailUrl={p.thumbnailUrl} rankingScore={p.rankingScore} badge={badge} />
-      <div className="p-3 flex items-center justify-between gap-2">
-        <span className="text-sm font-medium truncate text-ink-100">{p.title}</span>
+    <div
+      role="button"
+      tabIndex={0}
+      onClick={p.onClick}
+      onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); p.onClick?.(); } }}
+      className={`text-left group rounded-2xl overflow-hidden border bg-white shadow-[0_1px_2px_rgba(0,0,0,0.03)] transition cursor-pointer ${borderCls}`}
+    >
+      <CardThumbnail title={p.title} kind={p.kind} thumbnailUrl={p.thumbnailUrl} badge={badge} selected={p.selected} onToggleSelect={p.onToggleSelect} />
+      <div className="px-3.5 py-2.5 flex items-center justify-between gap-2">
+        <span className="text-[13.5px] font-medium truncate text-ink-950">{p.title}</span>
         {p.status && (
-          <span className={`shrink-0 text-[10px] px-2 py-0.5 rounded-full font-medium ${statusBadgeClass(p.status)}`}>
+          <span className={`shrink-0 text-[10px] px-2 py-0.5 rounded-full font-semibold ${statusBadgeClass(p.status)}`}>
             {p.status}
           </span>
         )}
       </div>
-    </button>
+    </div>
   );
 }

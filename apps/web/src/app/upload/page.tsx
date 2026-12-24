@@ -1,10 +1,10 @@
 "use client";
 
 import { useState } from "react";
-import { UploadCloud } from "lucide-react";
+import { ChevronRight, Home, RefreshCw, UploadCloud } from "lucide-react";
 import { api, putBlobWithProgress } from "@/lib/api";
 import { formatBytes, sha256Hex } from "@/lib/hash";
-import { getStoredWorkspaceId } from "@/lib/storage";
+import { useSession } from "@/lib/session-context";
 import type { JobStatus } from "@/lib/types";
 
 interface UploadEntry {
@@ -18,20 +18,22 @@ interface UploadEntry {
 
 function UploadEntryRow({ entry, onRetry }: { entry: UploadEntry; onRetry: () => void }) {
   const pct = entry.job ? entry.job.progress_pct : entry.progress;
-  const barCls = entry.error ? "bg-rose-500" : "bg-signal-500";
+  const barCls = entry.error ? "bg-rose-500" : "bg-brand-600";
   return (
-    <div className="rounded-xl bg-ink-900 border border-ink-800 p-4 space-y-2">
-      <div className="flex items-center justify-between text-sm">
-        <span className="font-medium truncate">{entry.filename}</span>
-        <span className="text-xs text-ink-300">{formatBytes(entry.size)} · {entry.phase}</span>
+    <div className="rounded-2xl bg-white border border-canvas-300 p-4 space-y-2.5 shadow-sm">
+      <div className="flex items-center justify-between gap-3 text-sm">
+        <span className="font-semibold text-ink-950 truncate">{entry.filename}</span>
+        <span className="text-xs text-ink-500 shrink-0">{formatBytes(entry.size)} · {entry.phase}</span>
       </div>
-      <div className="h-2 rounded-full bg-ink-950 overflow-hidden">
+      <div className="h-2 rounded-full bg-canvas-200 overflow-hidden">
         <div className={`h-full transition-all ${barCls}`} style={{ width: `${pct}%` }} />
       </div>
-      {entry.error && <p className="text-xs text-rose-300">{entry.error}</p>}
-      {entry.job?.last_error && <p className="text-xs text-rose-300">{entry.job.last_error}</p>}
+      {entry.error && <p className="text-xs text-rose-700">{entry.error}</p>}
+      {entry.job?.last_error && <p className="text-xs text-rose-700">{entry.job.last_error}</p>}
       {entry.job?.retryable && entry.job.state.startsWith("FAILED") && (
-        <button type="button" onClick={onRetry} className="text-xs px-2.5 py-1 rounded-md border border-ink-700 text-ink-200 hover:bg-ink-800">Thử lại</button>
+        <button type="button" onClick={onRetry} className="inline-flex items-center gap-1.5 text-xs font-semibold px-3 py-1.5 rounded-xl border border-canvas-300 text-ink-800 hover:bg-canvas-100">
+          <RefreshCw className="w-3 h-3" />Thử lại
+        </button>
       )}
     </div>
   );
@@ -53,9 +55,9 @@ async function uploadSingleFile(
     sha256: digest,
     idempotency_key: `${digest.slice(0, 24)}_${f.size}`,
   });
-  update({ phase: "Đang tải lên kho đối tượng…" });
+  update({ phase: "Đang tải lên object store…" });
   await putBlobWithProgress(intent.upload_url, f, (pct) => update({ progress: pct }));
-  update({ progress: 100, phase: "Đang xếp hàng xử lý…" });
+  update({ progress: 100, phase: "Đang xử lý & tạo chỉ mục…" });
   const job = await api.completeUpload(ws, intent.asset_id);
   update({ job, phase: job.state });
   void pollJob(ws, job.id);
@@ -63,18 +65,22 @@ async function uploadSingleFile(
 
 function UploadDropzone({ onFiles }: { onFiles: (f: FileList | null) => void }) {
   return (
-    <label className="block rounded-2xl border-2 border-dashed border-ink-700 hover:border-signal-500 bg-ink-900 p-10 text-center cursor-pointer transition">
-      <UploadCloud className="w-10 h-10 text-signal-400 mx-auto mb-3" />
-      <div className="text-sm font-medium">Chọn ảnh hoặc video (JPEG, PNG, WebP, MP4, AVI, MOV, WebM)</div>
-      <div className="text-xs text-ink-500 mt-1">Giới hạn mặc định 500 MB / tệp, tối đa 30 phút cho video.</div>
+    <label className="block rounded-2xl border-2 border-dashed border-canvas-300 hover:border-brand-600 bg-white p-12 text-center cursor-pointer transition shadow-sm">
+      <span className="w-12 h-12 rounded-2xl bg-brand-100 text-brand-700 flex items-center justify-center mx-auto mb-3">
+        <UploadCloud className="w-6 h-6" />
+      </span>
+      <div className="text-sm font-semibold text-ink-950">Chọn ảnh hoặc video (JPEG, PNG, WebP, MP4, AVI, MOV, WebM)</div>
+      <div className="text-xs text-ink-500 mt-1">Tự động tính SHA-256 chống trùng lặp, trích xuất OCR và tạo embedding đa phương thức.</div>
       <input type="file" multiple accept="image/jpeg,image/png,image/webp,video/mp4,video/x-msvideo,video/quicktime,video/webm" className="hidden" onChange={(e) => onFiles(e.target.files)} />
     </label>
   );
 }
 
 function useUploadEntries() {
+  const { activeWs, openAuth } = useSession();
   const [entries, setEntries] = useState<UploadEntry[]>([]);
-  const updateEntry = (idx: number, patch: Partial<UploadEntry>) => setEntries((prev) => prev.map((e, i) => (i === idx ? { ...e, ...patch } : e)));
+  const updateEntry = (idx: number, patch: Partial<UploadEntry>) =>
+    setEntries((prev) => prev.map((e, i) => (i === idx ? { ...e, ...patch } : e)));
 
   const pollJob = async (ws: string, jobId: string, idx: number) => {
     for (let i = 0; i < 60; i += 1) {
@@ -87,23 +93,22 @@ function useUploadEntries() {
 
   const handleFiles = async (fileList: FileList | null) => {
     if (!fileList || fileList.length === 0) return;
-    const ws = getStoredWorkspaceId();
-    if (!ws) { setEntries([{ filename: "—", size: 0, progress: 0, phase: "Lỗi", error: "Chưa cấu hình Workspace ID." }]); return; }
+    if (!activeWs) { openAuth(); return; }
     const files = Array.from(fileList);
     const startIdx = entries.length;
     setEntries((prev) => [...prev, ...files.map((f) => ({ filename: f.name, size: f.size, progress: 0, phase: "Đang tính SHA-256…" }))]);
     for (let i = 0; i < files.length; i += 1) {
-      try { await uploadSingleFile(ws, files[i], (p) => updateEntry(startIdx + i, p), (w, j) => pollJob(w, j, startIdx + i)); }
+      try { await uploadSingleFile(activeWs, files[i], (p) => updateEntry(startIdx + i, p), (w, j) => pollJob(w, j, startIdx + i)); }
       catch (err) { updateEntry(startIdx + i, { phase: "Lỗi", error: err instanceof Error ? err.message : "Upload thất bại." }); }
     }
   };
 
   const retryEntry = async (idx: number) => {
-    const entry = entries[idx];
-    const ws = getStoredWorkspaceId();
-    if (!entry?.job || !ws) return;
-    try { const job = await api.retryJob(ws, entry.job.id); updateEntry(idx, { job, phase: job.state, error: undefined }); void pollJob(ws, job.id, idx); }
-    catch (err) { updateEntry(idx, { error: err instanceof Error ? err.message : "Không retry được job." }); }
+    const job = entries[idx]?.job;
+    if (!activeWs || !job) return;
+    const next = await api.retryJob(activeWs, job.id);
+    updateEntry(idx, { job: next, phase: next.state, error: undefined });
+    void pollJob(activeWs, next.id, idx);
   };
 
   return { entries, handleFiles, retryEntry };
@@ -112,13 +117,20 @@ function useUploadEntries() {
 export default function UploadPage() {
   const { entries, handleFiles, retryEntry } = useUploadEntries();
   return (
-    <div className="max-w-3xl mx-auto space-y-6">
+    <div className="max-w-4xl w-full mx-auto p-5 md:p-8 space-y-6">
       <header>
-        <h1 className="text-2xl font-semibold tracking-tight">Tải lên media</h1>
-        <p className="text-sm text-ink-300 mt-1">Tải trực tiếp lên MinIO bằng presigned URL, xác thực SHA-256 và idempotency key, sau đó theo dõi tiến trình indexing bất đồng bộ.</p>
+        <div className="flex items-center gap-1.5 text-xs text-ink-500 mb-2">
+          <Home className="w-3.5 h-3.5" /><ChevronRight className="w-3.5 h-3.5" /><span className="font-medium text-ink-700">Tải lên</span>
+        </div>
+        <h1 className="text-2xl md:text-[28px] font-bold tracking-tight text-ink-950">Tải lên &amp; lập chỉ mục media</h1>
+        <p className="text-sm text-ink-500 mt-1">Tải lên trực tiếp qua pre-signed URL và theo dõi tiến trình indexing bất đồng bộ.</p>
       </header>
-      <UploadDropzone onFiles={(f) => void handleFiles(f)} />
-      {entries.length > 0 && <div className="space-y-3">{entries.map((e, idx) => <UploadEntryRow key={`${e.filename}-${idx}`} entry={e} onRetry={() => void retryEntry(idx)} />)}</div>}
+      <UploadDropzone onFiles={handleFiles} />
+      {entries.length > 0 && (
+        <div className="space-y-3">
+          {entries.map((e, idx) => <UploadEntryRow key={`${e.filename}-${idx}`} entry={e} onRetry={() => void retryEntry(idx)} />)}
+        </div>
+      )}
     </div>
   );
 }
