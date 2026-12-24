@@ -1,134 +1,214 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 680" width="1280" height="680" role="img" aria-label="VietMedia Search System Architecture">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1320 700" width="1320" height="700" role="img" aria-label="VietMedia Search System Architecture">
   <defs>
     <style>
       .bg { fill: #ffffff; }
-      .title { font: 700 22px Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; fill: #09090b; }
-      .subtitle { font: 400 13px Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; fill: #71717a; }
-      .col-label { font: 600 11px Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; fill: #71717a; letter-spacing: 0.08em; }
-      .box { fill: #fafafa; stroke: #d4d4d8; stroke-width: 1.25; rx: 10; }
-      .box-accent { fill: #ffffff; stroke: #18181b; stroke-width: 1.5; rx: 10; }
-      .gpu-wrap { fill: #f8fafc; stroke: #94a3b8; stroke-width: 1.5; stroke-dasharray: 6 4; rx: 12; }
-      .model-box { fill: #ffffff; stroke: #cbd5e1; stroke-width: 1.25; rx: 8; }
-      .h { font: 600 14px Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; fill: #09090b; }
-      .p { font: 400 11.5px Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; fill: #52525b; }
-      .tag { font: 600 10.5px Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; fill: #0f172a; }
-      .edge { fill: none; stroke: #52525b; stroke-width: 1.5; marker-end: url(#arrow); }
-      .edge-dashed { fill: none; stroke: #71717a; stroke-width: 1.4; stroke-dasharray: 5 4; marker-end: url(#arrow); }
-      .edge-lbl { font: 500 11px Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; fill: #3f3f46; }
+      .title { font: 700 20px "Segoe UI", Inter, -apple-system, Roboto, sans-serif; fill: #0f172a; }
+      .sub { font: 400 12.5px "Segoe UI", Inter, -apple-system, Roboto, sans-serif; fill: #64748b; }
+      .zone-lbl { font: 700 10.5px "Segoe UI", Inter, -apple-system, Roboto, sans-serif; letter-spacing: 0.08em; }
+      .card { fill: #ffffff; stroke-width: 1.3; rx: 10; filter: url(#shadow); }
+      .h { font: 600 13.5px "Segoe UI", Inter, -apple-system, Roboto, sans-serif; fill: #0f172a; }
+      .p { font: 400 11.2px "Segoe UI", Inter, -apple-system, Roboto, sans-serif; fill: #475569; }
+      .badge-txt { font: 700 10px "Segoe UI", Inter, sans-serif; fill: #ffffff; }
+      .edge { fill: none; stroke: #475569; stroke-width: 1.6; stroke-linejoin: round; marker-end: url(#arrow); }
+      .edge-blue { fill: none; stroke: #2563eb; stroke-width: 1.6; stroke-linejoin: round; marker-end: url(#arrow-blue); }
+      .edge-purple { fill: none; stroke: #7c3aed; stroke-width: 1.6; stroke-linejoin: round; marker-end: url(#arrow-purple); }
+      .edge-dash { fill: none; stroke: #64748b; stroke-width: 1.5; stroke-dasharray: 5 4; stroke-linejoin: round; marker-end: url(#arrow); }
+      .elbl { font: 500 11px "Segoe UI", Inter, sans-serif; fill: #334155; }
     </style>
+    <filter id="shadow" x="-4%" y="-6%" width="108%" height="116%">
+      <feDropShadow dx="0" dy="2" stdDeviation="2.5" flood-color="#0f172a" flood-opacity="0.06" />
+    </filter>
     <marker id="arrow" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
-      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#52525b" />
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#475569" />
+    </marker>
+    <marker id="arrow-blue" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#2563eb" />
+    </marker>
+    <marker id="arrow-purple" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#7c3aed" />
     </marker>
   </defs>
 
-  <rect width="1280" height="680" class="bg" />
+  <rect width="1320" height="700" class="bg" />
 
-  <!-- Header -->
-  <text x="40" y="48" class="title">VietMedia Search — System Architecture</text>
-  <text x="40" y="70" class="subtitle">Multi-tenant Vietnamese multimodal retrieval and grounded Visual QA sized for a single 16 GB GPU (Tesla T4)</text>
-  <line x1="40" y1="88" x2="1240" y2="88" stroke="#e4e4e7" stroke-width="1" />
+  <!-- Figure Header -->
+  <text x="36" y="42" class="title">VietMedia Search — Production System &amp; AI Serving Architecture</text>
+  <text x="36" y="63" class="sub">Single-GPU-owner multimodal retrieval (SigLIP-2 Dual-LoRA) and grounded Visual QA (Qwen3-VL-8B 4-bit QLoRA) on 1× Tesla T4 (16 GB)</text>
+  <line x1="36" y1="80" x2="1284" y2="80" stroke="#e2e8f0" stroke-width="1" />
 
-  <!-- Column Headers -->
-  <text x="40" y="118" class="col-label">CLIENT</text>
-  <text x="290" y="118" class="col-label">APPLICATION &amp; ASYNC INGESTION</text>
-  <text x="610" y="118" class="col-label">DATA &amp; VECTOR STORES</text>
-  <text x="900" y="118" class="col-label">SINGLE-GPU-OWNER SERVING (1× T4 16 GB)</text>
+  <!-- Zone 1: Client (Slate) -->
+  <rect x="36" y="104" width="212" height="444" rx="14" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.2" />
+  <text x="52" y="126" class="zone-lbl" fill="#475569">CLIENT LAYER</text>
 
-  <!-- Column 1: Client -->
-  <rect x="40" y="140" width="200" height="110" class="box-accent" />
-  <text x="58" y="172" class="h">Web UI (apps/web)</text>
-  <text x="58" y="194" class="p">Next.js 15.5 + TypeScript</text>
-  <text x="58" y="212" class="p">Search, Library, Upload</text>
-  <text x="58" y="230" class="p">Grounded Visual QA</text>
+  <!-- Zone 2: Application & Async (Blue) -->
+  <rect x="284" y="104" width="286" height="444" rx="14" fill="#eff6ff" stroke="#bfdbfe" stroke-width="1.2" />
+  <text x="300" y="126" class="zone-lbl" fill="#1d4ed8">APPLICATION &amp; ASYNC INGESTION</text>
 
-  <!-- Column 2: API & Worker -->
-  <rect x="290" y="140" width="260" height="128" class="box-accent" />
-  <text x="308" y="172" class="h">FastAPI Backend (apps/api)</text>
-  <text x="308" y="194" class="p">JWT Auth &amp; Workspace RBAC</text>
-  <text x="308" y="212" class="p">Hybrid Search (Dense + BM25 + RRF)</text>
-  <text x="308" y="230" class="p">Visual QA Orchestration &amp; Citations</text>
-  <text x="308" y="248" class="p">Pre-signed S3 Upload Intents</text>
+  <!-- Zone 3: Storage & Vector DB (Emerald) -->
+  <rect x="610" y="104" width="268" height="444" rx="14" fill="#ecfdf5" stroke="#a7f3d0" stroke-width="1.2" />
+  <text x="626" y="126" class="zone-lbl" fill="#047857">PERSISTENCE &amp; VECTOR STORES</text>
 
-  <rect x="290" y="340" width="260" height="128" class="box" />
-  <text x="308" y="372" class="h">Celery CPU Worker &amp; Beat</text>
-  <text x="308" y="394" class="p">Async Ingestion &amp; Keyframes</text>
-  <text x="308" y="412" class="p">EasyOCR Vietnamese Extraction</text>
-  <text x="308" y="430" class="p">Transactional Outbox &amp; Lease Recovery</text>
-  <text x="308" y="448" class="p">Orphan-free Asset Purge</text>
+  <!-- Zone 4: Single-GPU Serving (Violet) -->
+  <rect x="918" y="104" width="366" height="444" rx="14" fill="#f5f3ff" stroke="#c4b5fd" stroke-width="1.4" stroke-dasharray="6 4" />
+  <text x="934" y="126" class="zone-lbl" fill="#6d28d9">SINGLE-GPU SERVING (1× T4 16 GB)</text>
 
-  <!-- Column 3: Data Stores -->
-  <rect x="610" y="140" width="235" height="82" class="box" />
-  <text x="628" y="170" class="h">PostgreSQL 16</text>
-  <text x="628" y="190" class="p">Users, Workspaces, Assets,</text>
-  <text x="628" y="206" class="p">Segments, Jobs, OCR Text</text>
+  <!-- Card: Web UI -->
+  <rect x="52" y="148" width="180" height="126" class="card" stroke="#94a3b8" />
+  <g transform="translate(66, 162)">
+    <rect x="0" y="0" width="28" height="28" rx="7" fill="#0f172a" />
+    <rect x="6" y="7" width="16" height="12" rx="2" fill="none" stroke="#ffffff" stroke-width="1.6" />
+    <line x1="6" y1="11" x2="22" y2="11" stroke="#ffffff" stroke-width="1.4" />
+  </g>
+  <text x="102" y="176" class="h">Web UI</text>
+  <text x="102" y="191" class="p">Next.js 15 + TS</text>
+  <text x="66" y="216" class="p">• Hybrid Search</text>
+  <text x="66" y="233" class="p">• Library &amp; Upload</text>
+  <text x="66" y="250" class="p">• Grounded Visual QA</text>
 
-  <rect x="610" y="242" width="235" height="82" class="box" />
-  <text x="628" y="272" class="h">Qdrant v1.12.4</text>
-  <text x="628" y="292" class="p">Versioned HNSW Collections</text>
-  <text x="628" y="308" class="p">SigLIP-2 Vectors (dim = 1152)</text>
+  <!-- Card: FastAPI Backend -->
+  <rect x="302" y="148" width="250" height="148" class="card" stroke="#60a5fa" />
+  <g transform="translate(316, 162)">
+    <rect x="0" y="0" width="28" height="28" rx="7" fill="#2563eb" />
+    <path d="M15 6 L8 15 H14 L13 22 L20 13 H14 Z" fill="#ffffff" />
+  </g>
+  <text x="352" y="176" class="h">FastAPI Backend</text>
+  <text x="352" y="191" class="p">apps/api (Stateless CPU)</text>
+  <text x="316" y="216" class="p">• JWT Auth &amp; Workspace RBAC</text>
+  <text x="316" y="233" class="p">• Dense + Vietnamese BM25 + RRF</text>
+  <text x="316" y="250" class="p">• Visual QA &amp; Citation Validation</text>
+  <text x="316" y="267" class="p">• Pre-signed S3 Upload Intents</text>
 
-  <rect x="610" y="344" width="235" height="82" class="box" />
-  <text x="628" y="374" class="h">Redis 7</text>
-  <text x="628" y="394" class="p">Celery Broker &amp; Result Backend</text>
-  <text x="628" y="410" class="p">Query Embedding Cache</text>
+  <!-- Card: Celery Worker & Beat -->
+  <rect x="302" y="346" width="250" height="154" class="card" stroke="#60a5fa" />
+  <g transform="translate(316, 360)">
+    <rect x="0" y="0" width="28" height="28" rx="7" fill="#0284c7" />
+    <circle cx="14" cy="14" r="5" fill="none" stroke="#ffffff" stroke-width="1.8" />
+    <path d="M14 5 V8 M14 20 V23 M5 14 H8 M20 14 H23" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round" />
+  </g>
+  <text x="352" y="374" class="h">Celery Worker &amp; Beat</text>
+  <text x="352" y="389" class="p">apps/worker (CPU Pool)</text>
+  <text x="316" y="414" class="p">• Keyframe &amp; Segment Extraction</text>
+  <text x="316" y="431" class="p">• EasyOCR Vietnamese Text</text>
+  <text x="316" y="448" class="p">• Outbox Dispatch &amp; Lease Recovery</text>
+  <text x="316" y="465" class="p">• Fenced Orphan-Free Purge</text>
 
-  <rect x="610" y="446" width="235" height="82" class="box" />
-  <text x="628" y="476" class="h">MinIO (S3-Compatible)</text>
-  <text x="628" y="496" class="p">Private Media Blobs &amp; Thumbnails</text>
-  <text x="628" y="512" class="p">SHA-256 Deduplicated Storage</text>
+  <!-- Card: PostgreSQL -->
+  <rect x="628" y="148" width="232" height="82" class="card" stroke="#34d399" />
+  <g transform="translate(642, 162)">
+    <rect x="0" y="0" width="28" height="28" rx="7" fill="#059669" />
+    <ellipse cx="14" cy="9" rx="7" ry="3" fill="none" stroke="#ffffff" stroke-width="1.6" />
+    <path d="M7 9 V19 C7 20.7 10.1 22 14 22 C17.9 22 21 20.7 21 19 V9" fill="none" stroke="#ffffff" stroke-width="1.6" />
+  </g>
+  <text x="678" y="176" class="h">PostgreSQL 16</text>
+  <text x="678" y="193" class="p">Users, Assets, Segments,</text>
+  <text x="678" y="209" class="p">Jobs, Outbox &amp; OCR Text</text>
 
-  <!-- Column 4: Single-GPU-Owner Serving -->
-  <rect x="900" y="140" width="340" height="388" class="gpu-wrap" />
-  <rect x="920" y="160" width="300" height="76" class="box-accent" />
-  <text x="938" y="188" class="h">ai-service (src/vietmedia/serving)</text>
-  <text x="938" y="208" class="p">DeadlineScheduler (cost_aware_deadline)</text>
-  <text x="938" y="224" class="p">concurrency=1 · max_queue=8 · SHA-256 lock</text>
+  <!-- Card: Qdrant -->
+  <rect x="628" y="246" width="232" height="82" class="card" stroke="#34d399" />
+  <g transform="translate(642, 260)">
+    <rect x="0" y="0" width="28" height="28" rx="7" fill="#0d9488" />
+    <polygon points="14,6 21,10 21,18 14,22 7,18 7,10" fill="none" stroke="#ffffff" stroke-width="1.6" />
+    <circle cx="14" cy="14" r="2.2" fill="#ffffff" />
+  </g>
+  <text x="678" y="274" class="h">Qdrant v1.12.4</text>
+  <text x="678" y="291" class="p">Versioned HNSW Index</text>
+  <text x="678" y="307" class="p">SigLIP-2 Vectors (dim=1152)</text>
 
-  <rect x="920" y="260" width="300" height="108" class="model-box" />
-  <text x="938" y="288" class="h">SigLIP-2 SO400M + Dual-LoRA</text>
-  <text x="938" y="308" class="p">FP16 · 384px · dim = 1152</text>
-  <text x="938" y="326" class="p">Vietnamese Text &amp; Image Embeddings</text>
-  <text x="938" y="344" class="p">4-frame Mean Pooling for Video Clips</text>
+  <!-- Card: Redis -->
+  <rect x="628" y="344" width="232" height="82" class="card" stroke="#34d399" />
+  <g transform="translate(642, 358)">
+    <rect x="0" y="0" width="28" height="28" rx="7" fill="#dc2626" />
+    <path d="M7 12 L14 8 L21 12 L14 16 Z M7 16 L14 20 L21 16" fill="none" stroke="#ffffff" stroke-width="1.6" stroke-linejoin="round" />
+  </g>
+  <text x="678" y="372" class="h">Redis 7</text>
+  <text x="678" y="389" class="p">Celery Task Broker</text>
+  <text x="678" y="405" class="p">Query Embedding Cache</text>
 
-  <rect x="920" y="388" width="300" height="120" class="model-box" />
-  <text x="938" y="416" class="h">Qwen3-VL-8B (4-bit NF4 QLoRA)</text>
-  <text x="938" y="436" class="p">Dynamic 32px Grid (1.2M pixel budget)</text>
-  <text x="938" y="454" class="p">Single- &amp; Multi-Image Grounded QA</text>
-  <text x="938" y="472" class="p">Calibrated Selective Answering Gate</text>
-  <text x="938" y="490" class="p">Peak VRAM ~69.7% · 100% Freed on Stop</text>
+  <!-- Card: MinIO -->
+  <rect x="628" y="442" width="232" height="82" class="card" stroke="#34d399" />
+  <g transform="translate(642, 456)">
+    <rect x="0" y="0" width="28" height="28" rx="7" fill="#047857" />
+    <path d="M8 10 H20 L19 20 H9 Z M11 10 C11 7.5 17 7.5 17 10" fill="none" stroke="#ffffff" stroke-width="1.6" />
+  </g>
+  <text x="678" y="470" class="h">MinIO (S3)</text>
+  <text x="678" y="487" class="p">Private Media &amp; Thumbnails</text>
+  <text x="678" y="503" class="p">SHA-256 Deduplicated Blobs</text>
 
-  <!-- Edges -->
-  <!-- Web UI -> FastAPI -->
-  <path d="M 240 195 L 288 195" class="edge" />
-  <text x="244" y="186" class="edge-lbl">REST</text>
+  <!-- Card: ai-service Scheduler -->
+  <rect x="936" y="148" width="330" height="90" class="card" stroke="#8b5cf6" />
+  <g transform="translate(950, 162)">
+    <rect x="0" y="0" width="28" height="28" rx="7" fill="#7c3aed" />
+    <rect x="7" y="7" width="14" height="14" rx="2" fill="none" stroke="#ffffff" stroke-width="1.6" />
+    <rect x="11" y="11" width="6" height="6" fill="#ffffff" />
+  </g>
+  <text x="986" y="176" class="h">ai-service (Sole GPU Owner)</text>
+  <text x="986" y="193" class="p">DeadlineScheduler (cost_aware_deadline)</text>
+  <text x="986" y="211" class="p">concurrency=1 · max_queue=8 · SHA-256 lock</text>
 
-  <!-- Web UI -> MinIO (Pre-signed direct upload via bottom lane) -->
-  <path d="M 140 250 L 140 578 L 727 578 L 727 530" class="edge-dashed" />
-  <text x="290" y="568" class="edge-lbl">Pre-signed Direct Upload (HTTPS PUT, bypasses API)</text>
+  <!-- Card: SigLIP-2 -->
+  <rect x="936" y="264" width="330" height="110" class="card" stroke="#a78bfa" />
+  <g transform="translate(950, 278)">
+    <rect x="0" y="0" width="28" height="28" rx="7" fill="#4f46e5" />
+    <path d="M6 14 C8.5 9.5 19.5 9.5 22 14 C19.5 18.5 8.5 18.5 6 14 Z" fill="none" stroke="#ffffff" stroke-width="1.6" />
+    <circle cx="14" cy="14" r="2.5" fill="#ffffff" />
+  </g>
+  <text x="986" y="292" class="h">SigLIP-2 SO400M + Dual-LoRA</text>
+  <text x="986" y="310" class="p">FP16 · 384px · dim = 1152</text>
+  <text x="986" y="328" class="p">• Vietnamese Text &amp; Image Embeddings</text>
+  <text x="986" y="346" class="p">• 4-frame Mean Pooling for Video Clips</text>
+
+  <!-- Card: Qwen3-VL-8B -->
+  <rect x="936" y="396" width="330" height="128" class="card" stroke="#a78bfa" />
+  <g transform="translate(950, 410)">
+    <rect x="0" y="0" width="28" height="28" rx="7" fill="#6d28d9" />
+    <path d="M7 9 H21 V18 H13 L9 21 V18 H7 Z" fill="none" stroke="#ffffff" stroke-width="1.6" stroke-linejoin="round" />
+  </g>
+  <text x="986" y="424" class="h">Qwen3-VL-8B (4-bit NF4 QLoRA)</text>
+  <text x="986" y="442" class="p">Dynamic 32px Grid · 1.2M Pixel Budget</text>
+  <text x="986" y="460" class="p">• Single- &amp; Multi-Image Grounded QA</text>
+  <text x="986" y="478" class="p">• Calibrated Selective Answering Gate</text>
+  <text x="986" y="496" class="p">• Peak VRAM 69.7% · 100% Freed on Stop</text>
+
+  <!-- Connectors -->
+  <!-- 1. Web UI -> FastAPI -->
+  <path d="M 232 206 L 300 206" class="edge-blue" />
+  <circle cx="266" cy="190" r="9" fill="#2563eb" /><text x="263" y="193.5" class="badge-txt">1</text>
+
+  <!-- 2. Web UI -> MinIO (Direct Pre-signed Upload) -->
+  <path d="M 142 274 L 142 592 L 744 592 L 744 526" class="edge-dash" />
+  <circle cx="290" cy="592" r="9" fill="#047857" /><text x="287" y="595.5" class="badge-txt">2</text>
+  <text x="306" y="584" class="elbl">Pre-signed Direct Upload (HTTPS PUT directly to MinIO, bypassing API)</text>
 
   <!-- FastAPI -> Stores -->
-  <path d="M 550 176 L 608 176" class="edge" />
-  <path d="M 550 206 L 580 206 L 580 274 L 608 274" class="edge" />
-  <path d="M 550 226 L 570 226 L 570 374 L 608 374" class="edge" />
-  <path d="M 550 246 L 560 246 L 560 476 L 608 476" class="edge" />
+  <path d="M 552 184 L 626 184" class="edge" />
+  <path d="M 552 214 L 584 214 L 584 282 L 626 282" class="edge" />
+  <path d="M 552 240 L 576 240 L 576 376 L 626 376" class="edge" />
+  <path d="M 552 266 L 568 266 L 568 476 L 626 476" class="edge" />
 
   <!-- Redis -> Worker -->
-  <path d="M 610 396 L 552 396" class="edge" />
-  <text x="560" y="388" class="edge-lbl">Jobs</text>
+  <path d="M 628 398 L 554 398" class="edge-blue" />
+  <text x="578" y="391" class="elbl">Jobs</text>
 
   <!-- Worker -> PG / Qdrant / MinIO -->
-  <path d="M 550 364 L 588 364 L 588 196 L 608 196" class="edge-dashed" />
-  <path d="M 550 426 L 588 426 L 588 296 L 608 296" class="edge-dashed" />
-  <path d="M 550 446 L 578 446 L 578 498 L 608 498" class="edge-dashed" />
+  <path d="M 552 368 L 594 368 L 594 202 L 626 202" class="edge-dash" />
+  <path d="M 552 434 L 594 434 L 594 300 L 626 300" class="edge-dash" />
+  <path d="M 552 464 L 586 464 L 586 496 L 626 496" class="edge-dash" />
 
-  <!-- FastAPI & Worker -> ai-service (via top corridor) -->
-  <path d="M 420 140 L 420 124 L 1070 124 L 1070 158" class="edge" />
-  <text x="645" y="118" class="edge-lbl">Internal HTTP (X-Internal-Token) — Search Embeddings &amp; Visual QA</text>
+  <!-- 3. FastAPI -> ai-service (top corridor) -->
+  <path d="M 427 148 L 427 92 L 1101 92 L 1101 146" class="edge-purple" />
+  <circle cx="655" cy="92" r="9" fill="#7c3aed" /><text x="652" y="95.5" class="badge-txt">3</text>
+  <text x="670" y="96" class="elbl" fill="#5b21b6">Internal HTTP (X-Internal-Token) — Query Embeddings &amp; Grounded QA</text>
 
-  <path d="M 420 468 L 420 622 L 1070 622 L 1070 530" class="edge-dashed" />
-  <text x="655" y="612" class="edge-lbl">Batch Embeddings during Async Ingestion (X-Internal-Token)</text>
+  <!-- 4. Worker -> ai-service (bottom corridor) -->
+  <path d="M 427 500 L 427 642 L 1101 642 L 1101 550" class="edge-purple" />
+  <circle cx="655" cy="642" r="9" fill="#7c3aed" /><text x="652" y="645.5" class="badge-txt">4</text>
+  <text x="670" y="634" class="elbl" fill="#5b21b6">Batch Embeddings during Async Ingestion (X-Internal-Token)</text>
 
   <!-- Internal ai-service arrows -->
-  <path d="M 1070 236 L 1070 258" class="edge" />
-  <path d="M 1070 368 L 1070 386" class="edge" />
+  <path d="M 1101 238 L 1101 262" class="edge-purple" />
+  <path d="M 1101 374 L 1101 394" class="edge-purple" />
+
+  <!-- Legend Footer -->
+  <line x1="36" y1="670" x2="1284" y2="670" stroke="#e2e8f0" stroke-width="1" />
+  <text x="36" y="689" class="sub">Solid arrows: synchronous request path · Dashed arrows: asynchronous ingestion / direct object upload · Production images exclude offline/ training code.</text>
 </svg>
