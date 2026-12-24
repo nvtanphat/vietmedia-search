@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { ChevronRight, Home, RefreshCw, UploadCloud } from "lucide-react";
+import { ChevronRight, Home, RefreshCw, Trash2, UploadCloud } from "lucide-react";
 import { api, putBlobWithProgress } from "@/lib/api";
 import { formatBytes, sha256Hex } from "@/lib/hash";
 import { useSession } from "@/lib/session-context";
@@ -111,19 +111,28 @@ function useUploadEntries() {
     void pollJob(activeWs, next.id, idx);
   };
 
-  return { entries, handleFiles, retryEntry };
+  const clearEntries = () => setEntries([]);
+
+  return { entries, handleFiles, retryEntry, clearEntries };
 }
 
 export default function UploadPage() {
-  const { entries, handleFiles, retryEntry } = useUploadEntries();
+  const { entries, handleFiles, retryEntry, clearEntries } = useUploadEntries();
   return (
     <div className="w-full max-w-[1360px] px-6 md:px-8 py-6 space-y-5">
-      <header>
-        <div className="flex items-center gap-1.5 text-xs text-ink-500 mb-3">
-          <Home className="w-3.5 h-3.5" /><ChevronRight className="w-3.5 h-3.5" /><span className="font-medium text-ink-700">Tải lên</span>
+      <header className="flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <div className="flex items-center gap-1.5 text-xs text-ink-500 mb-3">
+            <Home className="w-3.5 h-3.5" /><ChevronRight className="w-3.5 h-3.5" /><span className="font-medium text-ink-700">Tải lên</span>
+          </div>
+          <h1 className="text-2xl font-bold tracking-tight text-ink-950">Tải lên &amp; lập chỉ mục media</h1>
+          <p className="text-sm text-ink-500 mt-1">Tải lên trực tiếp qua pre-signed URL và theo dõi tiến trình indexing bất đồng bộ.</p>
         </div>
-        <h1 className="text-2xl font-bold tracking-tight text-ink-950">Tải lên &amp; lập chỉ mục media</h1>
-        <p className="text-sm text-ink-500 mt-1">Tải lên trực tiếp qua pre-signed URL và theo dõi tiến trình indexing bất đồng bộ.</p>
+        {entries.length > 0 && (
+          <button type="button" onClick={clearEntries} className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-canvas-300 bg-white text-xs font-medium text-ink-700 hover:text-rose-600 transition">
+            <Trash2 className="w-3.5 h-3.5" />Xóa danh sách
+          </button>
+        )}
       </header>
       <UploadDropzone onFiles={handleFiles} />
       {entries.length > 0 && (

@@ -72,11 +72,11 @@ function FilterRow(p: { targetKind: KindFilter; mode: SearchMode; onKind: (k: Ki
 
 function LoadingGrid() {
   return (
-    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-      {[0, 1, 2, 3].map((i) => (
-        <div key={i} className="rounded-2xl border border-canvas-300 bg-white overflow-hidden animate-pulse">
-          <div className="aspect-[16/10] bg-canvas-200" />
-          <div className="p-3"><div className="h-4 w-2/3 rounded bg-canvas-200" /></div>
+    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
+      {[0, 1, 2, 3, 4, 5].map((i) => (
+        <div key={i} className="rounded-lg border border-canvas-300 bg-white overflow-hidden animate-pulse">
+          <div className="aspect-[4/3] bg-canvas-200" />
+          <div className="p-3"><div className="h-3.5 w-2/3 rounded bg-canvas-200" /></div>
         </div>
       ))}
     </div>
@@ -88,17 +88,18 @@ function SearchResultsCards(p: {
   selectedIds: Set<string>;
   onOpenHit: (h: SearchResultItem) => void;
   onToggleHit: (h: SearchResultItem) => void;
+  onDeleteId: (id: string) => void;
 }) {
   if (p.resp.results.length === 0) {
-    return <div className="rounded-2xl border border-canvas-300 bg-white p-10 text-center text-sm text-ink-500">Không tìm thấy media phù hợp với truy vấn hiện tại.</div>;
+    return <div className="rounded-lg border border-canvas-300 bg-canvas-100 p-10 text-center text-sm text-ink-500">Không tìm thấy media phù hợp với truy vấn hiện tại.</div>;
   }
   return (
-    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
       {p.resp.results.map((hit) => (
         <MediaCard
           key={`${hit.asset_id}-${hit.segment_id ?? "root"}`}
           title={hit.filename} kind={hit.kind} thumbnailUrl={hit.thumbnail_url} startMs={hit.start_ms} endMs={hit.end_ms}
-          selected={p.selectedIds.has(hit.asset_id)} onClick={() => p.onOpenHit(hit)} onToggleSelect={() => p.onToggleHit(hit)}
+          selected={p.selectedIds.has(hit.asset_id)} onClick={() => p.onOpenHit(hit)} onToggleSelect={() => p.onToggleHit(hit)} onDelete={() => p.onDeleteId(hit.asset_id)}
         />
       ))}
     </div>
@@ -114,25 +115,26 @@ function ExploreGrid(p: {
   onOpenAsset: (a: AssetDetail) => void;
   onToggleHit: (h: SearchResultItem) => void;
   onToggleAsset: (a: AssetDetail) => void;
+  onDeleteId: (id: string) => void;
 }) {
   if (p.loading) return <LoadingGrid />;
-  if (p.resp) return <SearchResultsCards resp={p.resp} selectedIds={p.selectedIds} onOpenHit={p.onOpenHit} onToggleHit={p.onToggleHit} />;
+  if (p.resp) return <SearchResultsCards resp={p.resp} selectedIds={p.selectedIds} onOpenHit={p.onOpenHit} onToggleHit={p.onToggleHit} onDeleteId={p.onDeleteId} />;
   if (p.initialAssets.length === 0) {
-    return <div className="rounded-2xl border border-canvas-300 bg-white p-10 text-center text-sm text-ink-500">Đăng nhập và tải lên ảnh/video để bắt đầu tìm kiếm đa phương thức.</div>;
+    return <div className="rounded-lg border border-canvas-300 bg-canvas-100 p-10 text-center text-sm text-ink-500">Đăng nhập và tải lên ảnh/video để bắt đầu tìm kiếm.</div>;
   }
   return (
-    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
       {p.initialAssets.map((a) => (
         <MediaCard
           key={a.id} title={a.filename} kind={a.kind} durationMs={a.duration_ms} thumbnailUrl={a.segments[0]?.thumbnail_url || a.preview_url}
-          selected={p.selectedIds.has(a.id)} onClick={() => p.onOpenAsset(a)} onToggleSelect={() => p.onToggleAsset(a)}
+          selected={p.selectedIds.has(a.id)} onClick={() => p.onOpenAsset(a)} onToggleSelect={() => p.onToggleAsset(a)} onDelete={() => p.onDeleteId(a.id)}
         />
       ))}
     </div>
   );
 }
 
-function useExploreSearch(activeWs: string, openAuth: () => void) {
+function useExploreSearch(activeWs: string, openAuth: () => void, removeSelectedMedia: (id: string) => void) {
   const [query, setQuery] = useState("");
   const [targetKind, setTargetKind] = useState<KindFilter>("");
   const [mode, setMode] = useState<SearchMode>("hybrid");
@@ -156,13 +158,23 @@ function useExploreSearch(activeWs: string, openAuth: () => void) {
     finally { setLoading(false); }
   };
 
-  return { query, setQuery, targetKind, setTargetKind, mode, setMode, loading, error, resp, initialAssets, runSearch };
+  const deleteAsset = async (id: string) => {
+    if (!activeWs) return;
+    try {
+      await api.deleteAsset(activeWs, id);
+      removeSelectedMedia(id);
+      setInitialAssets((prev) => prev.filter((a) => a.id !== id));
+      setResp((prev) => (prev ? { ...prev, results: prev.results.filter((r) => r.asset_id !== id) } : null));
+    } catch (err) { setError(err instanceof Error ? err.message : "Xóa media thất bại."); }
+  };
+
+  return { query, setQuery, targetKind, setTargetKind, mode, setMode, loading, error, resp, initialAssets, runSearch, deleteAsset };
 }
 
 export default function SearchPage() {
-  const { activeWs, selectedMedia, toggleSelectedMedia, openAuth } = useSession();
+  const { activeWs, selectedMedia, toggleSelectedMedia, removeSelectedMedia, openAuth } = useSession();
   const preview = useMediaPreviewModal(activeWs);
-  const s = useExploreSearch(activeWs, openAuth);
+  const s = useExploreSearch(activeWs, openAuth, removeSelectedMedia);
   const selectedIds = new Set(selectedMedia.map((m) => m.asset_id));
   const thumbMap: Record<string, string | null> = {};
   s.initialAssets.forEach((a) => { thumbMap[a.id] = a.segments[0]?.thumbnail_url || a.preview_url; });
@@ -186,9 +198,10 @@ export default function SearchPage() {
           onOpenAsset={(a) => void preview.openAsset({ assetId: a.id, title: a.filename, kind: a.kind })}
           onToggleHit={(h) => toggleSelectedMedia({ asset_id: h.asset_id, filename: h.filename, kind: h.kind, thumbnail_url: h.thumbnail_url, start_ms: h.start_ms, end_ms: h.end_ms })}
           onToggleAsset={(a) => toggleSelectedMedia({ asset_id: a.id, filename: a.filename, kind: a.kind, thumbnail_url: a.segments[0]?.thumbnail_url || a.preview_url })}
+          onDeleteId={(id) => void s.deleteAsset(id)}
         />
       </div>
-      <AiAssistantPanel className="w-full xl:w-[360px] shrink-0 xl:sticky xl:top-0 xl:h-screen" thumbnailMap={thumbMap} onSelectCitation={preview.openCitation} />
+      <AiAssistantPanel className="w-full xl:w-[350px] shrink-0 xl:sticky xl:top-0 xl:h-screen" thumbnailMap={thumbMap} onSelectCitation={preview.openCitation} />
       <MediaPreviewModal target={preview.target} onClose={preview.close} />
     </div>
   );

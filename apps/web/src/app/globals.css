@@ -4,11 +4,11 @@
 
 html,
 body {
-  background-color: #f6f7f4;
-  color: #161b19;
+  background-color: #ffffff;
+  color: #09090b;
   font-feature-settings: "cv02", "cv03", "cv04", "cv11";
 }
 
 * {
-  border-color: #e2e5df;
+  border-color: #e4e4e7;
 }

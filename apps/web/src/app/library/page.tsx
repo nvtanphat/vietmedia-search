@@ -80,11 +80,12 @@ function LibraryGrid(p: {
   selectedIds: Set<string>;
   onInspect: (a: AssetDetail) => void;
   onToggleSelect: (a: AssetDetail) => void;
+  onDelete: (a: AssetDetail) => void;
 }) {
   if (p.loading) {
     return (
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-        {[0, 1, 2].map((i) => <div key={i} className="rounded-2xl border border-canvas-300 bg-white aspect-[16/10] animate-pulse bg-canvas-200" />)}
+        {[0, 1, 2].map((i) => <div key={i} className="rounded-xl border border-canvas-300 bg-white aspect-[16/10] animate-pulse bg-canvas-200" />)}
       </div>
     );
   }
@@ -98,6 +99,7 @@ function LibraryGrid(p: {
           selected={p.selectedIds.has(a.id)}
           onClick={() => p.onInspect(a)}
           onToggleSelect={() => p.onToggleSelect(a)}
+          onDelete={() => p.onDelete(a)}
         />
       ))}
     </div>
@@ -123,7 +125,7 @@ function useLibraryState(activeWs: string, kindFilter: string) {
 }
 
 export default function LibraryPage() {
-  const { activeWs, selectedMedia, toggleSelectedMedia } = useSession();
+  const { activeWs, selectedMedia, toggleSelectedMedia, removeSelectedMedia } = useSession();
   const [kindFilter, setKindFilter] = useState("");
   const lib = useLibraryState(activeWs, kindFilter);
 
@@ -135,8 +137,12 @@ export default function LibraryPage() {
 
   const handleDelete = async (a: AssetDetail) => {
     if (!activeWs) return;
-    try { await api.deleteAsset(activeWs, a.id); if (lib.inspect?.id === a.id) lib.setInspect(null); void lib.load(); }
-    catch (err) { lib.setError(err instanceof Error ? err.message : "Xóa media thất bại."); }
+    try {
+      await api.deleteAsset(activeWs, a.id);
+      removeSelectedMedia(a.id);
+      if (lib.inspect?.id === a.id) lib.setInspect(null);
+      void lib.load();
+    } catch (err) { lib.setError(err instanceof Error ? err.message : "Xóa media thất bại."); }
   };
 
   const selectedIds = new Set(selectedMedia.map((m) => m.asset_id));
@@ -150,6 +156,7 @@ export default function LibraryPage() {
         items={lib.items} loading={lib.loading} error={lib.error} activeWs={activeWs} inspectId={lib.inspect?.id} selectedIds={selectedIds}
         onInspect={(a) => api.getAsset(activeWs, a.id).then(lib.setInspect).catch(() => lib.setInspect(a))}
         onToggleSelect={(a) => toggleSelectedMedia({ asset_id: a.id, filename: a.filename, kind: a.kind, thumbnail_url: a.segments[0]?.thumbnail_url || a.preview_url })}
+        onDelete={(a) => void handleDelete(a)}
       />
     </div>
   );

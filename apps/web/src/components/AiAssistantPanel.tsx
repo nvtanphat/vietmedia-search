@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { Film, Image as ImageIcon, Loader2, MessageSquareText, Send, Sparkles, UserRound, X } from "lucide-react";
+import { Film, Image as ImageIcon, Loader2, Send, Trash2, X } from "lucide-react";
 import { CitationChip } from "@/components/CitationChip";
 import { api } from "@/lib/api";
 import { useSession, type SelectedMediaItem } from "@/lib/session-context";
@@ -15,10 +15,17 @@ export interface QaTurn {
   response?: QAResponse;
 }
 
-function SelectedMediaList({ items, onRemove }: { items: SelectedMediaItem[]; onRemove: (id: string) => void }) {
+function SelectedMediaList({ items, onRemove, onClear }: { items: SelectedMediaItem[]; onRemove: (id: string) => void; onClear: () => void }) {
   return (
     <div className="space-y-2">
-      <div className="text-xs font-semibold text-ink-900">Media đã chọn ({items.length})</div>
+      <div className="flex items-center justify-between">
+        <span className="text-xs font-semibold text-ink-900">Media đã chọn ({items.length})</span>
+        {items.length > 0 && (
+          <button type="button" onClick={onClear} className="text-[11px] font-medium text-ink-500 hover:text-rose-600 transition">
+            Bỏ chọn hết
+          </button>
+        )}
+      </div>
       {items.length === 0 ? (
         <div className="rounded-xl border border-dashed border-canvas-300 bg-white/70 px-3 py-2.5 text-xs text-ink-500">
           Chưa chọn media cụ thể — AI sẽ tự truy xuất toàn kho khi bạn đặt câu hỏi.
@@ -65,61 +72,62 @@ function AnswerText({ answer, citations, onSelectCitation }: { answer: string; c
 
 function AssistantBubble({ turn, thumbMap, onSelectCitation }: { turn: QaTurn; thumbMap: Record<string, string | null>; onSelectCitation: (c: CitationItem) => void }) {
   return (
-    <div className="flex items-start gap-2.5">
-      <span className="w-7 h-7 rounded-full bg-brand-600 text-white flex items-center justify-center shrink-0 mt-0.5">
-        <Sparkles className="w-3.5 h-3.5" />
-      </span>
-      <div className="flex-1 min-w-0 rounded-xl border border-canvas-300 bg-white p-3.5 shadow-sm space-y-3">
-        {turn.loading && (
-          <div className="flex items-center gap-2 text-xs text-ink-500">
-            <Loader2 className="w-3.5 h-3.5 animate-spin text-brand-600" />
-            Đang suy luận từ bằng chứng…
-          </div>
-        )}
-        {turn.error && <div className="rounded-xl bg-rose-50 border border-rose-200 px-3 py-2 text-xs text-rose-700">{turn.error}</div>}
-        {turn.response && (
-          <>
-            {turn.response.status !== "answered" && (
-              <span className="inline-block text-[11px] font-semibold px-2 py-0.5 rounded-full bg-amber-100 text-amber-800">
-                {turn.response.status} · {turn.response.qa_mode}
-              </span>
-            )}
-            <AnswerText answer={turn.response.answer_vi} citations={turn.response.citations} onSelectCitation={onSelectCitation} />
-            {turn.response.citations.length > 0 && (
-              <div className="rounded-xl bg-canvas-50 border border-canvas-300 p-2.5 space-y-2">
-                <div className="text-xs font-semibold text-ink-900">Nguồn tham chiếu</div>
-                <div className="space-y-1.5">
-                  {turn.response.citations.map((c) => (
-                    <CitationChip key={c.evidence_id} citation={c} thumbnailUrl={thumbMap[c.asset_id]} onSelect={onSelectCitation} />
-                  ))}
-                </div>
-              </div>
-            )}
-          </>
-        )}
+    <div className="rounded-lg border border-canvas-300 bg-white p-3 space-y-2.5">
+      <div className="flex items-center justify-between text-[11px] font-medium text-ink-500">
+        <span>VietMedia</span>
+        {turn.response && <span>{turn.response.latency_ms.toFixed(0)} ms</span>}
       </div>
+      {turn.loading && (
+        <div className="flex items-center gap-2 text-xs text-ink-500">
+          <Loader2 className="w-3.5 h-3.5 animate-spin text-ink-700" />
+          Đang xử lý…
+        </div>
+      )}
+      {turn.error && <div className="rounded bg-rose-50 border border-rose-200 px-2.5 py-2 text-xs text-rose-700">{turn.error}</div>}
+      {turn.response && (
+        <>
+          {turn.response.status !== "answered" && (
+            <span className="inline-block text-[11px] font-medium px-2 py-0.5 rounded bg-amber-100 text-amber-800">
+              {turn.response.status} · {turn.response.qa_mode}
+            </span>
+          )}
+          <AnswerText answer={turn.response.answer_vi} citations={turn.response.citations} onSelectCitation={onSelectCitation} />
+          {turn.response.citations.length > 0 && (
+            <div className="pt-2 border-t border-canvas-300 space-y-1.5">
+              <div className="text-[11px] font-medium text-ink-500">Nguồn tham chiếu</div>
+              {turn.response.citations.map((c) => (
+                <CitationChip key={c.evidence_id} citation={c} thumbnailUrl={thumbMap[c.asset_id]} onSelect={onSelectCitation} />
+              ))}
+            </div>
+          )}
+        </>
+      )}
     </div>
   );
 }
 
-function TurnList({ turns, thumbMap, onSelectCitation }: { turns: QaTurn[]; thumbMap: Record<string, string | null>; onSelectCitation: (c: CitationItem) => void }) {
+function TurnList({ turns, thumbMap, onSelectCitation, onDeleteTurn }: {
+  turns: QaTurn[];
+  thumbMap: Record<string, string | null>;
+  onSelectCitation: (c: CitationItem) => void;
+  onDeleteTurn: (id: string) => void;
+}) {
   if (turns.length === 0) {
     return (
-      <div className="py-10 text-center text-xs text-ink-500 space-y-1">
-        <p className="font-medium text-ink-700">Sẵn sàng trả lời từ bằng chứng thực tế</p>
-        <p>Đặt câu hỏi tiếng Việt về ảnh, infographic hoặc video trong kho.</p>
+      <div className="py-8 text-center text-xs text-ink-500">
+        Chọn media hoặc đặt câu hỏi để tra cứu từ kho tài nguyên.
       </div>
     );
   }
   return (
     <div className="space-y-4">
       {turns.map((t) => (
-        <div key={t.id} className="space-y-3">
-          <div className="flex items-start justify-end gap-2">
-            <div className="rounded-xl bg-brand-600 text-white px-3.5 py-2 text-[13.5px] max-w-[82%] shadow-sm">{t.question}</div>
-            <span className="w-7 h-7 rounded-full border border-canvas-300 bg-white text-ink-600 flex items-center justify-center shrink-0 mt-0.5">
-              <UserRound className="w-3.5 h-3.5" />
-            </span>
+        <div key={t.id} className="space-y-2 group/turn">
+          <div className="flex items-start justify-end gap-1.5">
+            <button type="button" onClick={() => onDeleteTurn(t.id)} aria-label="Xóa lượt hỏi đáp" className="p-1 mt-1 rounded text-ink-300 hover:text-rose-600 opacity-0 group-hover/turn:opacity-100 transition">
+              <Trash2 className="w-3.5 h-3.5" />
+            </button>
+            <div className="rounded-lg bg-ink-900 text-white px-3 py-2 text-[13px] max-w-[88%]">{t.question}</div>
           </div>
           <AssistantBubble turn={t} thumbMap={thumbMap} onSelectCitation={onSelectCitation} />
         </div>
@@ -129,7 +137,7 @@ function TurnList({ turns, thumbMap, onSelectCitation }: { turns: QaTurn[]; thum
 }
 
 function useAiChat() {
-  const { activeWs, selectedMedia, removeSelectedMedia, openAuth } = useSession();
+  const { activeWs, selectedMedia, removeSelectedMedia, clearSelectedMedia, openAuth } = useSession();
   const [question, setQuestion] = useState("");
   const [turns, setTurns] = useState<QaTurn[]>([]);
   const [busy, setBusy] = useState(false);
@@ -153,7 +161,23 @@ function useAiChat() {
     } finally { setBusy(false); }
   };
 
-  return { selectedMedia, removeSelectedMedia, question, setQuestion, turns, busy, ask };
+  const deleteTurn = (id: string) => setTurns((prev) => prev.filter((t) => t.id !== id));
+  const clearTurns = () => setTurns([]);
+
+  return { selectedMedia, removeSelectedMedia, clearSelectedMedia, question, setQuestion, turns, busy, ask, deleteTurn, clearTurns };
+}
+
+function PanelHeader({ hasTurns, onClear }: { hasTurns: boolean; onClear: () => void }) {
+  return (
+    <div className="px-4 py-3.5 border-b border-canvas-300 flex items-center justify-between gap-2 bg-white">
+      <h2 className="text-sm font-semibold text-ink-950">Hỏi đáp media</h2>
+      {hasTurns && (
+        <button type="button" onClick={onClear} className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-canvas-300 bg-white text-xs text-ink-700 hover:text-rose-600 hover:border-rose-200 transition">
+          <Trash2 className="w-3 h-3" />Xóa chat
+        </button>
+      )}
+    </div>
+  );
 }
 
 export function AiAssistantPanel({
@@ -171,13 +195,10 @@ export function AiAssistantPanel({
 
   return (
     <aside className={`flex flex-col bg-canvas-100 border-l border-canvas-300 ${className}`}>
-      <div className="px-5 py-4 border-b border-canvas-300 flex items-center gap-2.5">
-        <MessageSquareText className="w-5 h-5 text-ink-900" />
-        <h2 className="text-[17px] font-bold text-ink-950">Hỏi AI về media</h2>
-      </div>
+      <PanelHeader hasTurns={chat.turns.length > 0} onClear={chat.clearTurns} />
       <div className="flex-1 overflow-y-auto p-4 space-y-4">
-        <SelectedMediaList items={chat.selectedMedia} onRemove={chat.removeSelectedMedia} />
-        <TurnList turns={chat.turns} thumbMap={mergedThumbs} onSelectCitation={onSelectCitation} />
+        <SelectedMediaList items={chat.selectedMedia} onRemove={chat.removeSelectedMedia} onClear={chat.clearSelectedMedia} />
+        <TurnList turns={chat.turns} thumbMap={mergedThumbs} onSelectCitation={onSelectCitation} onDeleteTurn={chat.deleteTurn} />
       </div>
       <form onSubmit={chat.ask} className="p-4 border-t border-canvas-300 bg-canvas-100">
         <div className="flex items-center gap-2 rounded-lg border border-canvas-300 bg-white px-3 py-1.5 shadow-sm focus-within:border-brand-600">

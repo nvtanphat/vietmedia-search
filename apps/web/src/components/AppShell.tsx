@@ -16,13 +16,11 @@ const NAV = [
 
 function BrandMark() {
   return (
-    <Link href="/" className="flex items-center gap-2.5">
-      <span className="w-8 h-8 rounded-xl bg-brand-600 flex items-center justify-center shadow-sm">
-        <svg viewBox="0 0 24 24" className="w-4 h-4 text-white fill-current" aria-hidden="true">
-          <path d="M7 5.5v13l11-6.5-11-6.5z" />
-        </svg>
+    <Link href="/" className="flex items-center gap-2">
+      <span className="w-7 h-7 rounded-md bg-ink-900 text-white text-xs font-bold tracking-tight flex items-center justify-center">
+        VM
       </span>
-      <span className="text-[19px] font-bold tracking-tight text-ink-950">VietMedia</span>
+      <span className="text-[16px] font-semibold tracking-tight text-ink-950">VietMedia</span>
     </Link>
   );
 }
@@ -141,7 +139,7 @@ function ShellInner({ children }: { children: React.ReactNode }) {
           <button type="button" aria-label="Đóng menu" className="flex-1 bg-black/30" onClick={() => setMobileNav(false)} />
         </div>
       )}
-      <aside className="hidden lg:block w-56 shrink-0 sticky top-0 h-screen">
+      <aside className="hidden lg:block w-52 shrink-0 sticky top-0 h-screen">
         <SidebarContent pathname={pathname} />
       </aside>
       <main className="flex-1 min-w-0 flex flex-col">{children}</main>
