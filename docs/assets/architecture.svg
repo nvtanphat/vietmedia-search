@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1320 700" width="1320" height="700" role="img" aria-label="VietMedia Search System Architecture">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 84 1320 616" width="1320" height="616" role="img" aria-label="VietMedia Search System Architecture">
   <defs>
     <style>
       .bg { fill: #ffffff; }
@@ -29,12 +29,7 @@
     </marker>
   </defs>
 
-  <rect width="1320" height="700" class="bg" />
-
-  <!-- Figure Header -->
-  <text x="36" y="42" class="title">VietMedia Search — Production System &amp; AI Serving Architecture</text>
-  <text x="36" y="63" class="sub">Single-GPU-owner multimodal retrieval (SigLIP-2 Dual-LoRA) and grounded Visual QA (Qwen3-VL-8B 4-bit QLoRA) on 1× Tesla T4 (16 GB)</text>
-  <line x1="36" y1="80" x2="1284" y2="80" stroke="#e2e8f0" stroke-width="1" />
+  <rect x="0" y="84" width="1320" height="616" class="bg" />
 
   <!-- Zone 1: Client (Slate) -->
   <rect x="36" y="104" width="212" height="444" rx="14" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.2" />
