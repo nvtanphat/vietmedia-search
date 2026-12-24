@@ -57,13 +57,13 @@ All evaluations follow strict split isolation and identical production-serving p
 
 ### Retrieval & Visual QA
 
-| Benchmark | Configuration | Measured Metrics |
-|---|---|---|
-| `MSVD-Vi` test (`175` clips / `875` queries) | `SigLIP-2` Dual-LoRA (`4f` mean pooling) | `R@1=0.6720`, `R@5=0.8983`, `R@10=0.9349`, `MRR=0.7718`, `nDCG@10=0.8097` |
-| `UIT-OpenViIC` test (`2,001` imgs / `10,000` queries, zero-shot) | `SigLIP-2` Dual-LoRA | `T2I R@1=0.3948`, `R@5=0.6274`, `MRR=0.5030`, `I2T Hit@1=0.5847` |
-| `ViInfographicVQA` Oracle QA (`32px` grid) | `Qwen3-VL-8B` QLoRA | `ANLS=0.7537`, `Paper=0.7620`, `Single=0.9019`, `Multi=0.6055` |
-| `ViInfographicVQA` RAG (`k=3`) | `OCR-BM25` + `Qwen3-VL-8B` QLoRA | `Evidence R@5=0.8767`, `ANLS=0.5704` (`Single=0.6949`, `Multi=0.4458`) |
-| Selective answering | Calibrated logistic gate (holdout) | Coverage `90.00%`, verified negative refusal `100.00%` |
+| Benchmark | Pretrained Baseline | Production Configuration | Measured Gain |
+|---|---|---|---|
+| `MSVD-Vi` test (`175` clips / `875` queries) | `R@1=0.5566`, `R@5=0.7943`, `MRR=0.6664` | `SigLIP-2` Dual-LoRA: `R@1=0.6720`, `R@5=0.8983`, `R@10=0.9349`, `MRR=0.7718` | `+11.54 pp R@1` |
+| `UIT-OpenViIC` test (`2,001` imgs / `10,000` queries, zero-shot) | `T2I R@1=0.3488`, `I2T Hit@1=0.5637` | `SigLIP-2` Dual-LoRA: `T2I R@1=0.3948`, `R@5=0.6274`, `I2T Hit@1=0.5847` | `+4.60 pp T2I R@1` |
+| `ViInfographicVQA` Oracle QA (`32px` grid) | — | `Qwen3-VL-8B` QLoRA: `ANLS=0.7537`, `Paper=0.7620` (`Single=0.9019`, `Multi=0.6055`) | — |
+| `ViInfographicVQA` RAG (`k=3`) | Visual-only `ANLS=0.5255` | `OCR-BM25` + `Qwen3-VL-8B` QLoRA: `Evidence R@5=0.8767`, `ANLS=0.5704` (`Single=0.6949`, `Multi=0.4458`) | `+4.49 pp ANLS` |
+| Selective answering (holdout) | — | Calibrated logistic gate: Coverage `90.00%`, verified negative refusal `100.00%` | — |
 
 ### Single-T4 Serving & Runtime
 
