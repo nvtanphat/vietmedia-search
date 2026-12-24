@@ -115,11 +115,11 @@ function TurnList({ turns, thumbMap, onSelectCitation }: { turns: QaTurn[]; thum
     <div className="space-y-4">
       {turns.map((t) => (
         <div key={t.id} className="space-y-3">
-          <div className="flex items-start gap-2.5">
-            <span className="w-7 h-7 rounded-full border border-canvas-300 bg-white text-ink-500 flex items-center justify-center shrink-0 mt-0.5">
+          <div className="flex items-start justify-end gap-2">
+            <div className="rounded-xl bg-brand-600 text-white px-3.5 py-2 text-[13.5px] max-w-[82%] shadow-sm">{t.question}</div>
+            <span className="w-7 h-7 rounded-full border border-canvas-300 bg-white text-ink-600 flex items-center justify-center shrink-0 mt-0.5">
               <UserRound className="w-3.5 h-3.5" />
             </span>
-            <div className="rounded-xl bg-brand-50 border border-brand-100 px-3.5 py-2.5 text-[13.5px] text-ink-950 flex-1">{t.question}</div>
           </div>
           <AssistantBubble turn={t} thumbMap={thumbMap} onSelectCitation={onSelectCitation} />
         </div>
