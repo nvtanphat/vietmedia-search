@@ -33,6 +33,14 @@
       "entrypoint": "offline/kaggle/kernels/smoke/serving.py",
       "description": "Unified Production AI Validation Suite on T4 (VMS_VALIDATION_MODE=smoke|full_retrieval|rag_ablation|rag_regression|single_t4_opt|stress|final_regression)"
     },
+    "ai-tunnel": {
+      "state": "implemented",
+      "gate": "G6",
+      "device": "t4",
+      "internet": true,
+      "entrypoint": "offline/kaggle/kernels/smoke/tunnel.py",
+      "description": "Start single-T4 ai-service behind a Cloudflared HTTPS tunnel for hybrid local Docker demo"
+    },
     "qa-smoke": {
       "state": "implemented",
       "gate": "G1",

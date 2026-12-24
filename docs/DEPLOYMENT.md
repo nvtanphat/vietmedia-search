@@ -85,3 +85,22 @@ python offline/kaggle/cli.py push runs/<run_id> --timeout 3600
 ```
 
 Outputs include `benchmark_report.json`, `per_sample_predictions.jsonl`, `performance_metrics.json`, `failure_report.json`, and a SHA-256 `manifest.json`. Do not expose Kaggle credentials or commit `runs/`.
+
+### Hybrid Live Demo (Local CPU Docker + Kaggle T4 `ai-service`)
+
+When demoing from a laptop without a 16 GB NVIDIA GPU, run `ai-service` on Kaggle T4 behind a Cloudflared HTTPS tunnel and point the local CPU Docker stack (`VMS_AI_SERVICE_URL`) to it:
+
+```powershell
+# 1. Prepare and push the Kaggle T4 ai-tunnel stage (match VMS_AI_SERVICE_TOKEN from local .env):
+python -m offline.kaggle.cli prepare --stage ai-tunnel --owner <kaggle-username> --device t4 --internet `
+  --dataset-source <owner>/vms-g4-locked-adapters-private `
+  --env VMS_AI_SERVICE_TOKEN=<same-token-as-local-env> `
+  --env VMS_TUNNEL_DURATION_S=3600
+python -m offline.kaggle.cli push runs/<run_id> --timeout 4200
+
+# 2. Stream logs until `VMS_AI_TUNNEL_URL=https://....trycloudflare.com` is printed:
+kaggle kernels logs -f <owner>/vms-ai-tunnel-<run_id>
+
+# 3. Set VMS_AI_SERVICE_URL in local .env to that URL and start/restart local CPU stack:
+docker compose --env-file .env -f deployment/docker-compose.yml up -d
+```
