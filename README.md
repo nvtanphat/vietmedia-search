@@ -53,40 +53,37 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [docs/AI_PIPELINE.md](docs/
 | **Frontend** | Next.js `15.5.12`, React 19, TypeScript |
 | **Packaging & CI** | Docker, Docker Compose (`--profile gpu` / CPU-only), GitHub Actions (lint, tests, frontend build, CPU/GPU image builds) |
 
-## Verified Benchmark Results & Limitations
+## Benchmarks & Limitations
 
-All acceptance thresholds are immutable and evaluated strictly against frozen or disjoint splits. See [docs/EVALUATION.md](docs/EVALUATION.md) for complete protocols, confidence intervals, ablations, and artifact provenance.
+All evaluations follow strict split isolation and reproducible serving parity. Detailed protocols, acceptance thresholds, paired confidence intervals, and ablations are documented in [docs/EVALUATION.md](docs/EVALUATION.md).
 
 ### Retrieval & Visual QA
 
-| Benchmark | Model / Configuration | Key Metrics | Status |
-|---|---|---|---|
-| `MSVD-Vi` test (`175` clips / `875` queries) | `SigLIP-2` + `R2_dual_lora` (`4f mean`) | `R@1=0.6720`, `R@5=0.8983`, `R@10=0.9349`, `MRR=0.7718`, `nDCG@10=0.8097` | **PASS** |
-| `UIT-OpenViIC` test (`2,001` imgs / `10,000` queries, zero-shot) | `SigLIP-2` + `R2_dual_lora` | `T2I R@1=0.3948`, `R@5=0.6274`, `MRR=0.5030`, `I2T Hit@1=0.5847` | **PASS** |
-| `ViInfographicVQA` `frozen_50` Oracle QA-S (`32px` grid) | `Qwen3-VL-8B` + `FullCorpus_final` | `ANLS=0.7537`, `Paper=0.7620`, `Single=0.9019`, `Multi=0.6055` | **PASS** |
-| `ViInfographicVQA` `frozen_50` RAG (`k=3`) | `r1_ocr_bm25` + `FullCorpus_final` | `R@5=0.8767` (target `≥ 0.90`), `ANLS=0.5704` (target `≥ 0.68`) | **FAIL** |
-| `ViInfographicVQA` disjoint `val_300` holdout (`120`) | `Oracle QA-S` / `r1_ocr_bm25 k=3` | Oracle `ANLS=0.6706` (`Multi=0.5758`); RAG `R@5=0.7313`, `ANLS=0.4561` | **FAIL** |
-| Selective answering (`A2_full`, `thr=0.7755`, zero tuning) | Transfer to `val_300` holdout (`120+20`) | Coverage `90.00%` (`≥ 85%`), verified neg refusal `100.00%` (`≥ 90%`) | **PASS** |
-| Claim-level semantic grounding | `ViInfographicVQA` | Missing human claim-span annotations | **NOT_EVALUATED** |
+| Benchmark | Configuration | Measured Metrics |
+|---|---|---|
+| `MSVD-Vi` test (`175` clips / `875` queries) | `SigLIP-2` + `R2_dual_lora` (`4f mean`) | `R@1=0.6720`, `R@5=0.8983`, `R@10=0.9349`, `MRR=0.7718`, `nDCG@10=0.8097` |
+| `UIT-OpenViIC` test (`2,001` imgs / `10,000` queries, zero-shot) | `SigLIP-2` + `R2_dual_lora` | `T2I R@1=0.3948`, `R@5=0.6274`, `MRR=0.5030`, `I2T Hit@1=0.5847` |
+| `ViInfographicVQA` `frozen_50` Oracle QA-S (`32px` grid) | `Qwen3-VL-8B` + `FullCorpus_final` | `ANLS=0.7537`, `Paper=0.7620`, `Single=0.9019`, `Multi=0.6055` |
+| `ViInfographicVQA` `frozen_50` RAG (`k=3`) | `r1_ocr_bm25` + `FullCorpus_final` | `Evidence R@5=0.8767`, `ANLS=0.5704` (`Single=0.6949`, `Multi=0.4458`) |
+| `ViInfographicVQA` disjoint `val_300` holdout (`120`) | `Oracle QA-S` / `r1_ocr_bm25 k=3` | Oracle `ANLS=0.6706` (`Multi=0.5758`); RAG `R@5=0.7313`, `ANLS=0.4561` |
+| Selective answering (`A2_full`, `thr=0.7755`) | Transfer to `val_300` holdout (`120+20`) | Coverage `90.00%`, verified negative refusal `100.00%` |
 
-### Single-T4 Serving & Live End-to-End Validation
+### Single-T4 Serving & End-to-End Runtime
 
-| Check | Measured Result | Threshold | Status |
-|---|---|---|---|
-| Live Qdrant `ANN Recall@10` vs exact (`2,001` imgs / `200` queries) | `1.0000` | `≥ 0.98` | **PASS** |
-| Functional & security journeys (auth, upload, ingest, search, QA, retry, purge, RBAC) | `9/9` functional, `3/3` security, `0` orphans | `100%` | **PASS** |
-| Warm HTTP search `P95` / `QA-S c=1` HTTP `P95` | `24.74 ms` / `9,341.51 ms` | `≤ 500 ms` / `≤ 15,000 ms` | **PASS** |
-| Sustained mixed stress (`c=4`, `≥ 15 min`, live HTTP) | `324/324` (`100.0%`), peak VRAM `69.69%`, mem growth `4.12%` | `≥ 99%`, `≤ 90%`, `≤ 5%` | **PASS** |
-| Shutdown VRAM release | `100.0%` freed (`0 MB` remaining) | `≥ 95%` | **PASS** |
-| Schema & citation reference validity | `100.0%` | `≥ 99%` | **PASS** |
-| Local Docker Compose CPU stack + Browser E2E | Auth, MinIO upload, Celery ingest, Library, fail-closed `503` (`~464 MiB` RAM) | Functional & zero console errors | **PASS** |
-| Local Docker Compose `--profile gpu` deployment | Requires NVIDIA GPU (`≥ 16 GB` VRAM); covered natively on Kaggle T4 | Target GPU host required | **NOT_EVALUATED** |
+| Metric | Measured Result |
+|---|---|
+| Live Qdrant `ANN Recall@10` vs. exact (`2,001` imgs / `200` queries) | `1.0000` |
+| Warm HTTP search `P95` / `QA-S c=1` HTTP `P95` | `24.74 ms` / `9,341.51 ms` |
+| Sustained mixed stress (`c=4`, `15 min`, live HTTP) | `324/324` (`100.0%`), peak VRAM `69.69%`, memory growth `4.12%` |
+| Shutdown VRAM release / schema & citation validity | `100.0%` freed (`0 MB` remaining) / `100.0%` valid |
+| CPU-only Docker Compose footprint (UI, API, Postgres, Qdrant, MinIO, Celery) | `~464 MiB` total RAM; AI endpoints fail closed with HTTP `503` when GPU service is absent |
 
 ### Known Limitations
 
-- **Locked-model RAG ceiling:** Even with `Oracle` images on the disjoint `val_300` holdout, `FullCorpus_final` reaches `ANLS=0.6706` (`multi=0.5758`). Closing the gap to `RAG ANLS ≥ 0.68` / `Evidence R@5 ≥ 0.90` requires new training/model upgrades outside the frozen release.
-- **Single vs. multi-image trade-off:** `FullCorpus_final` (`16,119` QA) excels on single-image accuracy and latency; `ExpA_final` is kept as a rollback artifact for multi-image-heavy workloads.
-- **Small frozen QA subset & missing audio/spans:** `frozen_qa.json` contains `50` items (`25` single + `25` multi); `MSVD-Vi` clips have no audio streams (ASR is implemented but not WER-benchmarked); `ViInfographicVQA` lacks claim-level span annotations.
+- **Locked-model RAG ceiling:** Even with `Oracle` images on the disjoint `val_300` holdout, `FullCorpus_final` reaches `ANLS=0.6706` (`multi=0.5758`). Closing the gap to `RAG ANLS ≥ 0.68` / `Evidence R@5 ≥ 0.90` requires new training or model upgrades beyond the current open-weight release.
+- **Single vs. multi-image trade-off:** `FullCorpus_final` (`16,119` QA) optimizes single-image accuracy and latency; `ExpA_final` is retained as a rollback artifact for multi-image-heavy workloads.
+- **Dataset & annotation scope:** `frozen_qa.json` contains `50` items (`25` single + `25` multi); `MSVD-Vi` clips have no audio streams (ASR is implemented but not WER-benchmarked); `ViInfographicVQA` lacks human claim-span annotations (`semantic_claim_support` is not evaluated).
+- **GPU requirement for `ai-service`:** Running `SigLIP-2` + `Qwen3-VL-8B` locally requires an NVIDIA GPU with `>= 16 GB` VRAM and NVIDIA Container Toolkit (`--profile gpu`). On CPU-only hosts, the rest of the stack runs normally while AI endpoints return `503`.
 
 ## Repository Structure
 
