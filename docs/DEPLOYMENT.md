@@ -35,9 +35,15 @@ Copy-Item .env.example .env
 # Full stack including single-GPU-owner ai-service (recommended):
 docker compose -f deployment/docker-compose.yml --profile gpu up --build -d
 
-# CPU-only API/infra stack (ai-service disabled; /health/ready returns 503):
+# CPU-only API/infra stack (ai-service disabled; /health/ready and AI endpoints return 503):
 docker compose -f deployment/docker-compose.yml up --build -d
 ```
+
+### Resource-Constrained & Local Demo Mode
+
+- `deployment/docker-compose.yml` configures explicit `mem_limit` and `cpus` caps per service (`postgres` 512M, `qdrant` 768M, `minio` 512M, `redis` 256M, `api` 768M, `worker-cpu` 1024M, `beat` 256M, `frontend` 512M, `ai-service` 8G), `VMS_AI_GPU_CONCURRENCY=1`, and `VMS_AI_PRELOAD_MODELS=false` (lazy load on first inference request).
+- MinIO uses `cgr.dev/chainguard/minio:latest` and bucket initialization runs via `minio-init` (`boto3`) so no legacy Docker Hub `minio/minio` or `minio/mc` image is required.
+- On personal machines without an NVIDIA GPU (`>= 16 GB` VRAM), run the CPU-only stack above for UI, Auth, Upload, MinIO, PostgreSQL, Qdrant, and Celery lifecycle demos (~464 MiB live footprint); `/health/ready`, `/v1/search`, and `/v1/qa` fail closed with HTTP `503` (`ai_service_unreachable`) without fabricating AI responses. Full GPU E2E and stress benchmarks run on Kaggle Tesla T4 via `offline/kaggle/cli.py`.
 
 Database migrations (`alembic -c apps/api/migrations/alembic.ini upgrade head`) and MinIO bucket initialization run automatically via the one-shot `migrate` and `minio-init` services before `api` and `worker-cpu` start.
 

@@ -45,4 +45,10 @@ def search_media(
         ) from exc
     except InferenceTimeoutError as exc:
         raise HTTPException(status_code=status.HTTP_504_GATEWAY_TIMEOUT, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        if "ai-service unavailable" in str(exc):
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="ai_service_unreachable"
+            ) from exc
+        raise
     return SearchResponse(**res)

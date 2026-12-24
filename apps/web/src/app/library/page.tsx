@@ -95,7 +95,7 @@ function LibraryGrid(p: {
         <MediaCard
           key={a.id} title={a.filename} kind={a.kind} status={a.status} durationMs={a.duration_ms}
           thumbnailUrl={a.segments[0]?.thumbnail_url || a.preview_url}
-          selected={p.selectedIds.has(a.id) || p.inspectId === a.id}
+          selected={p.selectedIds.has(a.id)}
           onClick={() => p.onInspect(a)}
           onToggleSelect={() => p.onToggleSelect(a)}
         />

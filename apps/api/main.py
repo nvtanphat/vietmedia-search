@@ -22,14 +22,6 @@ logger = logging.getLogger("vietmedia.api")
 
 
 def _attach_middleware(app: FastAPI, cfg: Settings) -> None:
-    app.add_middleware(
-        CORSMiddleware,
-        allow_origins=cfg.cors_origin_list(),
-        allow_credentials=True,
-        allow_methods=["*"],
-        allow_headers=["*"],
-    )
-
     @app.middleware("http")
     async def request_context(request: Request, call_next: Any) -> Any:
         req_id = request.headers.get("X-Request-ID") or str(uuid.uuid4())
@@ -52,6 +44,14 @@ def _attach_middleware(app: FastAPI, cfg: Settings) -> None:
             elapsed_ms,
         )
         return response
+
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=cfg.cors_origin_list(),
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
 
 
 def create_app(
