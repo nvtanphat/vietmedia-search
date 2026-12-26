@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 
 from apps.api.config import Settings
 from apps.api.db import Asset, AssetVersion, Job, OutboxEvent
+from apps.api.schemas import ALLOWED_UPLOAD_MIMES
 from apps.api.services.asset_views import serialize_asset_detail
 from apps.api.services.jobs import cancel_active_asset_jobs
 from apps.api.storage import ObjectStore, build_object_key
@@ -21,15 +22,7 @@ from apps.api.storage import ObjectStore, build_object_key
 __all__ = ["complete_upload", "create_upload_intent", "request_delete", "request_reindex", "serialize_asset_detail"]
 
 logger = logging.getLogger(__name__)
-_ALLOWED_MIMES = {
-    "image/jpeg": ("image", "jpg"),
-    "image/png": ("image", "png"),
-    "image/webp": ("image", "webp"),
-    "video/mp4": ("video", "mp4"),
-    "video/x-msvideo": ("video", "avi"),
-    "video/quicktime": ("video", "mov"),
-    "video/webm": ("video", "webm"),
-}
+_ALLOWED_MIMES = ALLOWED_UPLOAD_MIMES
 
 
 def _safe_filename(name: str) -> str:

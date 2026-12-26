@@ -6,6 +6,25 @@ from typing import Any
 
 from pydantic import BaseModel, Field, field_validator
 
+ALLOWED_UPLOAD_MIMES: dict[str, tuple[str, str]] = {
+    "image/jpeg": ("image", "jpg"),
+    "image/png": ("image", "png"),
+    "image/webp": ("image", "webp"),
+    "video/mp4": ("video", "mp4"),
+    "video/x-msvideo": ("video", "avi"),
+    "video/quicktime": ("video", "mov"),
+    "video/webm": ("video", "webm"),
+    "audio/mpeg": ("audio", "mp3"),
+    "audio/mp3": ("audio", "mp3"),
+    "audio/wav": ("audio", "wav"),
+    "audio/x-wav": ("audio", "wav"),
+    "audio/flac": ("audio", "flac"),
+    "audio/ogg": ("audio", "ogg"),
+    "audio/mp4": ("audio", "m4a"),
+    "audio/x-m4a": ("audio", "m4a"),
+    "audio/webm": ("audio", "webm"),
+}
+
 
 def _strip_nonempty(value: str) -> str:
     clean = value.strip()
@@ -83,7 +102,7 @@ class JobOut(BaseModel):
 class SearchRequest(BaseModel):
     workspace_id: str
     query: str = Field(min_length=1, max_length=512)
-    target_kind: str | None = Field(default=None, pattern="^(image|video)$")
+    target_kind: str | None = Field(default=None, pattern="^(image|video|audio)$")
     top_k: int = Field(default=10, ge=1, le=100)
     mode: str = Field(default="hybrid", pattern="^(hybrid|dense|bm25)$")
 
@@ -124,8 +143,13 @@ class SearchResultItem(BaseModel):
     filename: str
     kind: str
     indexing_mode: str = "whole_clip"
+    segment_kind: str | None = None
+    unit_key: str | None = None
     start_ms: int | None = None
     end_ms: int | None = None
+    bbox: list[float] | None = None
+    matched_modality: str | None = None
+    snippet: str | None = None
     rank: int
     ranking_score: float
     thumbnail_url: str | None = None
@@ -157,9 +181,11 @@ class CitationOut(BaseModel):
     asset_id: str
     filename: str
     kind: str
+    media_type: str | None = None
     segment_id: str | None = None
     start_ms: int | None = None
     end_ms: int | None = None
+    bbox: list[float] | None = None
 
 
 class QAResponseOut(BaseModel):

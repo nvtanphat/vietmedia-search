@@ -16,12 +16,17 @@ from dataclasses import dataclass, field
 class EvidenceItem:
     evidence_id: str
     source_image_id: str
-    media_type: str = "image"  # "image" | "video_keyframe" | "ocr_span" | "image_region"
+    media_type: str = "image"  # image|image_region|video_keyframe|video_shot|audio_chunk|ocr_span
     width: int | None = None
     height: int | None = None
     timestamp_ms: int | None = None
+    end_timestamp_ms: int | None = None
     ocr_text: str | None = None
+    asr_text: str | None = None
+    audio_events: tuple[str, ...] = ()
     bbox: tuple[float, float, float, float] | None = None
+    segment_id: str | None = None
+    unit_key: str | None = None
 
 
 @dataclass(frozen=True)
@@ -35,9 +40,12 @@ class EvidenceCandidate:
     source_id: str
     score: float
     rank: int
-    modality: str  # "global_visual" | "ocr_bm25" | "region_visual" | "rrf_hybrid" | "adaptive_fusion" | "rerank"
+    modality: str  # global_visual|ocr_bm25|region_visual|video_moment|asr_bm25|audio_clap|rrf_hybrid|rerank
     parent_id: str | None = None
     region_id: str | None = None
+    segment_id: str | None = None
+    start_ms: int | None = None
+    end_ms: int | None = None
     bbox_norm: tuple[float, float, float, float] | None = None
     content_hash: str | None = None
     text_snippet: str = ""

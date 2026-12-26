@@ -1,0 +1,189 @@
+"""Typed multi-segment indexing batch contracts and Qdrant batch upsert/compensation."""
+
+from __future__ import annotations
+
+import logging
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+from apps.api.db import Segment
+from apps.api.storage import QdrantStore
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class PreparedArtifactUnit:
+    """Typed artifact payload preserving OCR polygons or timestamped ASR spans."""
+
+    modality: str
+    producer_version: str
+    source_hash: str
+    object_key: str | None = None
+    text_content: str | None = None
+    spans: list[dict[str, Any]] | None = None
+    metadata: dict[str, Any] | None = None
+    confidence: float | None = None
+
+
+@dataclass(frozen=True)
+class PreparedSegmentUnit:
+    """Typed segment unit ready for multi-segment batch Qdrant upsert and DB commit."""
+
+    unit_key: str
+    kind: str
+    start_ms: int | None = None
+    end_ms: int | None = None
+    bbox: list[float] | None = None
+    parent_unit_key: str | None = None
+    thumbnail_key: str | None = None
+    metadata: dict[str, Any] | None = None
+    vectors: dict[str, np.ndarray] = field(default_factory=dict)
+    artifacts: list[PreparedArtifactUnit] = field(default_factory=list)
+    ocr_source_path: Path | None = None
+
+
+@dataclass(frozen=True)
+class IndexedBatchCommit:
+    """Typed payload for atomic multi-segment fenced commit and compensation."""
+
+    workspace_id: str
+    asset_id: str
+    asset_version_id: str
+    expected_sha: str
+    generation: str
+    indexing_mode: str
+    units: list[PreparedSegmentUnit]
+    segments: list[Segment]
+    point_ids: dict[str, str]
+    job_id: str | None
+    fence_attempt: int | None
+    owner_token: str | None
+    default_vector_name: str = "visual_vi"
+
+
+def _build_qdrant_item(
+    asset: Any,
+    version: Any,
+    unit: PreparedSegmentUnit,
+    seg: Segment,
+    indexing_mode: str,
+    owner_token: str | None,
+) -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        "workspace_id": asset.workspace_id,
+        "asset_id": asset.id,
+        "asset_version_id": version.id,
+        "kind": asset.kind,
+        "segment_kind": seg.kind,
+        "unit_key": seg.unit_key,
+        "indexing_mode": indexing_mode,
+        "start_ms": seg.start_ms,
+        "end_ms": seg.end_ms,
+        "bbox": seg.bbox_json,
+    }
+    if owner_token is not None:
+        payload["owner_token"] = owner_token
+    return {"segment_id": seg.id, "vectors": unit.vectors, "payload": payload, "owner_token": owner_token}
+
+
+def _collect_extra_vector_dims(units: list[PreparedSegmentUnit], default_vector_name: str) -> dict[str, int]:
+    extra: dict[str, int] = {}
+    for unit in units:
+        for vname, vec in unit.vectors.items():
+            if vname != default_vector_name:
+                extra[vname] = int(np.asarray(vec).size)
+    return extra
+
+
+def _upsert_single_fallback(
+    qdrant: Any, generation: str, embedding_dim: int, batch_items: list[dict[str, Any]], owner_token: str | None
+) -> dict[str, str]:
+    out: dict[str, str] = {}
+    for item in batch_items:
+        _vname, vec = next(iter(item["vectors"].items()))
+        out[item["segment_id"]] = str(
+            qdrant.upsert_segment_vector(
+                generation=generation,
+                embedding_dim=embedding_dim,
+                segment_id=item["segment_id"],
+                vector=vec,
+                payload=item["payload"],
+                owner_token=owner_token,
+            )
+        )
+    return out
+
+
+def upsert_qdrant_batch_from_units(
+    qdrant: Any,
+    runtime: Any,
+    *,
+    asset: Any,
+    version: Any,
+    units: list[PreparedSegmentUnit],
+    segments: list[Segment],
+    generation: str,
+    indexing_mode: str,
+    owner_token: str | None,
+) -> dict[str, str]:
+    """Batch-upsert all segment vectors to Qdrant with owner fencing tokens."""
+    batch_items = [
+        _build_qdrant_item(asset, version, unit, seg, indexing_mode, owner_token)
+        for unit, seg in zip(units, segments, strict=True)
+        if unit.vectors
+    ]
+    if not batch_items:
+        return {}
+    default_vec = str(getattr(qdrant, "VECTOR_NAME", "visual_vi"))
+    extra = _collect_extra_vector_dims(units, default_vec)
+    if hasattr(qdrant, "upsert_segment_vectors"):
+        ids = qdrant.upsert_segment_vectors(
+            generation=generation,
+            embedding_dim=runtime.embedding_dim,
+            extra_vectors=extra or None,
+            points=batch_items,
+        )
+        return {item["segment_id"]: str(pid) for item, pid in zip(batch_items, ids, strict=True)}
+    return _upsert_single_fallback(qdrant, generation, runtime.embedding_dim, batch_items, owner_token)
+
+
+def delete_qdrant_points(qdrant: QdrantStore, generation: str, point_ids: list[str]) -> None:
+    """Delete exact isolated point IDs using batch delete when supported."""
+    if not point_ids:
+        return
+    if hasattr(qdrant, "delete_points_by_ids"):
+        qdrant.delete_points_by_ids(generation=generation, point_ids=point_ids)
+        return
+    if hasattr(qdrant, "delete_point_by_id"):
+        for pid in point_ids:
+            qdrant.delete_point_by_id(generation=generation, point_id=pid)
+
+
+def compensate_qdrant_points(
+    qdrant: QdrantStore,
+    generation: str,
+    workspace_id: str,
+    asset_id: str,
+    point_ids: list[str],
+    owner_token: str | None,
+) -> None:
+    """Roll back upserted points belonging strictly to the failed owner attempt."""
+    logger.warning(
+        "compensating_qdrant_delete asset=%s pts=%s gen=%s owner=%s",
+        asset_id,
+        point_ids,
+        generation,
+        owner_token,
+    )
+    if (
+        owner_token is not None
+        and point_ids
+        and (hasattr(qdrant, "delete_points_by_ids") or hasattr(qdrant, "delete_point_by_id"))
+    ):
+        delete_qdrant_points(qdrant, generation, point_ids)
+        return
+    qdrant.delete_asset_points(generation=generation, workspace_id=workspace_id, asset_id=asset_id)

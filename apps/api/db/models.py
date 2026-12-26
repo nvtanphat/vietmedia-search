@@ -85,7 +85,7 @@ class IndexGeneration(Base):
 class Asset(Base):
     __tablename__ = "assets"
     __table_args__ = (
-        CheckConstraint("kind IN ('image', 'video')", name="ck_asset_kind"),
+        CheckConstraint("kind IN ('image', 'video', 'audio')", name="ck_asset_kind"),
         UniqueConstraint("workspace_id", "idempotency_key", name="uq_asset_workspace_idem"),
         Index("ix_assets_workspace_status", "workspace_id", "status"),
     )
@@ -134,6 +134,7 @@ class Segment(Base):
         CheckConstraint("start_ms IS NULL OR start_ms >= 0", name="ck_seg_start_nonneg"),
         CheckConstraint("end_ms IS NULL OR start_ms IS NULL OR end_ms > start_ms", name="ck_seg_range"),
         Index("ix_segments_version_gen", "asset_version_id", "generation"),
+        Index("ix_segments_ver_gen_unit", "asset_version_id", "generation", "kind", "unit_key", unique=True),
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
@@ -141,10 +142,16 @@ class Segment(Base):
         String(36), ForeignKey("asset_versions.id", ondelete="CASCADE"), nullable=False
     )
     generation: Mapped[str] = mapped_column(String(64), nullable=False)
+    unit_key: Mapped[str] = mapped_column(String(128), nullable=False, default="global")
+    parent_segment_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("segments.id", ondelete="SET NULL"), nullable=True, index=True
+    )
     start_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
     end_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    kind: Mapped[str] = mapped_column(String(24), nullable=False)  # 'image' | 'shot' | 'clip'
+    bbox_json: Mapped[list[float] | None] = mapped_column(JSON, nullable=True)
+    kind: Mapped[str] = mapped_column(String(24), nullable=False)  # image|image_region|clip|shot|keyframe|audio_chunk
     thumbnail_key: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    metadata_json: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
     feature_state: Mapped[str] = mapped_column(String(24), nullable=False, default="pending")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_utcnow)
 
@@ -157,9 +164,11 @@ class Artifact(Base):
     segment_id: Mapped[str] = mapped_column(
         String(36), ForeignKey("segments.id", ondelete="CASCADE"), nullable=False, index=True
     )
-    modality: Mapped[str] = mapped_column(String(32), nullable=False)  # 'visual' | 'ocr' | 'asr' | 'caption' | 'frame'
+    modality: Mapped[str] = mapped_column(String(32), nullable=False)  # visual|ocr|asr|transcript|caption|audio_event
     object_key: Mapped[str | None] = mapped_column(String(512), nullable=True)
     text_content: Mapped[str | None] = mapped_column(Text, nullable=True)
+    spans_json: Mapped[list[dict[str, Any]] | None] = mapped_column(JSON, nullable=True)
+    metadata_json: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
     confidence: Mapped[float | None] = mapped_column(Float, nullable=True)
     producer_version: Mapped[str] = mapped_column(String(128), nullable=False)
     source_hash: Mapped[str] = mapped_column(String(64), nullable=False)

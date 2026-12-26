@@ -17,6 +17,7 @@ from .models import (
     canonical_json_sha256,
 )
 from .policy_schema import (
+    FeatureExtractionPolicyConfig,
     OCRPolicyConfig,
     QAPolicyConfig,
     RetrievalPolicyConfig,
@@ -39,10 +40,11 @@ class RuntimePolicy:
     retrieval: RetrievalPolicyConfig = field(default_factory=RetrievalPolicyConfig)
     selective: SelectivePolicyConfig = field(default_factory=SelectivePolicyConfig)
     scheduler: SchedulerPolicyConfig = field(default_factory=SchedulerPolicyConfig)
+    feature_extraction: FeatureExtractionPolicyConfig = field(default_factory=FeatureExtractionPolicyConfig)
     provenance: dict[str, Any] = field(default_factory=dict)
 
     def checksum(self) -> str:
-        payload = {
+        payload: dict[str, Any] = {
             "schema_version": self.schema_version,
             "policy_id": self.policy_id,
             "base_release_id": self.base_release_id,
@@ -55,6 +57,8 @@ class RuntimePolicy:
             "scheduler": self.scheduler.to_dict(),
             "provenance": dict(self.provenance),
         }
+        if self.feature_extraction.has_v3_extensions():
+            payload["feature_extraction"] = self.feature_extraction.to_dict()
         return canonical_json_sha256(payload)
 
     def selective_checksum(self) -> str:
@@ -93,14 +97,22 @@ class RuntimePolicy:
         )
 
     def compute_active_generation(self, release_lock: ReleaseLock) -> str:
-        """Compute canonical index/cache generation hash bound to lock + effective retrieval adapter + tag."""
+        """Compute canonical index/cache generation hash bound to lock, adapter, tag, and V3 features."""
         base_hash = release_lock.config_hash()
         eff_ad = self.effective_retrieval_adapter(release_lock)
         eff_sha = eff_ad.sha256 if eff_ad is not None else "base"
         tag = self.retrieval.embedding_generation_tag.strip()
-        if not tag and release_lock.retrieval.adapter is not None and eff_sha == release_lock.retrieval.adapter.sha256:
+        feat_suffix = ""
+        if self.feature_extraction.has_v3_extensions():
+            feat_suffix = f":{canonical_json_sha256(self.feature_extraction.to_dict())[:16]}"
+        if (
+            not tag
+            and not feat_suffix
+            and release_lock.retrieval.adapter is not None
+            and eff_sha == release_lock.retrieval.adapter.sha256
+        ):
             return f"g_{base_hash[:16]}"
-        return f"g_{hashlib.sha256(f'{base_hash}:{eff_sha}:{tag}'.encode()).hexdigest()[:16]}"
+        return f"g_{hashlib.sha256(f'{base_hash}:{eff_sha}:{tag}{feat_suffix}'.encode()).hexdigest()[:16]}"
 
     def _validate_against_lock(self, release_lock: ReleaseLock) -> None:
         if self.base_release_id != release_lock.release_id:
@@ -176,6 +188,7 @@ class RuntimePolicy:
             retrieval=RetrievalPolicyConfig.from_dict(raw.get("retrieval", {})),
             selective=SelectivePolicyConfig.from_dict(raw.get("selective", {})),
             scheduler=SchedulerPolicyConfig.from_dict(raw.get("scheduler", {})),
+            feature_extraction=FeatureExtractionPolicyConfig.from_dict(raw.get("feature_extraction")),
             provenance=dict(raw.get("provenance", {})),
         )
 

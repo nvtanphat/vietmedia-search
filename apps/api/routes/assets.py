@@ -65,7 +65,7 @@ def finalize_upload(
 def list_assets(
     request: Request,
     workspace_id: str = Query(...),
-    kind: str | None = Query(default=None, pattern="^(image|video)$"),
+    kind: str | None = Query(default=None, pattern="^(image|video|audio)$"),
     asset_status: str | None = Query(default=None, alias="status"),
     limit: int = Query(default=50, ge=1, le=200),
     db: Session = Depends(get_db),

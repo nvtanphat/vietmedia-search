@@ -14,6 +14,7 @@ from .engine import (
 from .hybrid import (
     VietnameseBM25Index,
     deduplicate_by_parent_asset,
+    deduplicate_hits_by_parent_asset,
     route_query,
     rrf_fuse_rankings,
     tokenize_vi,
@@ -27,6 +28,7 @@ __all__ = [
     "aggregate_frame_embeddings",
     "chunked_exact_topk",
     "deduplicate_by_parent_asset",
+    "deduplicate_hits_by_parent_asset",
     "l2_normalize",
     "normalize_query_vi",
     "route_query",

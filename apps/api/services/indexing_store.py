@@ -1,9 +1,8 @@
-"""Persistence and optional OCR helpers for fenced asset indexing."""
+"""Persistence, batch atomic commit, and OCR span helpers for fenced asset indexing."""
 
 from __future__ import annotations
 
 import hashlib
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -13,9 +12,28 @@ from sqlalchemy.orm import Session
 
 from apps.api.config import Settings
 from apps.api.db import Artifact, EmbeddingRef, Segment
+from apps.api.services.indexing_batch import (
+    IndexedBatchCommit,
+    PreparedArtifactUnit,
+    PreparedSegmentUnit,
+    upsert_qdrant_batch_from_units,
+)
 from apps.api.services.jobs import assert_job_fence_and_asset_live
 from src.vietmedia.config import OCRPolicyConfig
 from src.vietmedia.perception import VietnameseOCRAdapter, format_ocr_context
+
+__all__ = [
+    "IndexedBatchCommit",
+    "PreparedArtifactUnit",
+    "PreparedSegmentUnit",
+    "commit_indexed_batch",
+    "extract_optional_ocr",
+    "sha256_bytes",
+    "upsert_artifact",
+    "upsert_embedding_ref",
+    "upsert_qdrant_batch_from_units",
+    "upsert_segment",
+]
 
 _OCR_ADAPTER: VietnameseOCRAdapter | None = None
 
@@ -25,29 +43,56 @@ def sha256_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def extract_optional_ocr(
-    image_path: Path, source_id: str, settings: Settings, runtime: Any = None
-) -> tuple[str, float, str] | None:
-    """Optional canonical Vietnamese OCR extraction governed by RuntimePolicy / VMS_ENABLE_OCR."""
+def _get_ocr_adapter(backend: str) -> VietnameseOCRAdapter:
     global _OCR_ADAPTER
-    del source_id  # Keep stored OCR text clean (no [asset_id] UUID prefix) for eval/prod BM25 parity.
-    rp = getattr(runtime, "runtime_policy", None)
-    ocr_cfg = rp.ocr if rp is not None else OCRPolicyConfig(enabled=False)
-    if not (bool(getattr(settings, "enable_ocr", False)) and ocr_cfg.enabled):
-        return None
-    backend = ocr_cfg.backend
-    min_conf = ocr_cfg.min_confidence
-    max_chars = ocr_cfg.max_chars
     if _OCR_ADAPTER is None or getattr(_OCR_ADAPTER, "backend", None) != backend:
         adapter = VietnameseOCRAdapter(lang="vi", backend=backend)
         adapter.load()
         _OCR_ADAPTER = adapter
-    spans = _OCR_ADAPTER.extract_text(image_path)
-    text = format_ocr_context(spans, source_image_id=None, min_confidence=min_conf, max_chars=max_chars)
+    return _OCR_ADAPTER
+
+
+def extract_optional_ocr(
+    image_path: Path, source_id: str, settings: Settings, runtime: Any = None
+) -> tuple[str, float, str, list[dict[str, Any]]] | None:
+    """Canonical Vietnamese OCR extraction preserving full polygon/confidence span provenance."""
+    del source_id
+    rp = getattr(runtime, "runtime_policy", None)
+    ocr_cfg = rp.ocr if rp is not None else OCRPolicyConfig(enabled=False)
+    if not (bool(getattr(settings, "enable_ocr", False)) and ocr_cfg.enabled):
+        return None
+    spans = _get_ocr_adapter(ocr_cfg.backend).extract_text(image_path)
+    text = format_ocr_context(
+        spans, source_image_id=None, min_confidence=ocr_cfg.min_confidence, max_chars=ocr_cfg.max_chars
+    )
     if not text:
         return None
-    confs = [float(s.get("confidence", 0.0)) for s in spans if float(s.get("confidence", 0.0)) >= min_conf]
-    return text, round(sum(confs) / len(confs), 4) if confs else 0.0, f"{backend}-vi"
+    kept = [s for s in spans if float(s.get("confidence", 0.0)) >= ocr_cfg.min_confidence]
+    avg_conf = round(sum(float(s.get("confidence", 0.0)) for s in kept) / len(kept), 4) if kept else 0.0
+    return text, avg_conf, f"{ocr_cfg.backend}-vi", kept
+
+
+def _apply_segment_updates(
+    seg: Segment,
+    start_ms: int | None,
+    end_ms: int | None,
+    bbox_json: list[float] | None,
+    parent_segment_id: str | None,
+    thumbnail_key: str | None,
+    metadata_json: dict[str, Any] | None,
+) -> Segment:
+    seg.start_ms, seg.end_ms, seg.bbox_json = start_ms, end_ms, bbox_json
+    seg.parent_segment_id, seg.thumbnail_key = parent_segment_id, thumbnail_key
+    if metadata_json is not None:
+        seg.metadata_json = metadata_json
+    return seg
+
+
+def _insert_new_segment(db: Session, **kw: Any) -> Segment:
+    seg = Segment(**kw, feature_state="pending")
+    db.add(seg)
+    db.flush()
+    return seg
 
 
 def upsert_segment(
@@ -56,41 +101,45 @@ def upsert_segment(
     asset_version_id: str,
     generation: str,
     kind: str,
-    start_ms: int | None,
-    end_ms: int | None,
-    thumbnail_key: str | None,
+    unit_key: str = "global",
+    start_ms: int | None = None,
+    end_ms: int | None = None,
+    bbox_json: list[float] | None = None,
+    parent_segment_id: str | None = None,
+    thumbnail_key: str | None = None,
+    metadata_json: dict[str, Any] | None = None,
 ) -> Segment:
-    """Create or update a Segment row scoped to (version, generation, kind, start_ms)."""
-    existing: Segment | None = db.scalar(
-        select(Segment).where(
-            Segment.asset_version_id == asset_version_id,
-            Segment.generation == generation,
-            Segment.kind == kind,
-            Segment.start_ms == start_ms,
-        )
+    """Create or update a Segment row scoped to (version, generation, kind, unit_key)."""
+    stmt = select(Segment).where(
+        Segment.asset_version_id == asset_version_id,
+        Segment.generation == generation,
+        Segment.kind == kind,
+        Segment.unit_key == unit_key,
     )
+    existing: Segment | None = db.scalar(stmt)
     if existing is not None:
-        existing.thumbnail_key = thumbnail_key
-        existing.end_ms = end_ms
-        return existing
-    seg = Segment(
+        return _apply_segment_updates(
+            existing, start_ms, end_ms, bbox_json, parent_segment_id, thumbnail_key, metadata_json
+        )
+    return _insert_new_segment(
+        db,
         asset_version_id=asset_version_id,
         generation=generation,
         kind=kind,
+        unit_key=unit_key,
+        parent_segment_id=parent_segment_id,
         start_ms=start_ms,
         end_ms=end_ms,
+        bbox_json=bbox_json,
         thumbnail_key=thumbnail_key,
-        feature_state="pending",
+        metadata_json=metadata_json,
     )
-    db.add(seg)
-    db.flush()
-    return seg
 
 
 def upsert_embedding_ref(
     db: Session, segment_id: str, generation: str, vector_name: str, point_id: str, embedding_hash: str
-) -> None:
-    """Create or update the authoritative EmbeddingRef row pointing to Qdrant."""
+) -> str | None:
+    """Create or update EmbeddingRef pointing to Qdrant, returning any replaced point_id."""
     existing = db.scalar(
         select(EmbeddingRef).where(
             EmbeddingRef.segment_id == segment_id,
@@ -99,18 +148,19 @@ def upsert_embedding_ref(
         )
     )
     if existing is not None:
-        existing.point_id = point_id
-        existing.embedding_hash = embedding_hash
-    else:
-        db.add(
-            EmbeddingRef(
-                segment_id=segment_id,
-                generation=generation,
-                vector_name=vector_name,
-                point_id=point_id,
-                embedding_hash=embedding_hash,
-            )
+        prev = str(existing.point_id)
+        existing.point_id, existing.embedding_hash = point_id, embedding_hash
+        return prev
+    db.add(
+        EmbeddingRef(
+            segment_id=segment_id,
+            generation=generation,
+            vector_name=vector_name,
+            point_id=point_id,
+            embedding_hash=embedding_hash,
         )
+    )
+    return None
 
 
 def upsert_artifact(
@@ -123,8 +173,10 @@ def upsert_artifact(
     confidence: float | None,
     producer_version: str,
     source_hash: str,
+    spans_json: list[dict[str, Any]] | None = None,
+    metadata_json: dict[str, Any] | None = None,
 ) -> None:
-    """Create or update a derived Artifact row (visual thumbnail, OCR, etc.)."""
+    """Create or update a derived Artifact row preserving spans and metadata."""
     existing = db.scalar(
         select(Artifact).where(
             Artifact.segment_id == segment_id,
@@ -139,123 +191,91 @@ def upsert_artifact(
                 modality=modality,
                 object_key=object_key,
                 text_content=text_content,
+                spans_json=spans_json,
+                metadata_json=metadata_json,
                 confidence=confidence,
                 producer_version=producer_version,
                 source_hash=source_hash,
             )
         )
     else:
-        existing.object_key = object_key
-        existing.text_content = text_content
-        existing.confidence = confidence
-        existing.producer_version = producer_version
+        existing.object_key, existing.text_content = object_key, text_content
+        existing.confidence, existing.producer_version = confidence, producer_version
+        existing.spans_json, existing.metadata_json = spans_json, metadata_json
 
 
-@dataclass(frozen=True)
-class IndexedSegmentCommit:
-    """Typed payload for fenced segment artifact/embedding commit and compensation."""
-
-    workspace_id: str
-    asset_id: str
-    seg_id: str
-    seg_thumb: str | None
-    expected_sha: str
-    generation: str
-    point_id: str
-    vec: np.ndarray
-    ocr_source_path: Path
-    job_id: str | None
-    fence_attempt: int | None
-    owner_token: str | None
-    qdrant_vector_name: str
-
-
-def _persist_segment_artifacts(db: Session, runtime: Any, cfg: Settings | None, p: IndexedSegmentCommit) -> None:
-    producer = f"{runtime.lock_spec.retrieval.model_id}@{runtime.lock_spec.retrieval.model_revision[:8]}"
-    upsert_artifact(
-        db,
-        segment_id=p.seg_id,
-        modality="visual",
-        object_key=p.seg_thumb,
-        text_content=None,
-        confidence=None,
-        producer_version=producer,
-        source_hash=p.expected_sha,
-    )
-    if (
-        cfg is not None
-        and (ocr_res := extract_optional_ocr(p.ocr_source_path, p.asset_id, cfg, runtime=runtime)) is not None
-    ):
+def _persist_ocr_artifact(
+    db: Session, runtime: Any, cfg: Settings | None, unit: PreparedSegmentUnit, seg: Segment, p: IndexedBatchCommit
+) -> None:
+    if cfg is None or unit.ocr_source_path is None:
+        return
+    ocr_res = extract_optional_ocr(unit.ocr_source_path, p.asset_id, cfg, runtime=runtime)
+    if ocr_res is not None:
         upsert_artifact(
             db,
-            segment_id=p.seg_id,
+            segment_id=seg.id,
             modality="ocr",
             object_key=None,
             text_content=ocr_res[0],
             confidence=ocr_res[1],
             producer_version=ocr_res[2],
             source_hash=p.expected_sha,
+            spans_json=ocr_res[3],
         )
-    db.execute(
-        update(Segment)
-        .where(Segment.id == p.seg_id)
-        .values(feature_state="ready")
-        .execution_options(synchronize_session=False)
-    )
 
 
-def commit_indexed_state(
-    db: Session, runtime: Any, cfg: Settings | None, p: IndexedSegmentCommit, mark_ready_fn: Any
-) -> str | None:
-    """Commit EmbeddingRef, visual/OCR artifacts, and ready state under fencing."""
-    assert_job_fence_and_asset_live(db, asset_id=p.asset_id, job_id=p.job_id, fence_attempt=p.fence_attempt)
-    mark_ready_fn(db, p.asset_id, p.generation, p.job_id, p.fence_attempt)
-    existing_ref = db.scalar(
-        select(EmbeddingRef).where(
-            EmbeddingRef.segment_id == p.seg_id,
-            EmbeddingRef.generation == p.generation,
-            EmbeddingRef.vector_name == p.qdrant_vector_name,
-        )
-    )
-    prev_point_id = existing_ref.point_id if existing_ref is not None else None
-    upsert_embedding_ref(
-        db, p.seg_id, p.generation, p.qdrant_vector_name, p.point_id, sha256_bytes(p.vec.astype(np.float32).tobytes())
-    )
-    _persist_segment_artifacts(db, runtime, cfg, p)
-    db.commit()
-    return prev_point_id
-
-
-def upsert_qdrant_segment_from_commit(
-    qdrant: Any,
-    runtime: Any,
-    *,
-    asset: Any,
-    version: Any,
-    seg: Any,
-    vec: np.ndarray,
-    generation: str,
-    indexing_mode: str,
-    owner_token: str | None,
-) -> str:
-    """Upsert normalized segment vector to Qdrant with owner fencing token."""
-    payload: dict[str, Any] = {
-        "workspace_id": asset.workspace_id,
-        "asset_id": asset.id,
-        "asset_version_id": version.id,
-        "kind": asset.kind,
-        "indexing_mode": indexing_mode,
-        "start_ms": seg.start_ms,
-        "end_ms": seg.end_ms,
-    }
-    if owner_token is not None:
-        payload["owner_token"] = owner_token
-    point_id: str = qdrant.upsert_segment_vector(
-        generation=generation,
-        embedding_dim=runtime.embedding_dim,
+def _persist_unit_artifacts(
+    db: Session, runtime: Any, cfg: Settings | None, unit: PreparedSegmentUnit, seg: Segment, p: IndexedBatchCommit
+) -> None:
+    producer = f"{runtime.lock_spec.retrieval.model_id}@{runtime.lock_spec.retrieval.model_revision[:8]}"
+    upsert_artifact(
+        db,
         segment_id=seg.id,
-        vector=vec,
-        payload=payload,
-        owner_token=owner_token,
+        modality="visual",
+        object_key=unit.thumbnail_key,
+        text_content=None,
+        confidence=None,
+        producer_version=producer,
+        source_hash=p.expected_sha,
     )
-    return point_id
+    for art in unit.artifacts:
+        upsert_artifact(
+            db,
+            segment_id=seg.id,
+            modality=art.modality,
+            object_key=art.object_key,
+            text_content=art.text_content,
+            confidence=art.confidence,
+            producer_version=art.producer_version,
+            source_hash=art.source_hash,
+            spans_json=art.spans,
+            metadata_json=art.metadata,
+        )
+    _persist_ocr_artifact(db, runtime, cfg, unit, seg, p)
+
+
+def commit_indexed_batch(
+    db: Session, runtime: Any, cfg: Settings | None, p: IndexedBatchCommit, mark_fn: Any
+) -> list[str]:
+    """Atomically commit ALL segments/artifacts/refs for an asset before marking READY once."""
+    assert_job_fence_and_asset_live(db, asset_id=p.asset_id, job_id=p.job_id, fence_attempt=p.fence_attempt)
+    prev_point_ids: list[str] = []
+    for unit, seg in zip(p.units, p.segments, strict=True):
+        pid = p.point_ids.get(seg.id)
+        for vec_name, vec in unit.vectors.items():
+            if pid is not None:
+                emb_hash = sha256_bytes(np.asarray(vec, dtype=np.float32).tobytes())
+                prev = upsert_embedding_ref(db, seg.id, p.generation, vec_name, pid, emb_hash)
+                if prev and prev != pid:
+                    prev_point_ids.append(prev)
+        _persist_unit_artifacts(db, runtime, cfg, unit, seg, p)
+        db.execute(
+            update(Segment)
+            .where(Segment.id == seg.id)
+            .values(feature_state="ready")
+            .execution_options(synchronize_session=False)
+        )
+    assert_job_fence_and_asset_live(db, asset_id=p.asset_id, job_id=p.job_id, fence_attempt=p.fence_attempt)
+    mark_fn(db, p.asset_id, p.generation, p.job_id, p.fence_attempt)
+    db.commit()
+    return sorted(set(prev_point_ids))

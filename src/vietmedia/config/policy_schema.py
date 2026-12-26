@@ -254,3 +254,41 @@ class SchedulerPolicyConfig:
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
+
+
+@dataclass(frozen=True, slots=True)
+class FeatureExtractionPolicyConfig:
+    """V3 multimodal feature extraction flags fingerprinted into active index generation."""
+
+    region_tiling_enabled: bool = False
+    video_hierarchical_enabled: bool = False
+    asr_enabled: bool = False
+    audio_clap_enabled: bool = False
+    ocr_store_spans: bool = True
+    feature_fingerprint: str = ""
+
+    @classmethod
+    def from_dict(cls, raw: Any) -> FeatureExtractionPolicyConfig:
+        if not raw:
+            return cls()
+        d = _require_mapping(raw, "feature_extraction")
+        return cls(
+            region_tiling_enabled=bool(d.get("region_tiling_enabled", False)),
+            video_hierarchical_enabled=bool(d.get("video_hierarchical_enabled", False)),
+            asr_enabled=bool(d.get("asr_enabled", False)),
+            audio_clap_enabled=bool(d.get("audio_clap_enabled", False)),
+            ocr_store_spans=bool(d.get("ocr_store_spans", True)),
+            feature_fingerprint=str(d.get("feature_fingerprint", "")),
+        )
+
+    def has_v3_extensions(self) -> bool:
+        return bool(
+            self.region_tiling_enabled
+            or self.video_hierarchical_enabled
+            or self.asr_enabled
+            or self.audio_clap_enabled
+            or self.feature_fingerprint.strip()
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)

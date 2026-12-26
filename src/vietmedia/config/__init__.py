@@ -17,6 +17,7 @@ from .policy import (
     resolve_scheduler_config,
 )
 from .policy_schema import (
+    FeatureExtractionPolicyConfig,
     OCRPolicyConfig,
     QAPolicyConfig,
     RetrievalPolicyConfig,
@@ -26,6 +27,7 @@ from .policy_schema import (
 
 __all__ = [
     "SCHEMA_VERSION",
+    "FeatureExtractionPolicyConfig",
     "GateResult",
     "LoRAAdapterSpec",
     "OCRPolicyConfig",

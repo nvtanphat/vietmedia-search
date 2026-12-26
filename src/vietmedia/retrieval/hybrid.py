@@ -6,6 +6,7 @@ import math
 import re
 import unicodedata
 from collections import Counter, defaultdict
+from typing import Any
 
 # Preserve Vietnamese diacritics, numeric decimals (10,5 / 10.5), percentages (10,5%), and ratios/units (km/h).
 _TOKEN_RE = re.compile(r"\d+(?:[.,]\d+)+%?(?:/[^\s,;()]+)?|\d+%|\w+(?:/\w+)*", re.UNICODE)
@@ -74,6 +75,25 @@ def deduplicate_by_parent_asset(
         if parent_id not in best or score > best[parent_id]:
             best[parent_id] = score
     out = sorted(best.items(), key=lambda x: (-x[1], x[0]))
+    return out[:top_k]
+
+
+def deduplicate_hits_by_parent_asset(
+    ranked_hits: list[dict[str, Any]],
+    *,
+    top_k: int = 10,
+) -> list[dict[str, Any]]:
+    """Deduplicate scored segment hit dicts by asset_id while keeping the exact highest-ranked hit."""
+    best: dict[str, dict[str, Any]] = {}
+    for hit in ranked_hits:
+        aid = str(hit.get("asset_id") or "")
+        if not aid:
+            continue
+        score = float(hit.get("score", 0.0))
+        prev = best.get(aid)
+        if prev is None or score > float(prev.get("score", 0.0)):
+            best[aid] = hit
+    out = sorted(best.values(), key=lambda x: (-float(x.get("score", 0.0)), str(x.get("asset_id", ""))))
     return out[:top_k]
 
 
