@@ -14,6 +14,8 @@ from typing import Any
 
 from src.vietmedia.grounding import EvidenceItem, GroundingAudit, QAClaim, validate_claims
 
+from .v3_grounding import build_multimodal_qa_context, select_grounded_citations
+
 VALID_QA_MODES = frozenset({"QA-S", "QA-C0", "QA-C1"})
 VALID_STATUSES = frozenset({"answered", "insufficient_evidence", "refused", "invalid_output", "generation_error"})
 _JSON_BLOCK_RE = re.compile(r"\{.*\}", re.DOTALL)
@@ -135,15 +137,7 @@ def build_grounded_qa_prompt(
     question_vi: str, evidence: list[EvidenceItem], prompt_version: str = "vi_grounded_v2"
 ) -> str:
     """Build a versioned strict Vietnamese grounded QA prompt referencing exact supplied evidence IDs."""
-    ev_lines = []
-    for item in evidence:
-        parts = [f"- {item.evidence_id} (source_image_id={item.source_image_id}, type={item.media_type})"]
-        if item.timestamp_ms is not None:
-            parts.append(f"t={item.timestamp_ms}ms")
-        if item.ocr_text:
-            parts.append(f"OCR: {item.ocr_text[:400]}")
-        ev_lines.append(" | ".join(parts))
-    ev_block = "\n".join(ev_lines) if ev_lines else "(không có bằng chứng)"
+    ev_block = build_multimodal_qa_context(evidence)
     return (
         f"[prompt_version={prompt_version}]\n"
         "Bạn là trợ lý hỏi đáp đa phương thức tiếng Việt. CHỈ trả lời dựa trên hình ảnh và bằng chứng được cung cấp.\n"
@@ -157,32 +151,45 @@ def build_grounded_qa_prompt(
     )
 
 
+def _insufficient_direct_response(
+    raw: str,
+    supplied_evidence: list[EvidenceItem],
+    qa_mode: str,
+    latency_ms: float,
+    annotated_relevant_sources: set[str] | None,
+) -> QAResponse:
+    audit = validate_claims([], supplied_evidence, annotated_relevant_sources=annotated_relevant_sources)
+    return QAResponse(
+        status="insufficient_evidence",
+        answer_vi="",
+        qa_mode=qa_mode,
+        grounding_audit=audit,
+        raw_text=raw,
+        latency_ms=latency_ms,
+    )
+
+
 def wrap_direct_answer_as_grounded_response(
     answer_text: str,
     supplied_evidence: list[EvidenceItem],
     qa_mode: str = "QA-S",
     latency_ms: float = 0.0,
     annotated_relevant_sources: set[str] | None = None,
+    *,
+    question_vi: str = "",
+    use_selective_citations: bool = False,
 ) -> QAResponse:
     """Option C: separate answer generation from structured response assembly."""
     raw = str(answer_text or "")
     cleaned = raw.strip()
     if not cleaned or not supplied_evidence:
-        audit = validate_claims([], supplied_evidence, annotated_relevant_sources=annotated_relevant_sources)
-        return QAResponse(
-            status="insufficient_evidence",
-            answer_vi="",
-            qa_mode=qa_mode,
-            grounding_audit=audit,
-            raw_text=raw,
-            latency_ms=latency_ms,
-        )
-    claim = QAClaim(
-        text_vi=cleaned,
-        evidence_ids=[item.evidence_id for item in supplied_evidence],
-        kind="answer_level_source_scope",
-        quote=None,
+        return _insufficient_direct_response(raw, supplied_evidence, qa_mode, latency_ms, annotated_relevant_sources)
+    eids = (
+        select_grounded_citations(cleaned, question_vi, supplied_evidence)
+        if use_selective_citations
+        else [item.evidence_id for item in supplied_evidence]
     )
+    claim = QAClaim(text_vi=cleaned, evidence_ids=eids, kind="answer_level_source_scope", quote=None)
     audit = validate_claims([claim], supplied_evidence, annotated_relevant_sources=annotated_relevant_sources)
     return QAResponse(
         status="answered",

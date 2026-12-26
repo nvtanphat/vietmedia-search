@@ -89,8 +89,11 @@ export const api = {
     }),
   search: (body: {
     workspace_id: string;
-    query: string;
-    target_kind?: "image" | "video" | null;
+    query?: string;
+    query_image_b64?: string;
+    query_bbox?: number[];
+    image_weight?: number;
+    target_kind?: "image" | "video" | "audio" | null;
     top_k?: number;
     mode?: "hybrid" | "dense" | "bm25";
   }) => apiFetch<SearchResponse>("/v1/search", { method: "POST", body: JSON.stringify(body) }),

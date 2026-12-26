@@ -42,11 +42,11 @@ flowchart LR
 
 | Service | Package | Runtime | Primary Responsibility |
 |---|---|---|---|
-| **Web UI** | `apps/web` | Node.js / Next.js | Auth, workspace switching, upload progress, media library, semantic search, playback, Visual QA with citations (`src/lib/{api,storage,types}.ts`) |
-| **API** | `apps/api` | CPU (FastAPI) | JWT auth, RBAC, upload intents, job creation/retry, hybrid search orchestration, grounded QA orchestration, health/metrics |
-| **Worker** | `apps/worker` | CPU (Celery) | Asynchronous media probing, keyframe/OCR extraction, embedding calls to `ai-service`, Qdrant upserts, outbox dispatch, lease recovery, delete/purge |
-| **AI Service** | `src/vietmedia/serving` | GPU (1× Tesla T4) | Sole owner of `SigLIP-2` and `Qwen3-VL-8B`; bounded deadline scheduling, adapter SHA-256 verification, optional model preloading |
-| **Offline Suite** | `offline/` | Kaggle / CLI only | Dataset audits, fine-tuning, evaluation, ablations, release bundling, remote execution (excluded from production Docker images) |
+| **Web UI** | `apps/web` | Node.js / Next.js | Auth, workspace switching, upload progress (image/video/audio), media library, semantic + image-to-image + region search, audio/video moment playback, Visual QA with citations (`src/lib/{api,storage,types}.ts`) |
+| **API** | `apps/api` | CPU (FastAPI) | JWT auth, RBAC, upload intents, job creation/retry, routed hybrid/multimodal search orchestration, segment-aware grounded QA orchestration, health/metrics |
+| **Worker** | `apps/worker` | CPU (Celery) | Asynchronous media probing, shot/keyframe/region/OCR extraction, embedding calls to `ai-service`, atomic multi-segment Qdrant batch upserts, outbox dispatch, lease recovery, delete/purge |
+| **AI Service** | `src/vietmedia/serving` | GPU (1× Tesla T4) | Sole owner of `SigLIP-2` and `Qwen3-VL-8B` (plus future evictable audio slots via `ModelResidencyManager`); bounded deadline scheduling, adapter SHA-256 verification, optional model preloading |
+| **Offline Suite** | `offline/` | Kaggle / CLI only | Dataset audits, fine-tuning, evaluation, V3 modality ablations (`offline/evaluation/v3/`), release bundling, remote execution (excluded from production Docker images) |
 
 ## Dependency & Isolation Boundaries
 
@@ -64,14 +64,16 @@ Strict unidirectional imports are enforced by unit tests and CI AST checks:
    - Client requests `POST /v1/assets/uploads` with file metadata, SHA-256 digest, and `idempotency_key`. Duplicate uploads return `idempotent_replay=true` without re-writing objects.
    - Client uploads bytes directly to MinIO via presigned URL, then calls `POST /v1/assets/{id}/complete`.
    - API records a durable `jobs` row and transactional `outbox_events` entry; Celery dispatches `ingest_asset`.
-   - Worker atomically claims the job via `UPDATE ... RETURNING` with a monotonic fencing token (`owner = worker_id:attempt`), probes media (`ffprobe`/OpenCV), detects shots/keyframes, extracts clean `EasyOCR` text when enabled, calls `ai-service` for embeddings, upserts vectors to Qdrant tagged with `generation` and `owner`, and commits job/asset/segment completion in one transaction.
+   - Worker atomically claims the job via `UPDATE ... RETURNING` with a monotonic fencing token (`owner = worker_id:attempt`), probes media (`ffprobe`/OpenCV), builds segments (global/shot/keyframe/optional region crops) with stable `unit_key` and `parent_segment_id`, extracts clean `EasyOCR` text and `spans_json` when enabled, calls `ai-service` for embeddings, batch-upserts vectors to Qdrant (`visual_vi`, optional separate 512-d `audio_clap`) tagged with `generation` and `owner`, and marks `Asset`/`Job` `READY` once after the full batch commits.
 
-2. **Hybrid Search**
-   - API validates workspace membership, resolves active `index_generation`, embeds the Vietnamese query via `ai-service`, queries Qdrant (`workspace_id` + `generation` filter), and optionally fuses clean OCR BM25 rankings using Reciprocal Rank Fusion (RRF).
+2. **Hybrid & Multimodal Search**
+   - API validates workspace membership, resolves active `index_generation` (which includes V3 feature-extraction flags when enabled), embeds the Vietnamese text query and/or optional reference image (`query_image_b64`, optional `query_bbox`) via `ai-service`, queries Qdrant (`workspace_id` + `generation` + `target_kind` filter), and fuses dense/lexical (`ocr`/`asr`) rankings via rank-space fusion (`rrf`, `weighted_rrf`, or `query_adaptive`) while preserving the winning child segment.
 
 3. **Grounded Visual QA**
    - **Targeted (`QA-S`):** Client passes explicit `asset_ids` inside the authorized workspace; API fetches media from MinIO and forwards images to `ai-service` `/internal/qa`.
-   - **Workspace RAG (`QA-C0`):** API retrieves top-`k` candidate assets using the active `RuntimePolicy` (`r1_ocr_bm25`, `fixed_k3` over clean OCR text), computes real visual similarity signals when selective answering is active, executes `/internal/qa`, runs `/internal/selective` (`A2_full`), and returns structured answer, evidence citations, latency breakdown (`retrieval_ms`, `media_load_ms`, `qa_inference_ms`, `selective_verify_ms`, `total_ms`), and `semantic_claim_support_status`.
+   - **Workspace RAG (`QA-C0`):** API retrieves top-`k` candidate segments using the active `RuntimePolicy` (`r1_ocr_bm25`, `fixed_k3` over clean OCR text), pins QA evidence loading to the exact retrieved `segment_id`/`asset_version_id`/`generation` (cropping region `bbox` or seeking to the video segment window), computes real visual similarity signals when selective answering is active, executes `/internal/qa`, runs `/internal/selective` (`A2_full`), and returns structured answer, evidence citations, latency breakdown (`retrieval_ms`, `media_load_ms`, `qa_inference_ms`, `selective_verify_ms`, `total_ms`), and `semantic_claim_support_status`.
+
+See [V3_UPGRADE_SPEC.md](V3_UPGRADE_SPEC.md) for the V3 schema migration (`0003_v3_multimodal_foundation`), multi-vector design, and candidate manifests.
 
 4. **Reindex, Retry & Purge Consistency**
    - Stale workers holding superseded fencing tokens cannot overwrite newer DB state or delete newer Qdrant points.

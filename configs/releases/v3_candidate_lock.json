@@ -1,0 +1,108 @@
+{
+  "schema_version": 1,
+  "candidate_id": "vms-v3-multimodal-candidate",
+  "base_release_id": "vms-v2.1-g4-locked-fullcorpus-16119",
+  "status": "candidate_pending_kaggle_gpu_verification",
+  "fine_tuning_performed": false,
+  "preserved_checkpoints": {
+    "retrieval_default": {
+      "name": "SigLIP-2 R2_dual_lora (E0)",
+      "model_id": "google/siglip2-so400m-patch14-384",
+      "model_revision": "e8e487298228002f3d8a82e0cd5c8ea9c567f57f",
+      "adapter_sha256": "ba3d0ceeb0529ac1c18326e8970f9bf4c8a8df2619a692d3d72b101177c08386"
+    },
+    "retrieval_candidate_unpromoted": {
+      "name": "SigLIP-2 Infographic E2 text-LoRA",
+      "model_id": "google/siglip2-so400m-patch14-384",
+      "model_revision": "e8e487298228002f3d8a82e0cd5c8ea9c567f57f",
+      "adapter_sha256": "88334f528d63a55069abb0e3ac2e256c4b712cb7c307ea6729dd18a582b11ee7",
+      "eval_resaved_sha256": "d16fff303c3b59a184df67f9ac7caf0d92b4159d8ad990a9a1dd9a9750abe359"
+    },
+    "qa_default": {
+      "name": "Qwen3-VL-8B-Instruct FullCorpus_final",
+      "model_id": "Qwen/Qwen3-VL-8B-Instruct",
+      "model_revision": "0c351dd01ed87e9c1b53cbc748cba10e6187ff3b",
+      "adapter_sha256": "7a76c467108ee69ab344c1930a6444323f669aacb981ebdf0ff13d7dc83698e8"
+    },
+    "qa_rollback": {
+      "name": "Qwen3-VL-8B-Instruct ExpA_final",
+      "model_id": "Qwen/Qwen3-VL-8B-Instruct",
+      "model_revision": "0c351dd01ed87e9c1b53cbc748cba10e6187ff3b",
+      "adapter_sha256": "a47564ae1f3814f2b18e3a7b9e919fc194a7b81d6f6fc0de8df6a3e915b43834"
+    }
+  },
+  "v3_pretrained_models": {
+    "asr_primary": {
+      "model_id": "openai/whisper-large-v3-turbo",
+      "runtime": "faster-whisper (CTranslate2 float16)",
+      "params_approx": "809M",
+      "license": "MIT",
+      "max_vram_gate_gb": 5.5,
+      "status": "pending_kaggle_gpu_verification"
+    },
+    "asr_baseline": {
+      "model_id": "vinai/PhoWhisper-small",
+      "runtime": "transformers float16",
+      "params_approx": "244M",
+      "license": "BSD-3-Clause",
+      "status": "pending_kaggle_gpu_verification"
+    },
+    "audio_embedding": {
+      "model_id": "laion/clap-htsat-unfused",
+      "embedding_dim": 512,
+      "vector_space": "audio_clap",
+      "license": "Apache-2.0 / CC0 (verify model card on execution)",
+      "max_vram_gate_gb": 2.0,
+      "status": "pending_kaggle_gpu_verification"
+    }
+  },
+  "v3_evaluation_datasets": {
+    "openviic": {
+      "role": "V3-2 image region & I2I retrieval ablation + T2I/I2T regression",
+      "license": "Research / official release"
+    },
+    "msvd_vi": {
+      "role": "V3-3 clip retrieval regression (no audio stream)",
+      "revision": "aebe0f58168ce426ead23bb41c87dee3e6e1dd37",
+      "license": "Academic research"
+    },
+    "viinfographicvqa": {
+      "role": "V3-5 grounded QA, dynamic allocation, selective citation audit",
+      "revision": "db06072eb8a65c0fd1ab37e8f1c7a30307baa9c2",
+      "license": "Academic research"
+    },
+    "google_fleurs_vi_vn": {
+      "hf_id": "google/fleurs",
+      "subset": "vi_vn",
+      "role": "V3-4 Vietnamese ASR WER/CER/RTF benchmark",
+      "license": "CC-BY-4.0"
+    },
+    "vivos": {
+      "role": "V3-4 secondary Vietnamese ASR eval (optional)",
+      "license": "CC-BY-NC-SA-4.0"
+    },
+    "esc50": {
+      "hf_id": "ashraq/esc50",
+      "role": "V3-4 zero-shot CLAP sound-event retrieval benchmark",
+      "license": "CC-BY-NC-4.0"
+    },
+    "video_moment_probe": {
+      "candidates": ["DiDeMo", "QVHighlights", "Charades-STA"],
+      "role": "V3-3 timestamped moment retrieval (license & HF availability probed at runtime)",
+      "license": "CC-BY-NC-SA-4.0 / Research only"
+    }
+  },
+  "prepared_kaggle_runs": {
+    "v3-image-ablation": "runs/v3_ablations/720baa7b9582482e",
+    "v3-video-ablation": "runs/v3_ablations/df5ce4a32db94e6b",
+    "v3-audio-ablation": "runs/v3_ablations/1c6f82284f54466e",
+    "v3-qa-rag-ablation": "runs/v3_ablations/4e512b6ecab44b61"
+  },
+  "serving_constraints": {
+    "gpu": "single_tesla_t4_16gb",
+    "precision": "fp16_nf4_sdpa_only",
+    "bf16_allowed": false,
+    "flash_attention_2_required": false,
+    "residency_budget_mb": 14500
+  }
+}

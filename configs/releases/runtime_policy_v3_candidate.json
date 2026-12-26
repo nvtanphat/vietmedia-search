@@ -1,0 +1,71 @@
+{
+  "schema_version": 1,
+  "policy_id": "vms-runtime-v3-candidate-unpromoted",
+  "base_release_id": "vms-v2.1-g4-locked-fullcorpus-16119",
+  "base_retrieval_adapter_sha256": "ba3d0ceeb0529ac1c18326e8970f9bf4c8a8df2619a692d3d72b101177c08386",
+  "base_qa_adapter_sha256": "7a76c467108ee69ab344c1930a6444323f669aacb981ebdf0ff13d7dc83698e8",
+  "qa_effective": {
+    "patch_multiple": 32,
+    "patch_size": 16,
+    "spatial_merge_size": 2,
+    "total_pixel_budget": 1200000,
+    "per_image_min_pixels": 200704,
+    "per_image_max_pixels": 1003520,
+    "max_new_tokens": 256,
+    "temperature": 0.0,
+    "response_strategy": "option_c_direct_wrapper",
+    "note": "Keeps locked Qwen3-VL rev 0c351dd0 FullCorpus_final contract with V3 multimodal context formatting."
+  },
+  "ocr": {
+    "enabled": true,
+    "backend": "easyocr",
+    "min_confidence": 0.25,
+    "max_chars": 2400
+  },
+  "retrieval": {
+    "strategy": "v3_multimodal_router",
+    "mode": "hybrid",
+    "top_k": 3,
+    "selection_policy": "fixed_k3",
+    "rrf_k": 60,
+    "bm25_top_k": 20,
+    "visual_weight": 1.0,
+    "bm25_weight": 1.0,
+    "score_ratio_threshold": 0.85,
+    "min_images": 1,
+    "max_images": 4,
+    "effective_adapter_sha256": "ba3d0ceeb0529ac1c18326e8970f9bf4c8a8df2619a692d3d72b101177c08386",
+    "embedding_generation_tag": "siglip2_r2_e0_v3_candidate"
+  },
+  "selective": {
+    "enabled": false,
+    "variant": "a2_full",
+    "fit_split": "",
+    "threshold": 0.7755,
+    "bias": 0.427648,
+    "feature_schema": [],
+    "weights": {},
+    "model_revision": "0c351dd01ed87e9c1b53cbc748cba10e6187ff3b",
+    "adapter_sha256": "7a76c467108ee69ab344c1930a6444323f669aacb981ebdf0ff13d7dc83698e8",
+    "policy_sha256": ""
+  },
+  "scheduler": {
+    "policy": "cost_aware_deadline",
+    "max_concurrency": 1,
+    "max_queue": 8,
+    "anti_starvation_max_retrieval": 4,
+    "inference_timeout_s": 60.0
+  },
+  "feature_extraction": {
+    "region_tiling_enabled": true,
+    "video_hierarchical_enabled": true,
+    "asr_enabled": true,
+    "audio_clap_enabled": true,
+    "ocr_store_spans": true,
+    "feature_fingerprint": "v3_candidate_r_v_asr_clap"
+  },
+  "provenance": {
+    "status": "candidate_not_promoted",
+    "reason": "Pending Kaggle T4 GPU ablation & regression execution; selective answering disabled until re-calibrated on V3 feature distributions."
+  }
+}

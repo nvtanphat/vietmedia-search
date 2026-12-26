@@ -37,6 +37,12 @@ from .rag import (
     parse_verification_label,
     select_evidence_adaptive,
 )
+from .v3_grounding import (
+    build_multimodal_qa_context,
+    compute_question_aware_allocation_weights,
+    format_evidence_line,
+    select_grounded_citations,
+)
 
 __all__ = [
     "AdapterVerificationError",
@@ -51,14 +57,17 @@ __all__ = [
     "allocate_dynamic_image_sizes",
     "build_answer_verification_prompt",
     "build_grounded_qa_prompt",
+    "build_multimodal_qa_context",
     "build_ocr_bm25_index",
     "build_selective_signal",
     "build_sufficiency_prompt",
     "compute_ece_and_brier",
     "compute_ocr_token_overlap",
+    "compute_question_aware_allocation_weights",
     "compute_risk_coverage",
     "compute_visual_tokens_from_grid",
     "fit_conformal_risk_threshold",
+    "format_evidence_line",
     "hybrid_retrieve_rrf",
     "is_multi_image_query_cue",
     "parse_structured_qa_output",
@@ -72,6 +81,7 @@ __all__ = [
     "run_qa_c1",
     "run_qa_s",
     "select_evidence_adaptive",
+    "select_grounded_citations",
     "validate_citations",
     "wrap_direct_answer_as_grounded_response",
 ]

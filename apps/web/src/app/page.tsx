@@ -1,8 +1,9 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { ChevronRight, Film, Home, Image as ImageIcon, Search as SearchIcon, X } from "lucide-react";
+import { ChevronRight, Film, Home, Image as ImageIcon, Search as SearchIcon, Volume2, X } from "lucide-react";
 import { AiAssistantPanel } from "@/components/AiAssistantPanel";
+import { getRegionBbox, ImageQueryControls, type ImageQueryState } from "@/components/ImageQueryControls";
 import { MediaCard } from "@/components/MediaCard";
 import { MediaPreviewModal } from "@/components/MediaPreviewModal";
 import { api } from "@/lib/api";
@@ -10,7 +11,7 @@ import { useSession } from "@/lib/session-context";
 import { useMediaPreviewModal } from "@/lib/use-citation-preview";
 import type { AssetDetail, SearchResponse, SearchResultItem } from "@/lib/types";
 
-type KindFilter = "" | "image" | "video";
+type KindFilter = "" | "image" | "video" | "audio";
 type SearchMode = "hybrid" | "dense" | "bm25";
 
 function Breadcrumb({ label }: { label: string }) {
@@ -23,7 +24,7 @@ function Breadcrumb({ label }: { label: string }) {
   );
 }
 
-function SearchBar(p: { query: string; loading: boolean; onChange: (v: string) => void; onSubmit: (e: React.FormEvent) => void }) {
+function SearchBar(p: { query: string; loading: boolean; hasImage: boolean; onChange: (v: string) => void; onSubmit: (e: React.FormEvent) => void }) {
   return (
     <form onSubmit={p.onSubmit} className="flex flex-col sm:flex-row gap-2.5">
       <div className="relative flex-1">
@@ -31,7 +32,7 @@ function SearchBar(p: { query: string; loading: boolean; onChange: (v: string) =
         <input
           value={p.query}
           onChange={(e) => p.onChange(e.target.value)}
-          placeholder="Tìm kiếm theo ngữ nghĩa hoặc chữ trong ảnh (VD: điều chỉnh giá điện)…"
+          placeholder={p.hasImage ? "Tùy chọn: mô tả thêm để kết hợp với ảnh tham chiếu…" : "Tìm kiếm theo ngữ nghĩa, chữ trong ảnh hoặc âm thanh…"}
           className="w-full pl-10 pr-9 py-2 rounded-lg bg-white border border-canvas-300 text-sm text-ink-950 shadow-sm focus:outline-none focus:border-brand-600"
         />
         {p.query && (
@@ -47,25 +48,39 @@ function SearchBar(p: { query: string; loading: boolean; onChange: (v: string) =
   );
 }
 
-function FilterRow(p: { targetKind: KindFilter; mode: SearchMode; onKind: (k: KindFilter) => void; onMode: (m: SearchMode) => void }) {
+function FilterRow(p: {
+  targetKind: KindFilter;
+  mode: SearchMode;
+  imgQuery: ImageQueryState | null;
+  onKind: (k: KindFilter) => void;
+  onMode: (m: SearchMode) => void;
+  onImgQuery: (v: ImageQueryState | null) => void;
+  onError: (msg: string) => void;
+}) {
   const pillCls = (active: boolean) =>
     active ? "bg-brand-600 text-white border-brand-600" : "bg-white text-ink-700 border-canvas-300 hover:bg-canvas-100";
   return (
-    <div className="flex flex-wrap items-center justify-between gap-2.5">
-      <div className="flex flex-wrap items-center gap-2 text-xs font-medium">
-        <button type="button" onClick={() => p.onKind("")} className={`px-3.5 py-1.5 rounded-lg border transition ${pillCls(p.targetKind === "")}`}>Tất cả</button>
-        <button type="button" onClick={() => p.onKind("image")} className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg border transition ${pillCls(p.targetKind === "image")}`}>
-          <ImageIcon className="w-3.5 h-3.5" />Hình ảnh
-        </button>
-        <button type="button" onClick={() => p.onKind("video")} className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg border transition ${pillCls(p.targetKind === "video")}`}>
-          <Film className="w-3.5 h-3.5" />Video
-        </button>
+    <div className="space-y-2.5">
+      <div className="flex flex-wrap items-center justify-between gap-2.5">
+        <div className="flex flex-wrap items-center gap-2 text-xs font-medium">
+          <button type="button" onClick={() => p.onKind("")} className={`px-3.5 py-1.5 rounded-lg border transition ${pillCls(p.targetKind === "")}`}>Tất cả</button>
+          <button type="button" onClick={() => p.onKind("image")} className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg border transition ${pillCls(p.targetKind === "image")}`}>
+            <ImageIcon className="w-3.5 h-3.5" />Hình ảnh
+          </button>
+          <button type="button" onClick={() => p.onKind("video")} className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg border transition ${pillCls(p.targetKind === "video")}`}>
+            <Film className="w-3.5 h-3.5" />Video
+          </button>
+          <button type="button" onClick={() => p.onKind("audio")} className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg border transition ${pillCls(p.targetKind === "audio")}`}>
+            <Volume2 className="w-3.5 h-3.5" />Âm thanh
+          </button>
+        </div>
+        <select value={p.mode} onChange={(e) => p.onMode(e.target.value as SearchMode)} className="rounded-lg bg-white border border-canvas-300 px-3 py-1.5 text-xs font-medium text-ink-700 focus:outline-none focus:border-brand-600">
+          <option value="hybrid">Kết hợp (Dense + BM25)</option>
+          <option value="dense">Ngữ nghĩa (SigLIP 2)</option>
+          <option value="bm25">Chữ / Lời thoại (BM25)</option>
+        </select>
       </div>
-      <select value={p.mode} onChange={(e) => p.onMode(e.target.value as SearchMode)} className="rounded-lg bg-white border border-canvas-300 px-3 py-1.5 text-xs font-medium text-ink-700 focus:outline-none focus:border-brand-600">
-        <option value="hybrid">Kết hợp (Dense + BM25)</option>
-        <option value="dense">Ngữ nghĩa (SigLIP 2)</option>
-        <option value="bm25">Chữ trong ảnh (BM25)</option>
-      </select>
+      <ImageQueryControls value={p.imgQuery} onChange={p.onImgQuery} onError={p.onError} />
     </div>
   );
 }
@@ -99,6 +114,7 @@ function SearchResultsCards(p: {
         <MediaCard
           key={`${hit.asset_id}-${hit.segment_id ?? "root"}`}
           title={hit.filename} kind={hit.kind} thumbnailUrl={hit.thumbnail_url} startMs={hit.start_ms} endMs={hit.end_ms}
+          snippet={hit.snippet} matchedModality={hit.matched_modality}
           selected={p.selectedIds.has(hit.asset_id)} onClick={() => p.onOpenHit(hit)} onToggleSelect={() => p.onToggleHit(hit)} onDelete={() => p.onDeleteId(hit.asset_id)}
         />
       ))}
@@ -120,7 +136,7 @@ function ExploreGrid(p: {
   if (p.loading) return <LoadingGrid />;
   if (p.resp) return <SearchResultsCards resp={p.resp} selectedIds={p.selectedIds} onOpenHit={p.onOpenHit} onToggleHit={p.onToggleHit} onDeleteId={p.onDeleteId} />;
   if (p.initialAssets.length === 0) {
-    return <div className="rounded-lg border border-canvas-300 bg-canvas-100 p-10 text-center text-sm text-ink-500">Đăng nhập và tải lên ảnh/video để bắt đầu tìm kiếm.</div>;
+    return <div className="rounded-lg border border-canvas-300 bg-canvas-100 p-10 text-center text-sm text-ink-500">Đăng nhập và tải lên ảnh, video hoặc âm thanh để bắt đầu tìm kiếm.</div>;
   }
   return (
     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
@@ -134,8 +150,21 @@ function ExploreGrid(p: {
   );
 }
 
+function buildSearchBody(ws: string, q: string, img: ImageQueryState | null, kind: KindFilter, mode: SearchMode) {
+  return {
+    workspace_id: ws,
+    query: q.trim() || undefined,
+    query_image_b64: img?.b64,
+    query_bbox: img ? getRegionBbox(img.regionId) : undefined,
+    target_kind: kind || null,
+    top_k: 12,
+    mode,
+  };
+}
+
 function useExploreSearch(activeWs: string, openAuth: () => void, removeSelectedMedia: (id: string) => void) {
   const [query, setQuery] = useState("");
+  const [imgQuery, setImgQuery] = useState<ImageQueryState | null>(null);
   const [targetKind, setTargetKind] = useState<KindFilter>("");
   const [mode, setMode] = useState<SearchMode>("hybrid");
   const [loading, setLoading] = useState(false);
@@ -151,9 +180,9 @@ function useExploreSearch(activeWs: string, openAuth: () => void, removeSelected
   const runSearch = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeWs) { openAuth(); return; }
-    if (!query.trim()) { setResp(null); return; }
+    if (!query.trim() && !imgQuery) { setResp(null); return; }
     setLoading(true); setError(null);
-    try { setResp(await api.search({ workspace_id: activeWs, query: query.trim(), target_kind: targetKind || null, top_k: 12, mode })); }
+    try { setResp(await api.search(buildSearchBody(activeWs, query, imgQuery, targetKind, mode))); }
     catch (err) { setError(err instanceof Error ? err.message : "Tìm kiếm thất bại."); }
     finally { setLoading(false); }
   };
@@ -168,7 +197,7 @@ function useExploreSearch(activeWs: string, openAuth: () => void, removeSelected
     } catch (err) { setError(err instanceof Error ? err.message : "Xóa media thất bại."); }
   };
 
-  return { query, setQuery, targetKind, setTargetKind, mode, setMode, loading, error, resp, initialAssets, runSearch, deleteAsset };
+  return { query, setQuery, imgQuery, setImgQuery, targetKind, setTargetKind, mode, setMode, loading, error, setError, resp, initialAssets, runSearch, deleteAsset };
 }
 
 export default function SearchPage() {
@@ -184,17 +213,22 @@ export default function SearchPage() {
     <div className="flex-1 flex flex-col xl:flex-row min-w-0">
       <div className="flex-1 min-w-0 px-6 md:px-8 py-6 space-y-5">
         <Breadcrumb label="Khám phá" />
-        <h1 className="text-2xl font-bold tracking-tight text-ink-950">Tìm kiếm hình ảnh &amp; video</h1>
-        <SearchBar query={s.query} loading={s.loading} onChange={s.setQuery} onSubmit={s.runSearch} />
-        <FilterRow targetKind={s.targetKind} mode={s.mode} onKind={s.setTargetKind} onMode={s.setMode} />
+        <h1 className="text-2xl font-bold tracking-tight text-ink-950">Tìm kiếm đa phương thức</h1>
+        <SearchBar query={s.query} loading={s.loading} hasImage={Boolean(s.imgQuery)} onChange={s.setQuery} onSubmit={s.runSearch} />
+        <FilterRow targetKind={s.targetKind} mode={s.mode} imgQuery={s.imgQuery} onKind={s.setTargetKind} onMode={s.setMode} onImgQuery={s.setImgQuery} onError={s.setError} />
         {s.error && <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">{s.error}</div>}
+        {s.resp?.degraded && (
+          <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-2.5 text-xs text-amber-800">
+            Chế độ dự phòng: {s.resp.degraded_reason || "một nhánh truy xuất tạm thời không khả dụng"}.
+          </div>
+        )}
         <div className="flex items-center justify-between pt-1">
           <h2 className="text-base font-bold text-ink-950">{s.resp ? "Kết quả tìm kiếm" : "Media trong thư viện"}</h2>
           {s.resp && <span className="text-xs text-ink-500">{s.resp.results.length} kết quả · {s.resp.latency_ms.total.toFixed(0)} ms</span>}
         </div>
         <ExploreGrid
           loading={s.loading} resp={s.resp} initialAssets={s.initialAssets} selectedIds={selectedIds}
-          onOpenHit={(h) => void preview.openAsset({ assetId: h.asset_id, title: h.filename, kind: h.kind, startMs: h.start_ms, endMs: h.end_ms })}
+          onOpenHit={(h) => void preview.openAsset({ assetId: h.asset_id, title: h.filename, kind: h.kind, startMs: h.start_ms, endMs: h.end_ms, bbox: h.bbox })}
           onOpenAsset={(a) => void preview.openAsset({ assetId: a.id, title: a.filename, kind: a.kind })}
           onToggleHit={(h) => toggleSelectedMedia({ asset_id: h.asset_id, filename: h.filename, kind: h.kind, thumbnail_url: h.thumbnail_url, start_ms: h.start_ms, end_ms: h.end_ms })}
           onToggleAsset={(a) => toggleSelectedMedia({ asset_id: a.id, filename: a.filename, kind: a.kind, thumbnail_url: a.segments[0]?.thumbnail_url || a.preview_url })}

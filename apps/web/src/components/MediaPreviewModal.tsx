@@ -3,16 +3,17 @@
 import { Loader2, X } from "lucide-react";
 import { MediaPreview } from "@/components/MediaPreview";
 import { formatMs } from "@/lib/hash";
-import type { AssetDetail } from "@/lib/types";
+import type { AssetDetail, MediaKind } from "@/lib/types";
 
 export interface PreviewModalTarget {
   title: string;
-  kind: "image" | "video";
+  kind: MediaKind;
   detail: AssetDetail | null;
   loading?: boolean;
   error?: string | null;
   startMs?: number | null;
   endMs?: number | null;
+  bbox?: number[] | null;
   evidenceId?: string;
 }
 
@@ -28,7 +29,17 @@ function ModalBody({ target }: { target: PreviewModalTarget }) {
   if (target.error) {
     return <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">{target.error}</div>;
   }
-  return <MediaPreview src={target.detail?.preview_url ?? null} kind={target.kind} alt={target.title} startMs={target.startMs} endMs={target.endMs} />;
+  return (
+    <MediaPreview
+      src={target.detail?.preview_url ?? null}
+      kind={target.kind}
+      alt={target.title}
+      startMs={target.startMs}
+      endMs={target.endMs}
+      durationMs={target.detail?.duration_ms ?? null}
+      bbox={target.bbox}
+    />
+  );
 }
 
 export function MediaPreviewModal({ target, onClose }: { target: PreviewModalTarget | null; onClose: () => void }) {

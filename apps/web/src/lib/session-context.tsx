@@ -3,12 +3,12 @@
 import { createContext, useCallback, useContext, useEffect, useState } from "react";
 import { api } from "@/lib/api";
 import { clearStoredSession, getStoredToken, getStoredWorkspaceId, setStoredWorkspaceId } from "@/lib/storage";
-import type { UserProfile, Workspace } from "@/lib/types";
+import type { MediaKind, UserProfile, Workspace } from "@/lib/types";
 
 export interface SelectedMediaItem {
   asset_id: string;
   filename: string;
-  kind: "image" | "video";
+  kind: MediaKind;
   thumbnail_url: string | null;
   start_ms?: number | null;
   end_ms?: number | null;

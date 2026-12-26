@@ -69,9 +69,9 @@ function UploadDropzone({ onFiles }: { onFiles: (f: FileList | null) => void }) 
       <span className="w-11 h-11 rounded-xl bg-brand-100 text-brand-700 flex items-center justify-center mx-auto mb-3">
         <UploadCloud className="w-5 h-5" />
       </span>
-      <div className="text-sm font-semibold text-ink-950">Chọn ảnh hoặc video (JPEG, PNG, WebP, MP4, AVI, MOV, WebM)</div>
+      <div className="text-sm font-semibold text-ink-950">Chọn ảnh, video hoặc âm thanh (JPEG, PNG, WebP, MP4, AVI, MOV, WebM, MP3, WAV, FLAC, OGG, M4A)</div>
       <div className="text-xs text-ink-500 mt-1">Tự động tính SHA-256 chống trùng lặp, trích xuất OCR và tạo embedding đa phương thức.</div>
-      <input type="file" multiple accept="image/jpeg,image/png,image/webp,video/mp4,video/x-msvideo,video/quicktime,video/webm" className="hidden" onChange={(e) => onFiles(e.target.files)} />
+      <input type="file" multiple accept="image/jpeg,image/png,image/webp,video/mp4,video/x-msvideo,video/quicktime,video/webm,audio/mpeg,audio/wav,audio/x-wav,audio/flac,audio/ogg,audio/mp4,audio/webm" className="hidden" onChange={(e) => onFiles(e.target.files)} />
     </label>
   );
 }

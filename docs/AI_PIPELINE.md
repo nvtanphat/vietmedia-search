@@ -52,3 +52,14 @@ Production inference and offline evaluation share the exact same runtime impleme
 - **Infographic retrieval (`infographic_{data,mining,trainer,checkpoint}.py`):** Frozen vision tower + text-tower LoRA with multi-positive sigmoid loss, `MSVD-Vi` replay, and cached semantic/lexical hard-negative mining.
 - **Visual QA (`qwen_qlora.py`, `qlora.py`):** 4-bit NF4 QLoRA language-only fine-tuning (`FullCorpus_final`, `16,119` QA; `ExpA_final` rollback).
 - **Offline multi-hop RAG ablations (`offline/evaluation/validation/multihop_*.py`):** Isolated outside `src/vietmedia/` for reproducibility because none were promoted over the locked baseline.
+
+## V3 Candidate Extensions (Unpromoted, Pending Kaggle T4 Verification)
+
+Separate candidate manifests live in [configs/releases/v3_candidate_lock.json](../configs/releases/v3_candidate_lock.json) and [configs/releases/runtime_policy_v3_candidate.json](../configs/releases/runtime_policy_v3_candidate.json); historical V2.1 locks remain untouched and default flags remain `false`:
+
+- **Region & I2I Retrieval (`src/vietmedia/perception/regions.py`, `src/vietmedia/retrieval/region_search.py`):** Multi-scale overlapping region crops, optional reference-image + `bbox` multimodal query composition, and `I0–I4` ranking.
+- **Hierarchical Video Moments (`src/vietmedia/perception/video_moments.py`, `src/vietmedia/retrieval/temporal.py`):** VFR-safe PTS frame decoding, zero-dropped-shot hierarchy preserving 4-frame global clip pooling, temporal NMS, local aggregation (`V0–V5`), and sequential event DP search.
+- **Audio Intelligence (`src/vietmedia/perception/audio_asr.py`, `src/vietmedia/perception/audio_clap.py`):** FFmpeg 16 kHz extraction (handling `no_audio_stream`, `silence`, `decode_error`), unified ASR adapter (`faster-whisper` FP16 / `PhoWhisper-small`), and 512-d `LAION-CLAP` in its own `audio_clap` vector space (never summed with SigLIP cosine scores).
+- **Grounded Context & Selective Citations (`src/vietmedia/qa/v3_grounding.py`):** Question-aware `allocation_weights`, compact multimodal context (visual refs, timestamps, `bbox`, OCR, ASR, audio events), and selective citation picking (never dumping all supplied images blindly).
+- **Unified Router & Rank-Space Fusion (`src/vietmedia/retrieval/router.py`, `src/vietmedia/retrieval/fusion.py`):** 6-intent selective branch routing (`image_to_media`, `acoustic_search`, `speech_search`, `video_moment`, `text_heavy_image`, `general_visual`) and rank-space fusion (`rrf`, `weighted_rrf`, `query_adaptive`).
+- **Single-T4 Residency Manager (`src/vietmedia/serving/residency.py`):** Thread-safe VRAM budget tracking (`budget_mb=14500`) protecting `pinned` core models while LRU-evicting `evictable` auxiliary models.

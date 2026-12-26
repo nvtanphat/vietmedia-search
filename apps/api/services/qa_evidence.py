@@ -81,13 +81,41 @@ def _crop_region_if_present(pil_img: Any, bbox: list[float] | None) -> Any:
     )
 
 
+def _read_video_frame_at_ms(local_path: Path, target_ms: int) -> tuple[Any, int] | None:
+    import cv2
+    from PIL import Image
+
+    cap = cv2.VideoCapture(str(local_path))
+    if not cap.isOpened():
+        return None
+    try:
+        cap.set(cv2.CAP_PROP_POS_MSEC, float(max(0, target_ms)))
+        ok, bgr = cap.read()
+        if not ok:
+            return None
+        actual_ms = max(0, int(round(float(cap.get(cv2.CAP_PROP_POS_MSEC) or target_ms))))
+        return Image.fromarray(cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)), actual_ms
+    finally:
+        cap.release()
+
+
+def _midpoint_ms(start_ms: int, end_ms: int | None) -> int:
+    if end_ms is not None and end_ms > start_ms:
+        return (start_ms + end_ms) // 2
+    return start_ms
+
+
 def _decode_video_evidence(seg: Segment | None, local_path: Path) -> tuple[Any, str, int | None, int | None]:
-    frames, pts_ms = sample_uniform_frames_with_timestamps(local_path, num_frames=1)
     start_ms = seg.start_ms if seg is not None else None
     end_ms = seg.end_ms if seg is not None else None
+    media_type = "video_shot" if (seg is not None and seg.kind == "shot") else "video_keyframe"
+    if start_ms is not None:
+        seeked = _read_video_frame_at_ms(local_path, _midpoint_ms(start_ms, end_ms))
+        if seeked is not None:
+            return seeked[0], media_type, start_ms, end_ms
+    frames, pts_ms = sample_uniform_frames_with_timestamps(local_path, num_frames=1)
     if start_ms is None and pts_ms:
         start_ms = pts_ms[0]
-    media_type = "video_shot" if (seg is not None and seg.kind == "shot") else "video_keyframe"
     return frames[0], media_type, start_ms, end_ms
 
 

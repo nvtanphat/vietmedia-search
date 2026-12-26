@@ -32,11 +32,12 @@ export function useMediaPreviewModal(activeWs: string) {
     kind: MediaKind;
     startMs?: number | null;
     endMs?: number | null;
+    bbox?: number[] | null;
     evidenceId?: string;
   }) => {
     setTarget({
       title: opts.title, kind: opts.kind, detail: null, loading: true,
-      startMs: opts.startMs, endMs: opts.endMs, evidenceId: opts.evidenceId,
+      startMs: opts.startMs, endMs: opts.endMs, bbox: opts.bbox, evidenceId: opts.evidenceId,
     });
     void loadModalDetail(activeWs, opts.assetId, setTarget);
   }, [activeWs]);
@@ -44,7 +45,7 @@ export function useMediaPreviewModal(activeWs: string) {
   const openCitation = useCallback((c: CitationItem) => {
     openAsset({
       assetId: c.asset_id, title: c.filename, kind: c.kind,
-      startMs: c.start_ms, endMs: c.end_ms, evidenceId: c.evidence_id,
+      startMs: c.start_ms, endMs: c.end_ms, bbox: c.bbox, evidenceId: c.evidence_id,
     });
   }, [openAsset]);
 

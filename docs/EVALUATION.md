@@ -122,3 +122,7 @@ Selective answering transfer (`holdout`, `n_pos=120`, `n_neg=20`; note verified 
 | Final multi-hop RAG ablation (`B0–B3` + `frozen_50`) | `ae553209df8448dd` |
 
 Machine-readable hashes and adapter lineage live in [configs/releases/release_lock.json](../configs/releases/release_lock.json) and [configs/releases/runtime_policy.json](../configs/releases/runtime_policy.json).
+
+## V3 Candidate Evaluation Status
+
+V3 modality ablations (`v3-image-ablation`, `v3-video-ablation`, `v3-audio-ablation`, `v3-qa-rag-ablation`) are implemented under `offline/evaluation/v3/` and SHA-256-prepared for Kaggle T4 execution. Execution is currently `PENDING_KAGGLE_GPU_SLOT` (external batch concurrency limit on `qucthai`); see [V3_BENCHMARK_REPORT.md](V3_BENCHMARK_REPORT.md) and [V3_RELEASE_DECISION.md](V3_RELEASE_DECISION.md).

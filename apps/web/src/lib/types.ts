@@ -1,4 +1,4 @@
-export type MediaKind = "image" | "video";
+export type MediaKind = "image" | "video" | "audio";
 
 export interface UserProfile {
   id: string;
@@ -79,12 +79,17 @@ export interface SearchResultItem {
   filename: string;
   kind: MediaKind;
   indexing_mode: string;
+  segment_kind?: string | null;
+  unit_key?: string | null;
   start_ms: number | null;
   end_ms: number | null;
+  bbox?: number[] | null;
+  matched_modality?: string | null;
+  snippet?: string | null;
   rank: number;
   ranking_score: number;
   thumbnail_url: string | null;
-  evidence: Array<{ type: string; segment_id?: string; indexing_mode?: string }>;
+  evidence: Array<{ type: string; segment_id?: string; segment_kind?: string; indexing_mode?: string }>;
 }
 
 export interface SearchResponse {
@@ -103,9 +108,11 @@ export interface CitationItem {
   asset_id: string;
   filename: string;
   kind: MediaKind;
+  media_type?: string | null;
   segment_id: string | null;
   start_ms: number | null;
   end_ms: number | null;
+  bbox?: number[] | null;
 }
 
 export interface QALatencyBreakdown {

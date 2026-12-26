@@ -11,6 +11,7 @@ from .engine import (
     validate_and_normalize_embeddings,
     validate_unique_ids,
 )
+from .fusion import fuse_multimodal_rankings
 from .hybrid import (
     VietnameseBM25Index,
     deduplicate_by_parent_asset,
@@ -20,6 +21,7 @@ from .hybrid import (
     tokenize_vi,
 )
 from .region_search import compose_multimodal_query_vector, rank_global_and_regions
+from .router import QueryRoutePlan, route_multimodal_query
 from .siglip import RetrievalAdapterError, SiglipRetrievalEncoder
 from .temporal import (
     TemporalProposal,
@@ -31,6 +33,7 @@ from .temporal import (
 )
 
 __all__ = [
+    "QueryRoutePlan",
     "RetrievalAdapterError",
     "SiglipRetrievalEncoder",
     "TemporalProposal",
@@ -40,11 +43,13 @@ __all__ = [
     "compose_multimodal_query_vector",
     "deduplicate_by_parent_asset",
     "deduplicate_hits_by_parent_asset",
+    "fuse_multimodal_rankings",
     "l2_normalize",
     "local_temporal_aggregate",
     "normalize_query_vi",
     "rank_global_and_regions",
     "retrieve_video_moments",
+    "route_multimodal_query",
     "route_query",
     "rrf_fuse_rankings",
     "sample_uniform_frames",

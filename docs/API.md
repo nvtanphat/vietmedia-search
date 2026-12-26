@@ -51,8 +51,8 @@ VietMedia Search exposes a public multi-tenant REST API (`apps/api`, default `:8
 
 | Method | Path | Status | Description |
 |---|---|---|---|
-| `POST` | `/v1/search` | `200` | Semantic/hybrid search (`workspace_id`, `query`, `target_kind`, `top_k`, `mode`); returns scored segments and active `index_generation` |
-| `POST` | `/v1/qa` | `200` | Grounded Visual QA (`workspace_id`, `question`, optional `asset_ids` for `QA-S` vs omitted for workspace RAG `QA-C0`); returns `status` (`answered` / `insufficient_evidence`), `answer_vi`, `citations`, `schema_valid`, `semantic_claim_support_status` (`unannotated_not_evaluated`), `latency_ms`, and `latency_breakdown_ms` |
+| `POST` | `/v1/search` | `200` | Multimodal semantic/hybrid search (`workspace_id`, optional `query`, optional `query_image_b64`/`query_bbox`/`image_weight`, `target_kind` in `image`/`video`/`audio`, `top_k`, `mode`); returns winning segment metadata (`segment_kind`, `unit_key`, `bbox`, `matched_modality`, `snippet`), `degraded`/`degraded_reason`, and active `index_generation` |
+| `POST` | `/v1/qa` | `200` | Grounded Visual QA (`workspace_id`, `question`, optional `asset_ids` for `QA-S` vs omitted for workspace RAG `QA-C0`); returns `status` (`answered` / `insufficient_evidence`), `answer_vi`, `citations` (with `media_type`, `start_ms`/`end_ms`, optional `bbox`), `schema_valid`, `semantic_claim_support_status` (`unannotated_not_evaluated`), `latency_ms`, and `latency_breakdown_ms` |
 
 ## Internal AI Service API (`src/vietmedia/serving/app.py`)
 
