@@ -7,6 +7,7 @@ import type { MediaKind } from "@/lib/types";
 interface MediaCardProps {
   title: string;
   kind: MediaKind;
+  subtitle?: string | null;
   thumbnailUrl?: string | null;
   status?: string;
   durationMs?: number | null;
@@ -15,6 +16,8 @@ interface MediaCardProps {
   snippet?: string | null;
   matchedModality?: string | null;
   selected?: boolean;
+  compact?: boolean;
+  aspectClass?: string;
   onClick?: () => void;
   onToggleSelect?: () => void;
   onDelete?: () => void;
@@ -27,100 +30,99 @@ function formatDurationBadge(startMs?: number | null, endMs?: number | null, dur
   return durationMs ? formatMs(durationMs) : null;
 }
 
-function statusBadgeClass(status: string): string {
-  if (status === "READY") return "bg-brand-100 text-brand-700";
-  if (status.startsWith("FAILED")) return "bg-rose-100 text-rose-700";
-  return "bg-amber-100 text-amber-800";
+function KindIcon({ kind, className }: { kind: MediaKind; className: string }) {
+  if (kind === "video") return <Film className={className} strokeWidth={1.75} />;
+  if (kind === "audio") return <Volume2 className={className} strokeWidth={1.75} />;
+  return <ImageIcon className={className} strokeWidth={1.75} />;
 }
 
-function SelectCheck({ selected, onToggle }: { selected?: boolean; onToggle?: () => void }) {
+function CornerCheck({ selected, onToggle }: { selected?: boolean; onToggle?: () => void }) {
   if (!onToggle && !selected) return null;
-  const btnCls = selected
-    ? "bg-brand-600 border-brand-600 text-white opacity-100"
-    : "bg-white/90 border-canvas-300 text-ink-700 opacity-0 group-hover:opacity-100";
+  const cls = selected
+    ? "bg-selection-accent text-on-selection-accent border-selection-accent opacity-100 rounded-bl"
+    : "bg-surface-container-lowest/95 text-on-surface border-outline-variant opacity-0 group-hover:opacity-100 rounded-bl";
   return (
     <button
       type="button"
-      aria-label={selected ? "Bỏ chọn media" : "Chọn media để hỏi AI"}
+      aria-label={selected ? "Bỏ chọn media" : "Chọn media để hỏi đáp"}
       onClick={(e) => { e.stopPropagation(); onToggle?.(); }}
-      className={`absolute top-2.5 right-2.5 w-6 h-6 rounded-full border flex items-center justify-center shadow-sm transition ${btnCls}`}
+      className={`absolute top-0 right-0 w-7 h-7 border-l border-b flex items-center justify-center transition-opacity duration-state-change ${cls}`}
     >
-      <Check className="w-3.5 h-3.5 stroke-[2.5]" />
+      <Check className="w-3.5 h-3.5" strokeWidth={2.5} />
     </button>
   );
 }
 
-function DeleteAction({ onDelete }: { onDelete?: () => void }) {
+function CornerDelete({ onDelete }: { onDelete?: () => void }) {
   if (!onDelete) return null;
   return (
     <button
       type="button"
       aria-label="Xóa media"
       onClick={(e) => { e.stopPropagation(); onDelete(); }}
-      className="absolute top-2.5 left-2.5 w-6 h-6 rounded-full border border-rose-200 bg-white/95 text-rose-600 opacity-0 group-hover:opacity-100 flex items-center justify-center shadow-sm hover:bg-rose-50 transition"
+      className="absolute top-0 left-0 w-7 h-7 rounded-br border-r border-b border-outline-variant bg-surface-container-lowest/95 text-error opacity-0 group-hover:opacity-100 flex items-center justify-center hover:bg-surface-container-low transition-opacity duration-state-change"
     >
-      <Trash2 className="w-3.5 h-3.5" />
+      <Trash2 className="w-3.5 h-3.5" strokeWidth={1.75} />
     </button>
   );
 }
 
-function KindPlaceholder({ kind }: { kind: MediaKind }) {
-  if (kind === "video") return <Film className="w-8 h-8" />;
-  if (kind === "audio") return <Volume2 className="w-8 h-8" />;
-  return <ImageIcon className="w-8 h-8" />;
+function StatusTag({ status }: { status?: string }) {
+  if (!status || status === "READY") return null;
+  const cls = status.startsWith("FAILED") ? "text-error" : "text-on-surface-variant";
+  return <span className={`shrink-0 font-mono text-[11px] ${cls}`}>{status}</span>;
 }
 
-function CardThumbnail(p: { title: string; kind: MediaKind; thumbnailUrl?: string | null; badge: string | null; selected?: boolean; onToggleSelect?: () => void; onDelete?: () => void }) {
+function CardFrame(p: { title: string; kind: MediaKind; thumbnailUrl?: string | null; badge: string | null; selected?: boolean; aspect: string; onToggleSelect?: () => void; onDelete?: () => void }) {
+  const frameCls = p.selected ? "border-2 border-selection-accent" : "border border-outline-variant hover:border-primary";
   return (
-    <div className="relative aspect-[4/3] bg-canvas-200 overflow-hidden">
+    <div className={`relative ${p.aspect} w-full rounded-lg overflow-hidden bg-surface-container transition-colors duration-state-change ${frameCls}`}>
       {p.thumbnailUrl ? (
         // eslint-disable-next-line @next/next/no-img-element
-        <img src={p.thumbnailUrl} alt={p.title} className="w-full h-full object-cover group-hover:scale-[1.02] transition duration-300" />
+        <img src={p.thumbnailUrl} alt={p.title} className="w-full h-full object-cover" />
       ) : (
-        <div className="w-full h-full flex items-center justify-center text-ink-300">
-          <KindPlaceholder kind={p.kind} />
+        <div className="w-full h-full flex items-center justify-center text-outline">
+          <KindIcon kind={p.kind} className="w-7 h-7" />
         </div>
       )}
-      <DeleteAction onDelete={p.onDelete} />
-      <SelectCheck selected={p.selected} onToggle={p.onToggleSelect} />
+      <CornerDelete onDelete={p.onDelete} />
+      <CornerCheck selected={p.selected} onToggle={p.onToggleSelect} />
       {p.badge && (
-        <span className="absolute bottom-2 right-2 inline-flex items-center gap-1 px-2 py-0.5 rounded bg-black/75 text-[11px] font-medium text-white">
-          <Play className="w-2.5 h-2.5 fill-current" />
-          {p.badge}
+        <span className="absolute bottom-2 right-2 inline-flex items-center gap-1 px-2 py-0.5 rounded-sm bg-primary text-on-primary font-mono text-[11px]">
+          <Play className="w-2.5 h-2.5 fill-current" />{p.badge}
         </span>
       )}
     </div>
   );
 }
 
+function CardCaption({ title, kind, status, subtitle, snippet, matchedModality }: Pick<MediaCardProps, "title" | "kind" | "status" | "subtitle" | "snippet" | "matchedModality">) {
+  const sub = subtitle ?? (snippet ? `${matchedModality ? `[${matchedModality}] ` : ""}${snippet}` : null);
+  return (
+    <div className="space-y-0.5 min-w-0 px-0.5">
+      <div className="flex items-center justify-between gap-2 min-w-0">
+        <span className="inline-flex items-center gap-1.5 min-w-0">
+          <KindIcon kind={kind} className="w-3.5 h-3.5 text-on-surface-variant shrink-0" />
+          <span className="font-mono text-[12px] text-on-surface truncate">{title}</span>
+        </span>
+        <StatusTag status={status} />
+      </div>
+      {sub && <p className="font-body text-[12px] text-on-surface-variant truncate pl-5">{sub}</p>}
+    </div>
+  );
+}
+
 export function MediaCard(p: MediaCardProps) {
   const badge = formatDurationBadge(p.startMs, p.endMs, p.durationMs);
-  const borderCls = p.selected ? "border-ink-900 ring-1 ring-ink-900" : "border-canvas-300 hover:border-ink-300";
-
+  const aspect = p.aspectClass ?? (p.compact ? "aspect-[16/10]" : "aspect-[4/3]");
   return (
     <div
-      role="button"
-      tabIndex={0}
-      onClick={p.onClick}
+      role="button" tabIndex={0} onClick={p.onClick}
       onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); p.onClick?.(); } }}
-      className={`text-left group rounded-lg overflow-hidden border bg-white transition cursor-pointer ${borderCls}`}
+      className="group text-left flex flex-col gap-2 cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary rounded-lg"
     >
-      <CardThumbnail title={p.title} kind={p.kind} thumbnailUrl={p.thumbnailUrl} badge={badge} selected={p.selected} onToggleSelect={p.onToggleSelect} onDelete={p.onDelete} />
-      <div className="px-3.5 py-2.5 space-y-1">
-        <div className="flex items-center justify-between gap-2">
-          <span className="text-[13.5px] font-medium truncate text-ink-950">{p.title}</span>
-          {p.status && (
-            <span className={`shrink-0 text-[10px] px-2 py-0.5 rounded-full font-semibold ${statusBadgeClass(p.status)}`}>
-              {p.status}
-            </span>
-          )}
-        </div>
-        {p.snippet && (
-          <p className="text-[11px] text-ink-500 truncate">
-            {p.matchedModality ? `[${p.matchedModality}] ` : ""}{p.snippet}
-          </p>
-        )}
-      </div>
+      <CardFrame title={p.title} kind={p.kind} thumbnailUrl={p.thumbnailUrl} badge={badge} selected={p.selected} aspect={aspect} onToggleSelect={p.onToggleSelect} onDelete={p.onDelete} />
+      {!p.compact && <CardCaption title={p.title} kind={p.kind} status={p.status} subtitle={p.subtitle} snippet={p.snippet} matchedModality={p.matchedModality} />}
     </div>
   );
 }

@@ -1,7 +1,7 @@
 "use client";
 
 import { useRef } from "react";
-import { ImagePlus, X } from "lucide-react";
+import { Image as ImageIcon, X } from "lucide-react";
 
 const REGION_PRESETS: Array<{ id: string; label: string; bbox: number[] | null }> = [
   { id: "full", label: "Toàn ảnh", bbox: null },
@@ -23,12 +23,6 @@ export function getRegionBbox(regionId: string): number[] | undefined {
   return found?.bbox ?? undefined;
 }
 
-interface ImageQueryControlsProps {
-  value: ImageQueryState | null;
-  onChange: (next: ImageQueryState | null) => void;
-  onError: (msg: string) => void;
-}
-
 function readImageFileAsBase64(file: File | undefined, onLoaded: (next: ImageQueryState) => void, onError: (msg: string) => void) {
   if (!file) return;
   if (!file.type.startsWith("image/")) {
@@ -46,33 +40,10 @@ function readImageFileAsBase64(file: File | undefined, onLoaded: (next: ImageQue
   reader.readAsDataURL(file);
 }
 
-function SelectedImageChip({ value, onChange }: { value: ImageQueryState; onChange: (next: ImageQueryState | null) => void }) {
-  return (
-    <>
-      <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-brand-100 text-brand-700 text-xs font-medium max-w-[200px]">
-        <span className="truncate">{value.name}</span>
-        <button type="button" onClick={() => onChange(null)} aria-label="Xóa ảnh tìm kiếm" className="hover:text-ink-950">
-          <X className="w-3.5 h-3.5" />
-        </button>
-      </span>
-      <select
-        value={value.regionId}
-        onChange={(e) => onChange({ ...value, regionId: e.target.value })}
-        aria-label="Chọn vùng ảnh"
-        className="rounded-lg bg-white border border-canvas-300 px-2.5 py-1.5 text-xs font-medium text-ink-700 focus:outline-none focus:border-brand-600"
-      >
-        {REGION_PRESETS.map((r) => (
-          <option key={r.id} value={r.id}>{r.label}</option>
-        ))}
-      </select>
-    </>
-  );
-}
-
-export function ImageQueryControls({ value, onChange, onError }: ImageQueryControlsProps) {
+export function ImageQueryButton({ onChange, onError }: { onChange: (next: ImageQueryState | null) => void; onError: (msg: string) => void }) {
   const inputRef = useRef<HTMLInputElement>(null);
   return (
-    <div className="flex flex-wrap items-center gap-2">
+    <>
       <input
         ref={inputRef}
         type="file"
@@ -83,12 +54,35 @@ export function ImageQueryControls({ value, onChange, onError }: ImageQueryContr
       <button
         type="button"
         onClick={() => inputRef.current?.click()}
-        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-canvas-300 bg-white text-xs font-medium text-ink-700 hover:bg-canvas-100 transition"
+        className="inline-flex items-center gap-1.5 bg-surface-container-lowest border border-outline-variant rounded px-3 py-1.5 font-label text-[12px] font-medium text-on-surface hover:bg-surface-container-low transition-colors duration-state-change shrink-0"
       >
-        <ImagePlus className="w-3.5 h-3.5" />
+        <ImageIcon className="w-3.5 h-3.5 text-on-surface-variant" strokeWidth={1.75} />
         Tìm bằng ảnh
       </button>
-      {value && <SelectedImageChip value={value} onChange={onChange} />}
+    </>
+  );
+}
+
+export function ImageQueryAttachment({ value, onChange }: { value: ImageQueryState | null; onChange: (next: ImageQueryState | null) => void }) {
+  if (!value) return null;
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-sm bg-selection-accent text-on-selection-accent font-mono text-[12px] max-w-[240px]">
+        <span className="truncate">{value.name}</span>
+        <button type="button" onClick={() => onChange(null)} aria-label="Xóa ảnh tìm kiếm" className="hover:opacity-70">
+          <X className="w-3.5 h-3.5" />
+        </button>
+      </span>
+      <select
+        value={value.regionId}
+        onChange={(e) => onChange({ ...value, regionId: e.target.value })}
+        aria-label="Chọn vùng ảnh"
+        className="rounded bg-surface-container border border-outline-variant px-2.5 py-1 font-label text-[12px] font-medium text-on-surface focus:border-primary"
+      >
+        {REGION_PRESETS.map((r) => (
+          <option key={r.id} value={r.id}>{r.label}</option>
+        ))}
+      </select>
     </div>
   );
 }

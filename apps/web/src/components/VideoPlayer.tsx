@@ -26,7 +26,7 @@ function MomentTimeline(p: { startMs: number; endMs?: number | null; durationMs:
       aria-label="Thanh thời gian khoảnh khắc video"
       className="relative w-full h-2.5 rounded-full bg-canvas-300 overflow-hidden cursor-pointer"
     >
-      <span className="absolute top-0 bottom-0 rounded-full bg-brand-600" style={{ left: `${leftPct}%`, width: `${widthPct}%` }} />
+      <span className="absolute top-0 bottom-0 rounded-full bg-selection-accent" style={{ left: `${leftPct}%`, width: `${widthPct}%` }} />
     </button>
   );
 }

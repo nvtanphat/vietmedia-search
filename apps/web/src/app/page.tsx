@@ -1,9 +1,10 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { ChevronRight, Film, Home, Image as ImageIcon, Search as SearchIcon, Volume2, X } from "lucide-react";
+import { ChevronDown, Film, Image as ImageIcon, Layers, Search as SearchIcon, Volume2, X } from "lucide-react";
 import { AiAssistantPanel } from "@/components/AiAssistantPanel";
-import { getRegionBbox, ImageQueryControls, type ImageQueryState } from "@/components/ImageQueryControls";
+import { BrandHeader } from "@/components/BrandHeader";
+import { getRegionBbox, ImageQueryAttachment, ImageQueryButton, type ImageQueryState } from "@/components/ImageQueryControls";
 import { MediaCard } from "@/components/MediaCard";
 import { MediaPreviewModal } from "@/components/MediaPreviewModal";
 import { api } from "@/lib/api";
@@ -14,152 +15,148 @@ import type { AssetDetail, SearchResponse, SearchResultItem } from "@/lib/types"
 type KindFilter = "" | "image" | "video" | "audio";
 type SearchMode = "hybrid" | "dense" | "bm25";
 
-function Breadcrumb({ label }: { label: string }) {
+function SearchBar(p: {
+  query: string;
+  loading: boolean;
+  hasImage: boolean;
+  onChange: (v: string) => void;
+  onSubmit: (e: React.FormEvent) => void;
+  onImgQuery: (v: ImageQueryState | null) => void;
+  onError: (msg: string) => void;
+}) {
   return (
-    <div className="flex items-center gap-1.5 text-xs text-ink-500">
-      <Home className="w-3.5 h-3.5" />
-      <ChevronRight className="w-3.5 h-3.5" />
-      <span className="font-medium text-ink-700">{label}</span>
-    </div>
-  );
-}
-
-function SearchBar(p: { query: string; loading: boolean; hasImage: boolean; onChange: (v: string) => void; onSubmit: (e: React.FormEvent) => void }) {
-  return (
-    <form onSubmit={p.onSubmit} className="flex flex-col sm:flex-row gap-2.5">
-      <div className="relative flex-1">
-        <SearchIcon className="w-4 h-4 text-ink-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
-        <input
-          value={p.query}
-          onChange={(e) => p.onChange(e.target.value)}
-          placeholder={p.hasImage ? "Tùy chọn: mô tả thêm để kết hợp với ảnh tham chiếu…" : "Tìm kiếm theo ngữ nghĩa, chữ trong ảnh hoặc âm thanh…"}
-          className="w-full pl-10 pr-9 py-2 rounded-lg bg-white border border-canvas-300 text-sm text-ink-950 shadow-sm focus:outline-none focus:border-brand-600"
-        />
-        {p.query && (
-          <button type="button" onClick={() => p.onChange("")} aria-label="Xóa từ khóa" className="absolute right-3 top-1/2 -translate-y-1/2 text-ink-500 hover:text-ink-900">
-            <X className="w-4 h-4" />
-          </button>
-        )}
-      </div>
-      <button type="submit" disabled={p.loading} className="px-5 py-2 rounded-lg bg-brand-600 text-white font-semibold text-sm hover:bg-brand-700 disabled:opacity-50 transition shrink-0 shadow-sm">
+    <form onSubmit={p.onSubmit} role="search" className="flex flex-wrap sm:flex-nowrap items-center gap-2 bg-surface-container border border-outline-variant rounded-lg px-4 py-2 focus-within:border-primary transition-colors duration-state-change">
+      <SearchIcon className="w-4 h-4 text-on-surface-variant shrink-0" strokeWidth={1.75} />
+      <input
+        value={p.query} onChange={(e) => p.onChange(e.target.value)} aria-label="Tìm kiếm media"
+        placeholder={p.hasImage ? "Mô tả thêm để kết hợp với ảnh tham chiếu..." : "Tìm theo ngữ nghĩa, chữ trong ảnh hoặc âm thanh..."}
+        className="flex-1 min-w-0 bg-transparent border-0 font-body text-[0.9375rem] text-on-surface placeholder:text-on-surface-variant py-1"
+      />
+      {p.query && (
+        <button type="button" onClick={() => p.onChange("")} aria-label="Xóa từ khóa" className="text-on-surface-variant hover:text-on-surface shrink-0">
+          <X className="w-4 h-4" />
+        </button>
+      )}
+      <ImageQueryButton onChange={p.onImgQuery} onError={p.onError} />
+      <span className="hidden sm:inline-block h-5 w-px bg-outline-variant shrink-0" aria-hidden="true" />
+      <button type="submit" disabled={p.loading} className="inline-flex items-center justify-center bg-primary text-on-primary rounded px-5 py-2 font-label text-[0.8125rem] font-medium hover:opacity-90 disabled:opacity-50 transition-opacity duration-state-change shrink-0">
         {p.loading ? "Đang tìm…" : "Tìm kiếm"}
       </button>
     </form>
   );
 }
 
-function FilterRow(p: {
-  targetKind: KindFilter;
-  mode: SearchMode;
-  imgQuery: ImageQueryState | null;
-  onKind: (k: KindFilter) => void;
-  onMode: (m: SearchMode) => void;
-  onImgQuery: (v: ImageQueryState | null) => void;
-  onError: (msg: string) => void;
-}) {
-  const pillCls = (active: boolean) =>
-    active ? "bg-brand-600 text-white border-brand-600" : "bg-white text-ink-700 border-canvas-300 hover:bg-canvas-100";
+function FilterStrip(p: { targetKind: KindFilter; mode: SearchMode; onKind: (k: KindFilter) => void; onMode: (m: SearchMode) => void }) {
+  const tabs: Array<{ id: KindFilter; label: string; icon?: typeof ImageIcon }> = [
+    { id: "", label: "Tất cả" },
+    { id: "image", label: "Ảnh", icon: ImageIcon },
+    { id: "video", label: "Video", icon: Film },
+    { id: "audio", label: "Âm thanh", icon: Volume2 },
+  ];
   return (
-    <div className="space-y-2.5">
-      <div className="flex flex-wrap items-center justify-between gap-2.5">
-        <div className="flex flex-wrap items-center gap-2 text-xs font-medium">
-          <button type="button" onClick={() => p.onKind("")} className={`px-3.5 py-1.5 rounded-lg border transition ${pillCls(p.targetKind === "")}`}>Tất cả</button>
-          <button type="button" onClick={() => p.onKind("image")} className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg border transition ${pillCls(p.targetKind === "image")}`}>
-            <ImageIcon className="w-3.5 h-3.5" />Hình ảnh
-          </button>
-          <button type="button" onClick={() => p.onKind("video")} className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg border transition ${pillCls(p.targetKind === "video")}`}>
-            <Film className="w-3.5 h-3.5" />Video
-          </button>
-          <button type="button" onClick={() => p.onKind("audio")} className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg border transition ${pillCls(p.targetKind === "audio")}`}>
-            <Volume2 className="w-3.5 h-3.5" />Âm thanh
-          </button>
-        </div>
-        <select value={p.mode} onChange={(e) => p.onMode(e.target.value as SearchMode)} className="rounded-lg bg-white border border-canvas-300 px-3 py-1.5 text-xs font-medium text-ink-700 focus:outline-none focus:border-brand-600">
-          <option value="hybrid">Kết hợp (Dense + BM25)</option>
-          <option value="dense">Ngữ nghĩa (SigLIP 2)</option>
-          <option value="bm25">Chữ / Lời thoại (BM25)</option>
+    <div className="flex flex-wrap items-center justify-between gap-4 border-b border-outline-variant pt-1">
+      <div role="tablist" aria-label="Bộ lọc loại media" className="flex items-center gap-6">
+        {tabs.map(({ id, label, icon: Icon }) => {
+          const active = p.targetKind === id;
+          return (
+            <button key={id || "all"} role="tab" type="button" aria-selected={active} onClick={() => p.onKind(id)} className={`inline-flex items-center gap-1.5 pb-2 border-b-2 font-label text-[13px] font-medium transition-colors duration-state-change ${active ? "border-primary text-on-surface" : "border-transparent text-on-surface-variant hover:text-on-surface"}`}>
+              {Icon && <Icon className="w-3.5 h-3.5" strokeWidth={1.75} />}{label}
+            </button>
+          );
+        })}
+      </div>
+      <div className="pb-1.5">
+        <select value={p.mode} onChange={(e) => p.onMode(e.target.value as SearchMode)} aria-label="Chế độ truy xuất" className="bg-surface-container border border-outline-variant rounded px-3 py-1.5 font-label text-[0.75rem] font-medium text-on-surface hover:bg-surface-container-low focus:border-primary cursor-pointer">
+          <option value="hybrid">Kết hợp</option>
+          <option value="dense">Ngữ nghĩa</option>
+          <option value="bm25">Từ khóa / OCR</option>
         </select>
       </div>
-      <ImageQueryControls value={p.imgQuery} onChange={p.onImgQuery} onError={p.onError} />
     </div>
   );
 }
 
-function LoadingGrid() {
+function LoadingShowcase() {
   return (
-    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
-      {[0, 1, 2, 3, 4, 5].map((i) => (
-        <div key={i} className="rounded-lg border border-canvas-300 bg-white overflow-hidden animate-pulse">
-          <div className="aspect-[4/3] bg-canvas-200" />
-          <div className="p-3"><div className="h-3.5 w-2/3 rounded bg-canvas-200" /></div>
+    <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+      {[0, 1].map((i) => (
+        <div key={i} className="space-y-2 animate-pulse">
+          <div className="aspect-[4/3] rounded-lg bg-surface-container-high border border-outline-variant" />
+          <div className="h-3.5 w-1/2 rounded-sm bg-surface-container-high" />
         </div>
       ))}
     </div>
   );
 }
 
-function SearchResultsCards(p: {
-  resp: SearchResponse;
-  selectedIds: Set<string>;
-  onOpenHit: (h: SearchResultItem) => void;
-  onToggleHit: (h: SearchResultItem) => void;
-  onDeleteId: (id: string) => void;
-}) {
-  if (p.resp.results.length === 0) {
-    return <div className="rounded-lg border border-canvas-300 bg-canvas-100 p-10 text-center text-sm text-ink-500">Không tìm thấy media phù hợp với truy vấn hiện tại.</div>;
+function WorkspaceFooterPill() {
+  const { workspaces, activeWs, changeWorkspace, openAuth, user } = useSession();
+  const current = workspaces.find((w) => w.id === activeWs);
+  if (!user) {
+    return (
+      <button type="button" onClick={openAuth} className="inline-flex items-center gap-2 bg-surface-container border border-outline-variant rounded px-3.5 py-2 font-label text-[12px] font-medium text-on-surface hover:bg-surface-container-low transition-colors duration-state-change">
+        <Layers className="w-3.5 h-3.5 text-on-surface-variant" strokeWidth={1.75} />
+        Chọn kho lưu trữ
+      </button>
+    );
+  }
+  if (workspaces.length <= 1) {
+    return (
+      <div className="inline-flex items-center gap-2 bg-surface-container border border-outline-variant rounded px-3.5 py-2 font-label text-[12px] font-medium text-on-surface">
+        <Layers className="w-3.5 h-3.5 text-on-surface-variant" strokeWidth={1.75} />
+        <span>{current?.name ?? "Kho demo"}</span>
+      </div>
+    );
   }
   return (
-    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
-      {p.resp.results.map((hit) => (
-        <MediaCard
-          key={`${hit.asset_id}-${hit.segment_id ?? "root"}`}
-          title={hit.filename} kind={hit.kind} thumbnailUrl={hit.thumbnail_url} startMs={hit.start_ms} endMs={hit.end_ms}
-          snippet={hit.snippet} matchedModality={hit.matched_modality}
-          selected={p.selectedIds.has(hit.asset_id)} onClick={() => p.onOpenHit(hit)} onToggleSelect={() => p.onToggleHit(hit)} onDelete={() => p.onDeleteId(hit.asset_id)}
-        />
-      ))}
+    <div className="relative inline-flex items-center">
+      <Layers className="w-3.5 h-3.5 text-on-surface-variant pointer-events-none absolute left-3" strokeWidth={1.75} />
+      <select
+        value={activeWs}
+        onChange={(e) => changeWorkspace(e.target.value)}
+        aria-label="Chọn kho lưu trữ"
+        className="appearance-none bg-surface-container border border-outline-variant rounded pl-8 pr-8 py-2 font-label text-[12px] font-medium text-on-surface hover:bg-surface-container-low focus:border-primary cursor-pointer"
+      >
+        {workspaces.map((ws) => <option key={ws.id} value={ws.id}>{ws.name}</option>)}
+      </select>
+      <ChevronDown className="w-3.5 h-3.5 text-on-surface-variant pointer-events-none absolute right-2.5" />
     </div>
   );
 }
 
-function ExploreGrid(p: {
-  loading: boolean;
-  resp: SearchResponse | null;
-  initialAssets: AssetDetail[];
-  selectedIds: Set<string>;
-  onOpenHit: (h: SearchResultItem) => void;
-  onOpenAsset: (a: AssetDetail) => void;
-  onToggleHit: (h: SearchResultItem) => void;
-  onToggleAsset: (a: AssetDetail) => void;
-  onDeleteId: (id: string) => void;
-}) {
-  if (p.loading) return <LoadingGrid />;
-  if (p.resp) return <SearchResultsCards resp={p.resp} selectedIds={p.selectedIds} onOpenHit={p.onOpenHit} onToggleHit={p.onToggleHit} onDeleteId={p.onDeleteId} />;
-  if (p.initialAssets.length === 0) {
-    return <div className="rounded-lg border border-canvas-300 bg-canvas-100 p-10 text-center text-sm text-ink-500">Đăng nhập và tải lên ảnh, video hoặc âm thanh để bắt đầu tìm kiếm.</div>;
-  }
-  return (
-    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
-      {p.initialAssets.map((a) => (
-        <MediaCard
-          key={a.id} title={a.filename} kind={a.kind} durationMs={a.duration_ms} thumbnailUrl={a.segments[0]?.thumbnail_url || a.preview_url}
-          selected={p.selectedIds.has(a.id)} onClick={() => p.onOpenAsset(a)} onToggleSelect={() => p.onToggleAsset(a)} onDelete={() => p.onDeleteId(a.id)}
-        />
-      ))}
-    </div>
-  );
+interface UnifiedItem {
+  key: string;
+  assetId: string;
+  title: string;
+  kind: AssetDetail["kind"];
+  thumbnailUrl: string | null;
+  startMs?: number | null;
+  endMs?: number | null;
+  durationMs?: number | null;
+  snippet?: string | null;
+  matchedModality?: string | null;
+  bbox?: number[] | null;
 }
 
-function buildSearchBody(ws: string, q: string, img: ImageQueryState | null, kind: KindFilter, mode: SearchMode) {
-  return {
-    workspace_id: ws,
-    query: q.trim() || undefined,
-    query_image_b64: img?.b64,
-    query_bbox: img ? getRegionBbox(img.regionId) : undefined,
-    target_kind: kind || null,
-    top_k: 12,
-    mode,
-  };
+function toUnifiedFromResults(resp: SearchResponse): UnifiedItem[] {
+  return resp.results.map((h: SearchResultItem) => ({
+    key: `${h.asset_id}-${h.segment_id ?? "root"}`, assetId: h.asset_id, title: h.filename, kind: h.kind,
+    thumbnailUrl: h.thumbnail_url, startMs: h.start_ms, endMs: h.end_ms, snippet: h.snippet, matchedModality: h.matched_modality, bbox: h.bbox,
+  }));
+}
+
+function toUnifiedFromAssets(assets: AssetDetail[]): UnifiedItem[] {
+  return assets.map((a) => ({
+    key: a.id, assetId: a.id, title: a.filename, kind: a.kind,
+    thumbnailUrl: a.segments[0]?.thumbnail_url || a.preview_url, durationMs: a.duration_ms,
+  }));
+}
+
+async function runExploreQuery(activeWs: string, query: string, imgQuery: ImageQueryState | null, targetKind: KindFilter, mode: SearchMode) {
+  return api.search({
+    workspace_id: activeWs, query: query.trim() || undefined, query_image_b64: imgQuery?.b64,
+    query_bbox: imgQuery ? getRegionBbox(imgQuery.regionId) : undefined, target_kind: targetKind || null, top_k: 12, mode,
+  });
 }
 
 function useExploreSearch(activeWs: string, openAuth: () => void, removeSelectedMedia: (id: string) => void) {
@@ -174,7 +171,7 @@ function useExploreSearch(activeWs: string, openAuth: () => void, removeSelected
 
   useEffect(() => {
     if (!activeWs) { setInitialAssets([]); return; }
-    api.listAssets(activeWs, targetKind || undefined).then((r) => setInitialAssets(r.items.slice(0, 8))).catch(() => undefined);
+    api.listAssets(activeWs, targetKind || undefined).then((r) => setInitialAssets(r.items.slice(0, 12))).catch(() => undefined);
   }, [activeWs, targetKind]);
 
   const runSearch = async (e: React.FormEvent) => {
@@ -182,7 +179,7 @@ function useExploreSearch(activeWs: string, openAuth: () => void, removeSelected
     if (!activeWs) { openAuth(); return; }
     if (!query.trim() && !imgQuery) { setResp(null); return; }
     setLoading(true); setError(null);
-    try { setResp(await api.search(buildSearchBody(activeWs, query, imgQuery, targetKind, mode))); }
+    try { setResp(await runExploreQuery(activeWs, query, imgQuery, targetKind, mode)); }
     catch (err) { setError(err instanceof Error ? err.message : "Tìm kiếm thất bại."); }
     finally { setLoading(false); }
   };
@@ -200,42 +197,72 @@ function useExploreSearch(activeWs: string, openAuth: () => void, removeSelected
   return { query, setQuery, imgQuery, setImgQuery, targetKind, setTargetKind, mode, setMode, loading, error, setError, resp, initialAssets, runSearch, deleteAsset };
 }
 
+function PrimaryShowcase(p: { loading: boolean; hasResp: boolean; items: UnifiedItem[]; selectedIds: Set<string>; onOpen: (i: UnifiedItem) => void; onToggle: (i: UnifiedItem) => void; onDelete: (id: string) => void }) {
+  if (p.loading) return <LoadingShowcase />;
+  if (p.items.length === 0) {
+    return (
+      <div className="border border-outline-variant rounded-lg p-12 text-center bg-surface-container font-body text-[14px] text-on-surface-variant">
+        {p.hasResp ? "Không tìm thấy media phù hợp với truy vấn hiện tại." : "Đăng nhập và tải lên ảnh, video hoặc âm thanh để bắt đầu tìm kiếm."}
+      </div>
+    );
+  }
+  return (
+    <div className="grid grid-cols-1 md:grid-cols-2 gap-6 items-stretch">
+      {p.items.map((it) => (
+        <MediaCard key={it.key} title={it.title} kind={it.kind} thumbnailUrl={it.thumbnailUrl} startMs={it.startMs} endMs={it.endMs} durationMs={it.durationMs} snippet={it.snippet} matchedModality={it.matchedModality} selected={p.selectedIds.has(it.assetId)} onClick={() => p.onOpen(it)} onToggleSelect={() => p.onToggle(it)} onDelete={() => p.onDelete(it.assetId)} />
+      ))}
+    </div>
+  );
+}
+
+function OtherResultsFooter({ items, resp, selectedIds, onOpen, onToggle }: { items: UnifiedItem[]; resp: SearchResponse | null; selectedIds: Set<string>; onOpen: (i: UnifiedItem) => void; onToggle: (i: UnifiedItem) => void }) {
+  return (
+    <footer className="flex flex-wrap items-end justify-between gap-6 pt-2">
+      <WorkspaceFooterPill />
+      {items.length > 0 && (
+        <section aria-label="Kết quả khác" className="flex-1 min-w-[260px] max-w-2xl flex flex-col gap-1.5">
+          <div className="flex items-baseline justify-between gap-3">
+            <h2 className="font-headline text-[1rem] font-semibold text-on-background">Kết quả khác</h2>
+            {resp && <span className="font-mono text-[11px] text-on-surface-variant">{resp.results.length} kết quả · {resp.latency_ms.total.toFixed(0)} ms</span>}
+          </div>
+          <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-5 gap-3">
+            {items.map((it) => (
+              <MediaCard key={it.key} title={it.title} kind={it.kind} thumbnailUrl={it.thumbnailUrl} startMs={it.startMs} endMs={it.endMs} durationMs={it.durationMs} compact selected={selectedIds.has(it.assetId)} onClick={() => onOpen(it)} onToggleSelect={() => onToggle(it)} />
+            ))}
+          </div>
+        </section>
+      )}
+    </footer>
+  );
+}
+
 export default function SearchPage() {
   const { activeWs, selectedMedia, toggleSelectedMedia, removeSelectedMedia, openAuth } = useSession();
   const preview = useMediaPreviewModal(activeWs);
   const s = useExploreSearch(activeWs, openAuth, removeSelectedMedia);
   const selectedIds = new Set(selectedMedia.map((m) => m.asset_id));
-  const thumbMap: Record<string, string | null> = {};
-  s.initialAssets.forEach((a) => { thumbMap[a.id] = a.segments[0]?.thumbnail_url || a.preview_url; });
-  s.resp?.results.forEach((r) => { thumbMap[r.asset_id] = r.thumbnail_url; });
+  const items = s.resp ? toUnifiedFromResults(s.resp) : toUnifiedFromAssets(s.initialAssets);
+  const thumbMap = Object.fromEntries(items.map((it) => [it.assetId, it.thumbnailUrl]));
+  const openItem = (it: UnifiedItem) => void preview.openAsset({ assetId: it.assetId, title: it.title, kind: it.kind, startMs: it.startMs, endMs: it.endMs, bbox: it.bbox });
+  const toggleItem = (it: UnifiedItem) => toggleSelectedMedia({ asset_id: it.assetId, filename: it.title, kind: it.kind, thumbnail_url: it.thumbnailUrl, start_ms: it.startMs, end_ms: it.endMs });
 
   return (
-    <div className="flex-1 flex flex-col xl:flex-row min-w-0">
-      <div className="flex-1 min-w-0 px-6 md:px-8 py-6 space-y-5">
-        <Breadcrumb label="Khám phá" />
-        <h1 className="text-2xl font-bold tracking-tight text-ink-950">Tìm kiếm đa phương thức</h1>
-        <SearchBar query={s.query} loading={s.loading} hasImage={Boolean(s.imgQuery)} onChange={s.setQuery} onSubmit={s.runSearch} />
-        <FilterRow targetKind={s.targetKind} mode={s.mode} imgQuery={s.imgQuery} onKind={s.setTargetKind} onMode={s.setMode} onImgQuery={s.setImgQuery} onError={s.setError} />
-        {s.error && <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">{s.error}</div>}
-        {s.resp?.degraded && (
-          <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-2.5 text-xs text-amber-800">
-            Chế độ dự phòng: {s.resp.degraded_reason || "một nhánh truy xuất tạm thời không khả dụng"}.
-          </div>
-        )}
-        <div className="flex items-center justify-between pt-1">
-          <h2 className="text-base font-bold text-ink-950">{s.resp ? "Kết quả tìm kiếm" : "Media trong thư viện"}</h2>
-          {s.resp && <span className="text-xs text-ink-500">{s.resp.results.length} kết quả · {s.resp.latency_ms.total.toFixed(0)} ms</span>}
+    <div className="min-h-screen grid grid-cols-1 lg:grid-cols-[1fr_22.5rem] xl:grid-cols-[1fr_23.75rem] bg-background">
+      <div className="flex flex-col justify-between px-4 py-4 lg:px-8 lg:py-4 gap-6 min-w-0">
+        <div className="flex flex-col gap-4">
+          <BrandHeader />
+          <SearchBar query={s.query} loading={s.loading} hasImage={Boolean(s.imgQuery)} onChange={s.setQuery} onSubmit={s.runSearch} onImgQuery={s.setImgQuery} onError={s.setError} />
+          <ImageQueryAttachment value={s.imgQuery} onChange={s.setImgQuery} />
+          <FilterStrip targetKind={s.targetKind} mode={s.mode} onKind={s.setTargetKind} onMode={s.setMode} />
+          {s.error && <div className="rounded border border-error/40 bg-surface-container px-4 py-3 font-body text-[13px] text-error">{s.error}</div>}
+          {s.resp?.degraded && <div className="rounded border border-outline-variant bg-surface-container-low px-4 py-2 font-body text-[12px] text-on-surface-variant">Chế độ dự phòng: {s.resp.degraded_reason || "một nhánh truy xuất tạm thời không khả dụng"}.</div>}
+          <section aria-label="Kết quả media chính" className="pt-1">
+            <PrimaryShowcase loading={s.loading} hasResp={Boolean(s.resp)} items={items.slice(0, 2)} selectedIds={selectedIds} onOpen={openItem} onToggle={toggleItem} onDelete={(id) => void s.deleteAsset(id)} />
+          </section>
         </div>
-        <ExploreGrid
-          loading={s.loading} resp={s.resp} initialAssets={s.initialAssets} selectedIds={selectedIds}
-          onOpenHit={(h) => void preview.openAsset({ assetId: h.asset_id, title: h.filename, kind: h.kind, startMs: h.start_ms, endMs: h.end_ms, bbox: h.bbox })}
-          onOpenAsset={(a) => void preview.openAsset({ assetId: a.id, title: a.filename, kind: a.kind })}
-          onToggleHit={(h) => toggleSelectedMedia({ asset_id: h.asset_id, filename: h.filename, kind: h.kind, thumbnail_url: h.thumbnail_url, start_ms: h.start_ms, end_ms: h.end_ms })}
-          onToggleAsset={(a) => toggleSelectedMedia({ asset_id: a.id, filename: a.filename, kind: a.kind, thumbnail_url: a.segments[0]?.thumbnail_url || a.preview_url })}
-          onDeleteId={(id) => void s.deleteAsset(id)}
-        />
+        <OtherResultsFooter items={items.slice(2)} resp={s.resp} selectedIds={selectedIds} onOpen={openItem} onToggle={toggleItem} />
       </div>
-      <AiAssistantPanel className="w-full xl:w-[350px] shrink-0 xl:sticky xl:top-0 xl:h-screen" thumbnailMap={thumbMap} onSelectCitation={preview.openCitation} />
+      <AiAssistantPanel className="lg:sticky lg:top-0 lg:h-screen" thumbnailMap={thumbMap} onSelectCitation={preview.openCitation} />
       <MediaPreviewModal target={preview.target} onClose={preview.close} />
     </div>
   );

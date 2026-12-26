@@ -2,13 +2,27 @@
 @tailwind components;
 @tailwind utilities;
 
+html {
+  font-size: 90%;
+}
+
 html,
 body {
-  background-color: #ffffff;
-  color: #09090b;
-  font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+  background-color: #f6f4ee;
+  color: #171717;
 }
 
 * {
-  border-color: #e4e4e7;
+  border-color: #dcd8ce;
+}
+
+::selection {
+  background-color: #d7f34d;
+  color: #171717;
+}
+
+input:focus,
+select:focus,
+textarea:focus {
+  outline: none;
 }

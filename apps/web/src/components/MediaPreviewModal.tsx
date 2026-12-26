@@ -20,14 +20,18 @@ export interface PreviewModalTarget {
 function ModalBody({ target }: { target: PreviewModalTarget }) {
   if (target.loading) {
     return (
-      <div className="py-16 flex items-center justify-center gap-2 text-sm text-ink-500">
-        <Loader2 className="w-4 h-4 animate-spin text-brand-600" />
-        Đang tải media từ object store…
+      <div className="py-16 flex items-center justify-center gap-2 font-body text-[14px] text-on-surface-variant">
+        <Loader2 className="w-4 h-4 animate-spin text-primary" />
+        Đang tải media từ kho lưu trữ…
       </div>
     );
   }
   if (target.error) {
-    return <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">{target.error}</div>;
+    return (
+      <div className="rounded border border-error/40 bg-surface-container px-4 py-3 font-body text-[13px] text-error">
+        {target.error}
+      </div>
+    );
   }
   return (
     <MediaPreview
@@ -47,21 +51,25 @@ export function MediaPreviewModal({ target, onClose }: { target: PreviewModalTar
   const hasTs = target.startMs !== null && target.startMs !== undefined;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 backdrop-blur-[1px] p-4" onClick={onClose}>
-      <div className="w-full max-w-3xl rounded-2xl border border-canvas-300 bg-white p-5 space-y-4 shadow-xl" onClick={(e) => e.stopPropagation()}>
-        <div className="flex items-start justify-between gap-3">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-sidebar/60 p-4" onClick={onClose}>
+      <div className="w-full max-w-3xl rounded-lg border border-outline-variant bg-background p-6 space-y-4" onClick={(e) => e.stopPropagation()}>
+        <div className="flex items-start justify-between gap-3 border-b border-outline-variant pb-3">
           <div className="min-w-0">
-            <h3 className="text-base font-bold text-ink-950 truncate">
-              {target.evidenceId && <span className="text-brand-700 mr-1.5">[{target.evidenceId}]</span>}
+            <h3 className="font-headline text-[20px] font-bold text-on-background truncate">
+              {target.evidenceId && (
+                <span className="inline-flex items-center px-1.5 mr-2 rounded-sm bg-selection-accent text-on-selection-accent font-mono text-[12px] align-middle">
+                  {target.evidenceId}
+                </span>
+              )}
               {target.title}
             </h3>
             {hasTs && (
-              <p className="text-xs text-ink-500 mt-0.5">
+              <p className="font-mono text-[12px] text-on-surface-variant mt-1">
                 Phân đoạn: {formatMs(target.startMs!)}{target.endMs != null ? ` – ${formatMs(target.endMs)}` : ""}
               </p>
             )}
           </div>
-          <button type="button" onClick={onClose} aria-label="Đóng xem trước" className="p-1.5 rounded-lg text-ink-500 hover:bg-canvas-100">
+          <button type="button" onClick={onClose} aria-label="Đóng xem trước" className="p-1.5 rounded text-on-surface-variant hover:bg-surface-container-low">
             <X className="w-4 h-4" />
           </button>
         </div>

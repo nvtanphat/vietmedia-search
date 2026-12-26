@@ -18,14 +18,14 @@ interface MediaPreviewProps {
 function ImageWithBbox({ src, alt, bbox, maxHeightClass }: { src: string; alt: string; bbox?: number[] | null; maxHeightClass: string }) {
   const valid = Array.isArray(bbox) && bbox.length === 4 && bbox[2] > bbox[0] && bbox[3] > bbox[1];
   return (
-    <div className="relative flex justify-center rounded-xl overflow-hidden bg-canvas-100 border border-canvas-300">
+    <div className="relative flex justify-center rounded-lg overflow-hidden bg-surface-container border border-outline-variant">
       <div className="relative inline-block">
         {/* eslint-disable-next-line @next/next/no-img-element */}
         <img src={src} alt={alt} className={`w-full ${maxHeightClass} object-contain block`} />
         {valid && (
           <div
             aria-label="Vùng bằng chứng"
-            className="absolute border-2 border-brand-600 bg-brand-600/15 pointer-events-none"
+            className="absolute border-2 border-selection-accent bg-selection-accent/20 pointer-events-none"
             style={{
               left: `${bbox[0] * 100}%`,
               top: `${bbox[1] * 100}%`,
