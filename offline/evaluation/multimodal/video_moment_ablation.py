@@ -8,9 +8,8 @@ from typing import Any
 
 import numpy as np
 
-from offline.evaluation.retrieval_metrics import compute_similarity_matrix, evaluate_rankings
-from offline.evaluation.v3.common import paired_bootstrap_ci, peak_vram_mb, write_v3_report
-from offline.evaluation.v3.moment_data import (
+from offline.evaluation.multimodal.common import paired_bootstrap_ci, peak_vram_mb, write_v3_report
+from offline.evaluation.multimodal.moment_data import (
     VIDEO_EXTS,
     download_moment_assets,
     index_msvd_captions,
@@ -18,6 +17,7 @@ from offline.evaluation.v3.moment_data import (
     probe_moment_dataset,
     resolve_moment_targets,
 )
+from offline.evaluation.retrieval_metrics import compute_similarity_matrix, evaluate_rankings
 from src.vietmedia.config import ReleaseLock
 from src.vietmedia.perception import build_video_hierarchy
 from src.vietmedia.retrieval import (

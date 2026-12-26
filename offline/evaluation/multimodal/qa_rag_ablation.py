@@ -9,13 +9,13 @@ from typing import Any
 
 import numpy as np
 
+from offline.evaluation.multimodal.common import paired_bootstrap_ci, peak_vram_mb, sha256_file, write_v3_report
 from offline.evaluation.qa_metrics import (
     compute_anls,
     compute_exact_match,
     compute_paper_anls,
     compute_token_f1,
 )
-from offline.evaluation.v3.common import paired_bootstrap_ci, peak_vram_mb, sha256_file, write_v3_report
 from src.vietmedia.config import ReleaseLock
 from src.vietmedia.grounding import EvidenceItem
 from src.vietmedia.qa import Qwen3VLAdapter, compute_question_aware_allocation_weights

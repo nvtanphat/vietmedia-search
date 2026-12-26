@@ -8,7 +8,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from offline.evaluation.v3.audio_benchmark import run_v3_audio_benchmark
+from offline.evaluation.multimodal.audio_benchmark import run_v3_audio_benchmark
 
 
 def main() -> None:

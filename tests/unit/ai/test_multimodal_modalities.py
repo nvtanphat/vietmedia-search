@@ -13,7 +13,7 @@ import numpy as np
 from PIL import Image
 
 from apps.api.schemas import SearchRequest
-from offline.evaluation.v3.common import paired_bootstrap_ci
+from offline.evaluation.multimodal.common import paired_bootstrap_ci
 from src.vietmedia.perception import (
     UnifiedASRAdapter,
     build_video_hierarchy,

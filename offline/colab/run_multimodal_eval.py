@@ -1,4 +1,4 @@
-"""Thin Colab T4 orchestrator invoking canonical offline/evaluation/v3 benchmarks."""
+"""Thin Colab T4 orchestrator invoking canonical offline/evaluation/multimodal benchmarks."""
 
 from __future__ import annotations
 
@@ -10,11 +10,11 @@ import zipfile
 from pathlib import Path
 from typing import Any
 
-from offline.evaluation.v3.audio_benchmark import run_v3_audio_benchmark
-from offline.evaluation.v3.common import peak_vram_mb, sha256_file, write_v3_report
-from offline.evaluation.v3.image_ablation import run_v3_image_ablation
-from offline.evaluation.v3.qa_rag_ablation import run_v3_qa_rag_ablation
-from offline.evaluation.v3.video_moment_ablation import run_v3_video_ablation
+from offline.evaluation.multimodal.audio_benchmark import run_v3_audio_benchmark
+from offline.evaluation.multimodal.common import peak_vram_mb, sha256_file, write_v3_report
+from offline.evaluation.multimodal.image_ablation import run_v3_image_ablation
+from offline.evaluation.multimodal.qa_rag_ablation import run_v3_qa_rag_ablation
+from offline.evaluation.multimodal.video_moment_ablation import run_v3_video_ablation
 from src.vietmedia.config import ReleaseLock, RuntimePolicy
 from src.vietmedia.serving import ModelResidencyManager, ModelSlotSpec
 

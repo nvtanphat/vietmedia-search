@@ -1,18 +1,18 @@
 {
   "schema_version": 1,
-  "candidate_id": "vms-v3-multimodal-candidate",
+  "candidate_id": "vms-multimodal-candidate",
   "base_release_id": "vms-v2.1-g4-locked-fullcorpus-16119",
   "status": "colab_t4_evaluated_partial_hold",
   "fine_tuning_performed": false,
   "preserved_checkpoints": {
     "retrieval_default": {
-      "name": "SigLIP-2 R2_dual_lora (E0)",
+      "name": "SigLIP-2 R2_dual_lora",
       "model_id": "google/siglip2-so400m-patch14-384",
       "model_revision": "e8e487298228002f3d8a82e0cd5c8ea9c567f57f",
       "adapter_sha256": "ba3d0ceeb0529ac1c18326e8970f9bf4c8a8df2619a692d3d72b101177c08386"
     },
     "retrieval_candidate_unpromoted": {
-      "name": "SigLIP-2 Infographic E2 text-LoRA",
+      "name": "SigLIP-2 Infographic text-LoRA",
       "model_id": "google/siglip2-so400m-patch14-384",
       "model_revision": "e8e487298228002f3d8a82e0cd5c8ea9c567f57f",
       "adapter_sha256": "88334f528d63a55069abb0e3ac2e256c4b712cb7c307ea6729dd18a582b11ee7",
@@ -31,73 +31,65 @@
       "adapter_sha256": "a47564ae1f3814f2b18e3a7b9e919fc194a7b81d6f6fc0de8df6a3e915b43834"
     }
   },
-  "v3_pretrained_models": {
+  "pretrained_models": {
     "asr_primary": {
       "model_id": "openai/whisper-large-v3-turbo",
-      "runtime": "faster-whisper (CTranslate2 float16)",
+      "runtime": "transformers float16 (CUDA 13.0; faster-whisper requires libcublas.so.12)",
       "params_approx": "809M",
       "license": "MIT",
       "max_vram_gate_gb": 5.5,
-      "status": "pending_kaggle_gpu_verification"
+      "status": "evaluated_pass_opt_in"
     },
     "asr_baseline": {
       "model_id": "vinai/PhoWhisper-small",
+      "fallback_model_id": "openai/whisper-small",
       "runtime": "transformers float16",
       "params_approx": "244M",
       "license": "BSD-3-Clause",
-      "status": "pending_kaggle_gpu_verification"
+      "status": "gated_401_used_whisper_small_fallback"
     },
     "audio_embedding": {
       "model_id": "laion/clap-htsat-unfused",
       "embedding_dim": 512,
       "vector_space": "audio_clap",
-      "license": "Apache-2.0 / CC0 (verify model card on execution)",
+      "license": "Apache-2.0 / CC0",
       "max_vram_gate_gb": 2.0,
-      "status": "pending_kaggle_gpu_verification"
+      "status": "evaluated_pass_requires_vi_en_map"
     }
   },
-  "v3_evaluation_datasets": {
+  "evaluation_datasets": {
     "openviic": {
-      "role": "V3-2 image region & I2I retrieval ablation + T2I/I2T regression",
+      "role": "Image region & I2I retrieval ablation + T2I/I2T regression",
       "license": "Research / official release"
     },
     "msvd_vi": {
-      "role": "V3-3 clip retrieval regression (no audio stream)",
+      "role": "Clip retrieval regression (no audio stream)",
       "revision": "aebe0f58168ce426ead23bb41c87dee3e6e1dd37",
       "license": "Academic research"
     },
+    "tacos": {
+      "repo_id": "yeliudev/VideoMind-Dataset",
+      "role": "Timestamped video moment retrieval benchmark (273 raw mp4 clips)",
+      "license": "Research only"
+    },
     "viinfographicvqa": {
-      "role": "V3-5 grounded QA, dynamic allocation, selective citation audit",
+      "role": "Grounded QA pixel-budget & citation ablation",
       "revision": "db06072eb8a65c0fd1ab37e8f1c7a30307baa9c2",
       "license": "Academic research"
     },
     "google_fleurs_vi_vn": {
       "hf_id": "google/fleurs",
       "subset": "vi_vn",
-      "role": "V3-4 Vietnamese ASR WER/CER/RTF benchmark",
+      "role": "Vietnamese ASR WER/CER/RTF benchmark",
       "license": "CC-BY-4.0"
-    },
-    "vivos": {
-      "role": "V3-4 secondary Vietnamese ASR eval (optional)",
-      "license": "CC-BY-NC-SA-4.0"
     },
     "esc50": {
       "hf_id": "ashraq/esc50",
-      "role": "V3-4 zero-shot CLAP sound-event retrieval benchmark",
+      "role": "Zero-shot CLAP sound-event retrieval benchmark (48 kHz)",
       "license": "CC-BY-NC-4.0"
-    },
-    "video_moment_probe": {
-      "candidates": ["DiDeMo", "QVHighlights", "Charades-STA"],
-      "role": "V3-3 timestamped moment retrieval (license & HF availability probed at runtime)",
-      "license": "CC-BY-NC-SA-4.0 / Research only"
     }
   },
-  "prepared_kaggle_runs": {
-    "v3-image-ablation": "runs/v3_ablations/720baa7b9582482e",
-    "v3-video-ablation": "runs/v3_ablations/df5ce4a32db94e6b",
-    "v3-audio-ablation": "runs/v3_ablations/1c6f82284f54466e",
-    "v3-qa-rag-ablation": "runs/v3_ablations/4e512b6ecab44b61"
-  },
+  "colab_t4_results_dir": "runs/v3_colab_results",
   "serving_constraints": {
     "gpu": "single_tesla_t4_16gb",
     "precision": "fp16_nf4_sdpa_only",

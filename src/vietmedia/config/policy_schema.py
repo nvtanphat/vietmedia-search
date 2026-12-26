@@ -258,7 +258,7 @@ class SchedulerPolicyConfig:
 
 @dataclass(frozen=True, slots=True)
 class FeatureExtractionPolicyConfig:
-    """V3 multimodal feature extraction flags fingerprinted into active index generation."""
+    """Multimodal feature extraction flags fingerprinted into active index generation."""
 
     region_tiling_enabled: bool = False
     video_hierarchical_enabled: bool = False
@@ -281,7 +281,7 @@ class FeatureExtractionPolicyConfig:
             feature_fingerprint=str(d.get("feature_fingerprint", "")),
         )
 
-    def has_v3_extensions(self) -> bool:
+    def has_multimodal_extensions(self) -> bool:
         return bool(
             self.region_tiling_enabled
             or self.video_hierarchical_enabled

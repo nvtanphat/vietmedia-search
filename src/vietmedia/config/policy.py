@@ -57,7 +57,7 @@ class RuntimePolicy:
             "scheduler": self.scheduler.to_dict(),
             "provenance": dict(self.provenance),
         }
-        if self.feature_extraction.has_v3_extensions():
+        if self.feature_extraction.has_multimodal_extensions():
             payload["feature_extraction"] = self.feature_extraction.to_dict()
         return canonical_json_sha256(payload)
 
@@ -97,13 +97,13 @@ class RuntimePolicy:
         )
 
     def compute_active_generation(self, release_lock: ReleaseLock) -> str:
-        """Compute canonical index/cache generation hash bound to lock, adapter, tag, and V3 features."""
+        """Compute canonical index/cache generation hash bound to lock, adapter, tag, and feature flags."""
         base_hash = release_lock.config_hash()
         eff_ad = self.effective_retrieval_adapter(release_lock)
         eff_sha = eff_ad.sha256 if eff_ad is not None else "base"
         tag = self.retrieval.embedding_generation_tag.strip()
         feat_suffix = ""
-        if self.feature_extraction.has_v3_extensions():
+        if self.feature_extraction.has_multimodal_extensions():
             feat_suffix = f":{canonical_json_sha256(self.feature_extraction.to_dict())[:16]}"
         if (
             not tag

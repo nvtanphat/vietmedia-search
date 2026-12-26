@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "policy_id": "vms-runtime-v3-candidate-unpromoted",
+  "policy_id": "vms-runtime-multimodal-candidate",
   "base_release_id": "vms-v2.1-g4-locked-fullcorpus-16119",
   "base_retrieval_adapter_sha256": "ba3d0ceeb0529ac1c18326e8970f9bf4c8a8df2619a692d3d72b101177c08386",
   "base_qa_adapter_sha256": "7a76c467108ee69ab344c1930a6444323f669aacb981ebdf0ff13d7dc83698e8",
@@ -14,7 +14,7 @@
     "max_new_tokens": 256,
     "temperature": 0.0,
     "response_strategy": "option_c_direct_wrapper",
-    "note": "Keeps locked Qwen3-VL rev 0c351dd0 FullCorpus_final contract with V3 multimodal context formatting."
+    "note": "Retains locked Qwen3-VL rev 0c351dd0 FullCorpus_final uniform dynamic pixel budget."
   },
   "ocr": {
     "enabled": true,
@@ -23,7 +23,7 @@
     "max_chars": 2400
   },
   "retrieval": {
-    "strategy": "v3_multimodal_router",
+    "strategy": "multimodal_router",
     "mode": "hybrid",
     "top_k": 3,
     "selection_policy": "fixed_k3",
@@ -35,7 +35,7 @@
     "min_images": 1,
     "max_images": 4,
     "effective_adapter_sha256": "ba3d0ceeb0529ac1c18326e8970f9bf4c8a8df2619a692d3d72b101177c08386",
-    "embedding_generation_tag": "siglip2_r2_e0_v3_candidate"
+    "embedding_generation_tag": "siglip2_r2_multimodal_candidate"
   },
   "selective": {
     "enabled": false,
@@ -62,10 +62,10 @@
     "asr_enabled": true,
     "audio_clap_enabled": true,
     "ocr_store_spans": true,
-    "feature_fingerprint": "v3_candidate_r_v_asr_clap"
+    "feature_fingerprint": "multimodal_candidate_r_v_asr_clap"
   },
   "provenance": {
     "status": "candidate_not_promoted",
-    "reason": "Pending Kaggle T4 GPU ablation & regression execution; selective answering disabled until re-calibrated on V3 feature distributions."
+    "reason": "Colab T4 evaluation passed image region (I2) and audio (Whisper/CLAP with VI-EN map), failed TACoS moment mIoU and rank-decay QA pixel weighting. Selective answering stays disabled pending dev recalibration."
   }
 }

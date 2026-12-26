@@ -160,31 +160,31 @@ class TestV3ResidencyAndManifests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             mgr.acquire(ModelSlotSpec("huge", "pinned", 9000), lambda: unloaded.append("huge"))
 
-    def test_v3_candidate_manifests_validate_cleanly(self) -> None:
+    def test_candidate_manifests_validate_cleanly(self) -> None:
         lock_path = REPO_ROOT / "configs" / "releases" / "release_lock.json"
         v2_rp_path = REPO_ROOT / "configs" / "releases" / "runtime_policy.json"
-        v3_rp_path = REPO_ROOT / "configs" / "releases" / "runtime_policy_v3_candidate.json"
-        v3_lock_path = REPO_ROOT / "configs" / "releases" / "v3_candidate_lock.json"
+        cand_rp_path = REPO_ROOT / "configs" / "releases" / "runtime_policy_candidate.json"
+        cand_lock_path = REPO_ROOT / "configs" / "releases" / "multimodal_candidate_lock.json"
 
         lock = ReleaseLock.from_file(lock_path)
         v2_rp = RuntimePolicy.from_file(v2_rp_path)
-        v3_rp = RuntimePolicy.from_file(v3_rp_path)
+        cand_rp = RuntimePolicy.from_file(cand_rp_path)
         v2_rp.validate(release_lock=lock)
-        v3_rp.validate(release_lock=lock)
+        cand_rp.validate(release_lock=lock)
         self.assertNotEqual(
             compute_active_generation(lock, v2_rp),
-            compute_active_generation(lock, v3_rp),
+            compute_active_generation(lock, cand_rp),
         )
-        self.assertFalse(v3_rp.selective.enabled)
-        v3_lock = json.loads(v3_lock_path.read_text(encoding="utf-8"))
-        self.assertEqual(v3_lock["status"], "colab_t4_evaluated_partial_hold")
-        self.assertFalse(v3_lock["fine_tuning_performed"])
+        self.assertFalse(cand_rp.selective.enabled)
+        cand_lock = json.loads(cand_lock_path.read_text(encoding="utf-8"))
+        self.assertEqual(cand_lock["status"], "colab_t4_evaluated_partial_hold")
+        self.assertFalse(cand_lock["fine_tuning_performed"])
 
-    def test_v3_esc50_vietnamese_prompts_and_openviic_dict_loader(self) -> None:
+    def test_esc50_vietnamese_prompts_and_openviic_dict_loader(self) -> None:
         import tempfile
 
-        from offline.evaluation.v3.audio_prompts import ESC50_VI_QUERIES, get_esc50_vi_query
-        from offline.evaluation.v3.image_ablation import load_openviic_split
+        from offline.evaluation.multimodal.audio_prompts import ESC50_VI_QUERIES, get_esc50_vi_query
+        from offline.evaluation.multimodal.image_ablation import load_openviic_split
 
         self.assertEqual(len(ESC50_VI_QUERIES), 50)
         self.assertEqual(get_esc50_vi_query("dog"), "tiếng chó sủa")

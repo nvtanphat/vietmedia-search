@@ -1,8 +1,8 @@
-# VietMedia Search V3 Release Decision
+# Release Decision (`2.1.0` Baseline & Multimodal Extensions)
 
-**Overall Decision:** **`PARTIAL_PASS / HOLD_DEFAULT_V2.1`**
+**Overall Decision:** **`PARTIAL_PASS / HOLD_DEFAULT_2.1.0`**
 
-Production default remains **locked V2.1 (`vms-v2.1-g4-locked-fullcorpus-16119`)**:
+Production default remains **locked release `2.1.0` (`vms-v2.1-g4-locked-fullcorpus-16119`)**:
 - Retrieval: `SigLIP-2 R2_dual_lora (E0)` (`ba3d0ceeb0529ac1c18326e8970f9bf4c8a8df2619a692d3d72b101177c08386`) + `r1_ocr_bm25` (`fixed_k3`).
 - Visual QA: `Qwen3-VL-8B-Instruct FullCorpus_final` (`7a76c467108ee69ab344c1930a6444323f669aacb981ebdf0ff13d7dc83698e8`), rollback `ExpA_final` (`a47564ae1f3814f2b18e3a7b9e919fc194a7b81d6f6fc0de8df6a3e915b43834`).
 - Immutable baseline configs untouched: `configs/releases/release_lock.json`, `configs/releases/runtime_policy.json`, `configs/evaluation_protocol.json`.
@@ -11,7 +11,7 @@ Production default remains **locked V2.1 (`vms-v2.1-g4-locked-fullcorpus-16119`)
 
 ## 1. Per-Capability Promotion Table (Colab Tesla T4 Evidence)
 
-All four V3 suites were executed on Google Colab Tesla T4 (`14,912.69 MB`, PyTorch `2.14.1+cu130`, SHA-256 verified in [V3_BENCHMARK_REPORT.md](V3_BENCHMARK_REPORT.md)):
+All four multimodal suites were executed on Google Colab Tesla T4 (`14,912.69 MB`, PyTorch `2.14.1+cu130`, SHA-256 verified in [MULTIMODAL_BENCHMARKS.md](MULTIMODAL_BENCHMARKS.md)):
 
 | Capability / Gate | Empirical Result | Gate Status | Decision |
 |---|---|---|---|
@@ -32,7 +32,7 @@ All four V3 suites were executed on Google Colab Tesla T4 (`14,912.69 MB`, PyTor
 2. **Static-camera video moments:** Frozen clip-level `SigLIP-2` beats full-clip `V0` on `R@5@IoU=0.5` (`0.10` vs `0.00`) on `TACoS`, but loses significantly on mean IoU (`0.0238` vs `0.0759`). Dynamic multi-shot benchmark evaluation (e.g., `QVHighlights`) or temporal adaptation is needed before making hierarchical moments the default.
 3. **CUDA 13.0 compatibility:** `faster_whisper` (`ctranslate2`) requires `libcublas.so.12` and crashes under CUDA 13.0 (`torch 2.11+`/`2.14+cu130`). Native PyTorch `transformers` FP16 (`openai/whisper-large-v3-turbo`) works cleanly at `RTF=0.0903` and `1.97 GB` VRAM.
 4. **CLAP language gap:** `laion/clap-htsat-unfused` cannot reliably match raw Vietnamese acoustic queries (`Hit@1=0.0541`); offline VI→EN mapping raises `MRR` `4.7×` (`0.0916 → 0.4295`). Production acoustic search must never expose raw Vietnamese directly to CLAP.
-5. **Re-calibration prerequisite:** `runtime_policy_v3_candidate.json` keeps `selective.enabled=false` because any V3 retrieval change requires fresh dev-split calibration before enabling selective abstention.
+5. **Re-calibration prerequisite:** `runtime_policy_candidate.json` keeps `selective.enabled=false` because any retrieval distribution change requires fresh dev-split calibration before enabling selective abstention.
 
 ---
 

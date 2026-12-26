@@ -1,4 +1,4 @@
-"""Thin Kaggle T4 entrypoint for GATE V3-2 image region & I2I ablation."""
+"""Thin Kaggle T4 entrypoint for GATE V3-3 video moment retrieval & MSVD-Vi regression."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from offline.evaluation.v3.image_ablation import run_v3_image_ablation
+from offline.evaluation.multimodal.video_moment_ablation import run_v3_video_ablation
 from offline.evaluation.validation import find_input_file
 
 
@@ -23,25 +23,18 @@ def main() -> None:
             "transformers>=4.57.0",
             "peft>=0.14.0",
             "pillow",
-            "gdown",
+            "opencv-python-headless",
             "huggingface_hub",
         ],
         check=True,
     )
     out = Path(os.environ["VMS_OUTPUT_DIR"])
     lock_path = find_input_file("release_lock.json", "vms-g4-locked-adapters-private")
-    max_dev = int(os.environ.get("VMS_MAX_DEV_IMAGES", "300"))
-    max_test = int(os.environ.get("VMS_MAX_TEST_IMAGES", "500"))
-    rep = run_v3_image_ablation(lock_path, lock_path.parent, out, max_dev_images=max_dev, max_test_images=max_test)
+    max_vids = int(os.environ.get("VMS_MAX_VIDEOS", "80"))
+    rep = run_v3_video_ablation(lock_path, lock_path.parent, out, max_videos=max_vids)
     print(
         json.dumps(
-            {
-                "gate": rep["gate"],
-                "selected": rep["selected_mode_from_dev"],
-                "dev": rep["dev_ablation"]["t2i_modes"],
-                "test": rep["frozen_test"]["t2i_modes"],
-                "i2i": rep["frozen_test"].get("crop_i2i_retrieval"),
-            },
+            {"gate": rep["gate"], "msvd": rep["msvd_vi_clip_regression"], "moment": rep["moment_retrieval_ablation"]},
             ensure_ascii=False,
         )
     )

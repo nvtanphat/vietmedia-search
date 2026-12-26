@@ -161,37 +161,37 @@
       "entrypoint": "offline/kaggle/kernels/evaluation/qa.py",
       "description": "Canonical G4 frozen QA evaluation (locked Qwen3-VL-8B + FullCorpus_final adapter, VMS_EVAL_MODE=frozen)"
     },
-    "v3-image-ablation": {
+    "multimodal-image-eval": {
       "state": "implemented",
-      "gate": "V3-2",
+      "gate": "multimodal",
       "device": "t4",
       "internet": true,
-      "entrypoint": "offline/kaggle/kernels/evaluation/v3_image.py",
-      "description": "GATE V3-2 image region and I2I retrieval ablation on OpenViIC"
+      "entrypoint": "offline/kaggle/kernels/evaluation/image_region.py",
+      "description": "Image region and image-to-image retrieval ablation on OpenViIC (dev select -> frozen test)"
     },
-    "v3-video-ablation": {
+    "multimodal-video-eval": {
       "state": "implemented",
-      "gate": "V3-3",
+      "gate": "multimodal",
       "device": "t4",
       "internet": true,
-      "entrypoint": "offline/kaggle/kernels/evaluation/v3_video.py",
-      "description": "GATE V3-3 MSVD-Vi regression and timestamped video moment retrieval ablation"
+      "entrypoint": "offline/kaggle/kernels/evaluation/video_moment.py",
+      "description": "MSVD-Vi clip regression and timestamped video moment retrieval ablation (TACoS)"
     },
-    "v3-audio-ablation": {
+    "multimodal-audio-eval": {
       "state": "implemented",
-      "gate": "V3-4",
+      "gate": "multimodal",
       "device": "t4",
       "internet": true,
-      "entrypoint": "offline/kaggle/kernels/evaluation/v3_audio.py",
-      "description": "GATE V3-4 Vietnamese ASR (PhoWhisper vs Whisper Large V3 Turbo) and LAION-CLAP benchmark"
+      "entrypoint": "offline/kaggle/kernels/evaluation/audio.py",
+      "description": "Vietnamese ASR (Whisper Large V3 Turbo vs baseline) and LAION-CLAP benchmark"
     },
-    "v3-qa-rag-ablation": {
+    "multimodal-qa-eval": {
       "state": "implemented",
-      "gate": "V3-5",
+      "gate": "multimodal",
       "device": "t4",
       "internet": true,
-      "entrypoint": "offline/kaggle/kernels/evaluation/v3_qa_rag.py",
-      "description": "GATE V3-5 grounded multimodal QA adapter, dynamic allocation, and selective citation audit"
+      "entrypoint": "offline/kaggle/kernels/evaluation/qa_grounding.py",
+      "description": "End-to-end grounded multimodal QA pixel-budget and citation ablation on dev_60"
     }
   }
 }

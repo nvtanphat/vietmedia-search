@@ -1,11 +1,11 @@
-# VietMedia Search V3 Upgrade Specification
+# Multimodal Extension Specification
 
-This specification governs the V3 upgrade of VietMedia Search from the locked V2.1 Vietnamese image/video search and infographic VQA system to a unified Vietnamese multimodal media search and grounded QA engine (image + region + video moment + speech + acoustic audio).
+This specification governs the multimodal extension of VietMedia Search from the locked `2.1.0` Vietnamese image/video search and infographic VQA baseline to support region search, video moments, speech, and acoustic audio.
 
 **Immutable baseline & constraints:**
 - Keep fine-tuned checkpoints untouched: `SigLIP-2 R2_dual_lora` (`ba3d0ceeb0529ac1c18326e8970f9bf4c8a8df2619a692d3d72b101177c08386`), `Qwen3-VL-8B FullCorpus_final` (`7a76c467108ee69ab344c1930a6444323f669aacb981ebdf0ff13d7dc83698e8`), rollback `ExpA_final` (`a47564ae1f3814f2b18e3a7b9e919fc194a7b81d6f6fc0de8df6a3e915b43834`), and candidate `Infographic E2` (`d16fff303c3b59a184df67f9ac7caf0d92b4159d8ad990a9a1dd9a9750abe359`).
 - Zero new fine-tuning or training. All models <= 8B parameters; zero paid AI APIs.
-- Historical locks (`configs/releases/release_lock.json`, `configs/releases/runtime_policy.json`, `configs/evaluation_protocol.json`) remain immutable. V3 pretrained models, datasets, and candidate policies live in separate candidate manifests (`configs/releases/v3_candidate_lock.json`, `configs/releases/runtime_policy_v3_candidate.json`).
+- Historical locks (`configs/releases/release_lock.json`, `configs/releases/runtime_policy.json`, `configs/evaluation_protocol.json`) remain immutable. Candidate pretrained models, datasets, and policies live in separate manifests (`configs/releases/multimodal_candidate_lock.json`, `configs/releases/runtime_policy_candidate.json`).
 - One canonical implementation shared across production (`src/vietmedia/`, `apps/`), offline evaluation (`offline/evaluation/`), and Kaggle entrypoints (`offline/kaggle/kernels/`).
 - GPU workloads run exclusively via `offline/kaggle/cli.py` (2xT4 for offline benchmarks, 1xT4 for serving verification; FP16/NF4/SDPA only — no BF16, no FlashAttention 2).
 

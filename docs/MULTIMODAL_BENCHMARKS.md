@@ -1,12 +1,12 @@
-# VietMedia Search V3 Benchmark Report
+# Multimodal Benchmark Report
 
-This report records the verified V2.1 reference baselines and the **completed Google Colab Tesla T4** (`14,912.69 MB`, PyTorch `2.14.1+cu130`, CUDA `13.0`) execution of all four V3 benchmark suites plus single-T4 verification. All 9 downloaded artifacts are SHA-256 verified against `bundle_sha256_manifest.json` (`runs/v3_colab_results/`, Colab VM released with zero active sessions).
+This report records the locked `2.1.0` reference baselines and the **completed Google Colab Tesla T4** (`14,912.69 MB`, PyTorch `2.14.1+cu130`, CUDA `13.0`) evaluation of the multimodal extension suites plus single-T4 verification. All 9 downloaded artifacts are SHA-256 verified against `bundle_sha256_manifest.json` (`runs/v3_colab_results/`, Colab VM released with zero active sessions).
 
-> **Execution Environment Note:** Because Kaggle account `qucthai` batch GPU slots were occupied by unrelated `vietadaband-*` jobs (left untouched), all V3 GPU benchmarks were executed on an official **Google Colab Tesla T4** runtime (`vms-v3-t4`) using the exact canonical `offline/evaluation/v3/` and `src/vietmedia/` modules and the locked V2.1 release bundle (`ba3d0cee...`, `7a76c467...`). Zero fine-tuning was performed and no thresholds were lowered.
+> **Execution Environment Note:** Because Kaggle account `qucthai` batch GPU slots were occupied by unrelated `vietadaband-*` jobs (left untouched), all multimodal GPU benchmarks were executed on an official **Google Colab Tesla T4** runtime (`vms-v3-t4`) using the canonical `offline/evaluation/multimodal/` and `src/vietmedia/` modules and the locked release bundle (`ba3d0cee...`, `7a76c467...`). Zero fine-tuning was performed and no thresholds were lowered.
 
 ---
 
-## 1. Preserved V2.1 Reference Baselines (Immutable Provenance)
+## 1. Preserved `2.1.0` Reference Baselines (Immutable Provenance)
 
 From [configs/evaluation_protocol.json](../configs/evaluation_protocol.json) and [configs/releases/release_lock.json](../configs/releases/release_lock.json) (`vms-v2.1-g4-locked-fullcorpus-16119`):
 

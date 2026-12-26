@@ -8,7 +8,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from offline.evaluation.v3.qa_rag_ablation import run_v3_qa_rag_ablation
+from offline.evaluation.multimodal.qa_rag_ablation import run_v3_qa_rag_ablation
 from offline.evaluation.validation import find_input_file
 
 

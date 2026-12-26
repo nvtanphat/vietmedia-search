@@ -123,6 +123,6 @@ Selective answering transfer (`holdout`, `n_pos=120`, `n_neg=20`; note verified 
 
 Machine-readable hashes and adapter lineage live in [configs/releases/release_lock.json](../configs/releases/release_lock.json) and [configs/releases/runtime_policy.json](../configs/releases/runtime_policy.json).
 
-## V3 Candidate Evaluation Status
+## Multimodal Extension Evaluation
 
-V3 modality ablations (`v3-image-ablation`, `v3-video-ablation`, `v3-audio-ablation`, `v3-qa-rag-ablation`) are implemented under `offline/evaluation/v3/` and SHA-256-prepared for Kaggle T4 execution. Execution is currently `PENDING_KAGGLE_GPU_SLOT` (external batch concurrency limit on `qucthai`); see [V3_BENCHMARK_REPORT.md](V3_BENCHMARK_REPORT.md) and [V3_RELEASE_DECISION.md](V3_RELEASE_DECISION.md).
+Multimodal extension benchmarks (`multimodal-image-eval`, `multimodal-video-eval`, `multimodal-audio-eval`, `multimodal-qa-eval`) live under `offline/evaluation/multimodal/` and were evaluated on a Google Colab Tesla T4 runtime (SHA-256 verified). See [MULTIMODAL_BENCHMARKS.md](MULTIMODAL_BENCHMARKS.md) and [RELEASE_DECISION.md](RELEASE_DECISION.md).

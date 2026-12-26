@@ -14,7 +14,7 @@ from typing import Any
 
 from src.vietmedia.grounding import EvidenceItem, GroundingAudit, QAClaim, validate_claims
 
-from .v3_grounding import build_multimodal_qa_context, select_grounded_citations
+from .grounding_context import build_multimodal_qa_context, select_grounded_citations
 
 VALID_QA_MODES = frozenset({"QA-S", "QA-C0", "QA-C1"})
 VALID_STATUSES = frozenset({"answered", "insufficient_evidence", "refused", "invalid_output", "generation_error"})

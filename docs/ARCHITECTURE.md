@@ -46,7 +46,7 @@ flowchart LR
 | **API** | `apps/api` | CPU (FastAPI) | JWT auth, RBAC, upload intents, job creation/retry, routed hybrid/multimodal search orchestration, segment-aware grounded QA orchestration, health/metrics |
 | **Worker** | `apps/worker` | CPU (Celery) | Asynchronous media probing, shot/keyframe/region/OCR extraction, embedding calls to `ai-service`, atomic multi-segment Qdrant batch upserts, outbox dispatch, lease recovery, delete/purge |
 | **AI Service** | `src/vietmedia/serving` | GPU (1× Tesla T4) | Sole owner of `SigLIP-2` and `Qwen3-VL-8B` (plus future evictable audio slots via `ModelResidencyManager`); bounded deadline scheduling, adapter SHA-256 verification, optional model preloading |
-| **Offline Suite** | `offline/` | Kaggle / CLI only | Dataset audits, fine-tuning, evaluation, V3 modality ablations (`offline/evaluation/v3/`), release bundling, remote execution (excluded from production Docker images) |
+| **Offline Suite** | `offline/` | Kaggle / CLI only | Dataset audits, fine-tuning, evaluation, multimodal ablations (`offline/evaluation/multimodal/`), release bundling, remote execution (excluded from production Docker images) |
 
 ## Dependency & Isolation Boundaries
 
@@ -73,7 +73,7 @@ Strict unidirectional imports are enforced by unit tests and CI AST checks:
    - **Targeted (`QA-S`):** Client passes explicit `asset_ids` inside the authorized workspace; API fetches media from MinIO and forwards images to `ai-service` `/internal/qa`.
    - **Workspace RAG (`QA-C0`):** API retrieves top-`k` candidate segments using the active `RuntimePolicy` (`r1_ocr_bm25`, `fixed_k3` over clean OCR text), pins QA evidence loading to the exact retrieved `segment_id`/`asset_version_id`/`generation` (cropping region `bbox` or seeking to the video segment window), computes real visual similarity signals when selective answering is active, executes `/internal/qa`, runs `/internal/selective` (`A2_full`), and returns structured answer, evidence citations, latency breakdown (`retrieval_ms`, `media_load_ms`, `qa_inference_ms`, `selective_verify_ms`, `total_ms`), and `semantic_claim_support_status`.
 
-See [V3_UPGRADE_SPEC.md](V3_UPGRADE_SPEC.md) for the V3 schema migration (`0003_v3_multimodal_foundation`), multi-vector design, and candidate manifests.
+See [MULTIMODAL_SPEC.md](MULTIMODAL_SPEC.md) for the additive schema migration (`0003_v3_multimodal_foundation`), multi-vector design, and candidate manifests.
 
 4. **Reindex, Retry & Purge Consistency**
    - Stale workers holding superseded fencing tokens cannot overwrite newer DB state or delete newer Qdrant points.

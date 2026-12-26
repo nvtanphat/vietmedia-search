@@ -11,8 +11,8 @@ from typing import Any
 
 import numpy as np
 
+from offline.evaluation.multimodal.common import paired_bootstrap_ci, peak_vram_mb, write_v3_report
 from offline.evaluation.retrieval_metrics import compute_similarity_matrix, evaluate_rankings
-from offline.evaluation.v3.common import paired_bootstrap_ci, peak_vram_mb, write_v3_report
 from src.vietmedia.config import ReleaseLock
 from src.vietmedia.perception import crop_normalized_bbox, generate_multiscale_regions
 from src.vietmedia.retrieval import SiglipRetrievalEncoder, rank_global_and_regions

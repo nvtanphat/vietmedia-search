@@ -10,6 +10,12 @@ from .contracts import (
     validate_citations,
     wrap_direct_answer_as_grounded_response,
 )
+from .grounding_context import (
+    build_multimodal_qa_context,
+    compute_question_aware_allocation_weights,
+    format_evidence_line,
+    select_grounded_citations,
+)
 from .pipeline import run_qa_c0, run_qa_c1, run_qa_s
 from .preprocessing import (
     VisionGridSpec,
@@ -36,12 +42,6 @@ from .rag import (
     parse_sufficiency_label,
     parse_verification_label,
     select_evidence_adaptive,
-)
-from .v3_grounding import (
-    build_multimodal_qa_context,
-    compute_question_aware_allocation_weights,
-    format_evidence_line,
-    select_grounded_citations,
 )
 
 __all__ = [

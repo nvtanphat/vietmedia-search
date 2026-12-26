@@ -11,9 +11,9 @@ from typing import Any
 
 import numpy as np
 
+from offline.evaluation.multimodal.audio_prompts import get_esc50_vi_query
+from offline.evaluation.multimodal.common import paired_bootstrap_ci, peak_vram_mb, write_v3_report
 from offline.evaluation.retrieval_metrics import compute_similarity_matrix, evaluate_rankings
-from offline.evaluation.v3.audio_prompts import get_esc50_vi_query
-from offline.evaluation.v3.common import paired_bootstrap_ci, peak_vram_mb, write_v3_report
 from src.vietmedia.perception import (
     ClapAudioEncoder,
     UnifiedASRAdapter,

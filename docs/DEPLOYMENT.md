@@ -69,7 +69,7 @@ Verify that:
 ## Operational Notes
 
 - **Policy / adapter changes:** Changing the effective retrieval adapter, preprocessing, or V3 feature-extraction flags updates `active_generation` automatically. Reindex assets before switching traffic so vector generations never mix.
-- **V3 candidate manifests:** Experimental V3 settings live separately in `configs/releases/v3_candidate_lock.json` and `configs/releases/runtime_policy_v3_candidate.json` (`selective.enabled=false`). Do not switch production traffic to V3 candidate policy until Kaggle T4 ablation and stress gates pass; see [V3_RELEASE_DECISION.md](V3_RELEASE_DECISION.md).
+- **Candidate manifests:** Experimental multimodal settings live separately in `configs/releases/multimodal_candidate_lock.json` and `configs/releases/runtime_policy_candidate.json` (`selective.enabled=false`). Do not switch default production traffic until all promotion criteria pass; see [RELEASE_DECISION.md](RELEASE_DECISION.md).
 - **Rollback:** Keep `ExpA_final` in the release bundle to roll back QA on multi-image-heavy deployments by updating `runtime_policy.json` (never mutate historical `release_lock.json`).
 - **Shutting down cleanly:** `docker compose -f deployment/docker-compose.yml --profile gpu down` stops `ai-service` and releases GPU memory (keep named volumes to preserve DB, vectors, and media).
 
