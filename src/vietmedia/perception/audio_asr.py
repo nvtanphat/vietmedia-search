@@ -43,6 +43,13 @@ def _read_wav_rms(wav_path: Path) -> tuple[float, int]:
     return rms, int(round((n_frames / sr) * 1000.0))
 
 
+def _safe_detect_audio(media_path: Path) -> tuple[bool | None, str | None]:
+    try:
+        return detect_audio_stream(media_path), None
+    except (RuntimeError, OSError) as exc:
+        return None, str(exc)[:200]
+
+
 def extract_audio_wav_16k(
     media_path: Path,
     out_wav: Path,
@@ -52,7 +59,9 @@ def extract_audio_wav_16k(
     """Extract mono 16 kHz PCM WAV via FFmpeg with explicit no-audio/decode/silence checks."""
     if not media_path.is_file():
         return {"status": "decode_error", "error": f"file_not_found:{media_path}", "duration_ms": 0, "rms": 0.0}
-    has_audio = detect_audio_stream(media_path)
+    has_audio, probe_err = _safe_detect_audio(media_path)
+    if probe_err is not None:
+        return {"status": "decode_error", "error": probe_err, "duration_ms": 0, "rms": 0.0}
     if has_audio is False:
         return {"status": "no_audio_stream", "duration_ms": 0, "rms": 0.0}
     ffmpeg = shutil.which("ffmpeg")
@@ -153,16 +162,37 @@ class UnifiedASRAdapter:
 
             self._engine = WhisperModel(self.model_id, device=self.device, compute_type=self.compute_type)
             return
+        import torch
         from transformers import pipeline
 
         dev_idx = 0 if self.device == "cuda" else -1
-        self._engine = pipeline("automatic-speech-recognition", model=self.model_id, device=dev_idx)
+        torch_dtype = torch.float16 if self.device == "cuda" else torch.float32
+        self._engine = pipeline(
+            "automatic-speech-recognition",
+            model=self.model_id,
+            device=dev_idx,
+            model_kwargs={"torch_dtype": torch_dtype},
+        )
 
     def unload(self) -> None:
         self._engine = None
 
+    def _load_wav_array_16k(self, audio_path: Path) -> Any:
+        if audio_path.suffix.lower() != ".wav":
+            return str(audio_path)
+        import numpy as np
+
+        with wave.open(str(audio_path), "rb") as wf:
+            if wf.getframerate() != 16000 or wf.getsampwidth() != 2:
+                return str(audio_path)
+            raw = wf.readframes(wf.getnframes())
+            ch = max(1, wf.getnchannels())
+        arr = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
+        return arr.reshape(-1, ch).mean(axis=1) if ch > 1 else arr
+
     def _run_faster_whisper(self, audio_path: Path) -> tuple[list[ASRChunk], int]:
-        segs, info = self._engine.transcribe(str(audio_path), language=self.language, vad_filter=True, beam_size=5)
+        inp = self._load_wav_array_16k(audio_path)
+        segs, info = self._engine.transcribe(inp, language=self.language, vad_filter=True, beam_size=5)
         chunks: list[ASRChunk] = []
         for s in segs:
             txt = str(getattr(s, "text", "") or "").strip()

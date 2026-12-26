@@ -1,46 +1,43 @@
 # VietMedia Search V3 Release Decision
 
-**Decision:** **`HOLD / NOT_PROMOTED`**
+**Overall Decision:** **`PARTIAL_PASS / HOLD_DEFAULT_V2.1`**
 
-Production default remains **V2.1 (`vms-v2.1-g4-locked-fullcorpus-16119`)**:
+Production default remains **locked V2.1 (`vms-v2.1-g4-locked-fullcorpus-16119`)**:
 - Retrieval: `SigLIP-2 R2_dual_lora (E0)` (`ba3d0ceeb0529ac1c18326e8970f9bf4c8a8df2619a692d3d72b101177c08386`) + `r1_ocr_bm25` (`fixed_k3`).
 - Visual QA: `Qwen3-VL-8B-Instruct FullCorpus_final` (`7a76c467108ee69ab344c1930a6444323f669aacb981ebdf0ff13d7dc83698e8`), rollback `ExpA_final` (`a47564ae1f3814f2b18e3a7b9e919fc194a7b81d6f6fc0de8df6a3e915b43834`).
 - Immutable baseline configs untouched: `configs/releases/release_lock.json`, `configs/releases/runtime_policy.json`, `configs/evaluation_protocol.json`.
 
 ---
 
-## 1. Rationale
+## 1. Per-Capability Promotion Table (Colab Tesla T4 Evidence)
 
-1. **V3 Kaggle T4 ablations are queued behind an external account slot limit (`NOT_EVALUATED`).** Both batch GPU slots on `qucthai` are occupied by `vietadaband-matched-baselines` (`RUNNING`) and `vietadaband-p8-sfm-flowhigh` (`QUEUED`). Promoting V3 runtime flags before empirical T4 ablation, latency, VRAM, and stress evidence violates the project's evidence-before-promotion contract.
-2. **V3 candidate manifests are cleanly isolated.** Experimental V3 pretrained model metadata (`openai/whisper-large-v3-turbo`, `vinai/PhoWhisper-small`, `laion/clap-htsat-unfused`) and feature flags live strictly in:
-   - [configs/releases/v3_candidate_lock.json](../configs/releases/v3_candidate_lock.json)
-   - [configs/releases/runtime_policy_v3_candidate.json](../configs/releases/runtime_policy_v3_candidate.json) (with `selective.enabled=false` until V3 feature distributions are re-calibrated on dev).
-3. **Immutable V2.1 absolute infographic RAG gates remain unmet.** Under frozen checkpoints (`E0` + `FullCorpus_final`), `Evidence R@5=0.8767 < 0.90` and `RAG ANLS=0.5704 < 0.68` (`multi=0.4458 < 0.60`). Because zero fine-tuning is permitted in V3, this ceiling is reported honestly without weakening thresholds.
-4. **Live Docker Compose GPU E2E** remains `NOT_EVALUATED` pending a >= 16 GB NVIDIA deployment host.
+All four V3 suites were executed on Google Colab Tesla T4 (`14,912.69 MB`, PyTorch `2.14.1+cu130`, SHA-256 verified in [V3_BENCHMARK_REPORT.md](V3_BENCHMARK_REPORT.md)):
 
----
-
-## 2. Backward Compatibility & Zero Regression Guarantee
-
-- With default `configs/releases/runtime_policy.json`, all V3 feature flags (`region_tiling_enabled`, `video_hierarchical_enabled`, `asr_enabled`, `audio_clap_enabled`) default to `false`.
-- `compute_active_generation()` produces the **exact same V2.1 generation hash** when V3 flags are disabled, and deterministically switches generation when any V3 flag is enabled (preventing silent vector/cache mixing).
-- Database migration `0003_v3_multimodal_foundation.py` is additive and backward-compatible.
+| Capability / Gate | Empirical Result | Gate Status | Decision |
+|---|---|---|---|
+| **V3-2 Image Region (`I2`) & I2I** | Frozen test `R@5: 0.8017 -> 0.8164` (`+1.47 pp`, `CI95=[+0.33, +2.54] pp`), `R@1: 0.5461 -> 0.5648`, Crop I2I `R@1=0.9633` | **`PASS`** | **Approved as opt-in candidate (`region_tiling_enabled`)** |
+| **V3-3 Video Shot Hierarchy & Moments** | MSVD-Vi `zero_dropped_shots=true` (`R@1=0.8005`); TACoS `V3` `mIoU=0.0238` vs `V0=0.0759` (`Δ=-0.0521`, `CI95=[-0.0835, -0.0121]`) | **`FAIL`** (moment mIoU) | **HOLD — reject default promotion** |
+| **V3-4 Vietnamese ASR (`Whisper Large V3 Turbo` FP16)** | `WER: 0.2740 -> 0.1534` (`-12.06 pp`, `CI95=[-14.45, -9.78] pp`), `RTF=0.0903`, VRAM `1,966 MB` *(PyTorch FP16 CUDA 13.0)* | **`PASS`** | **Approved as opt-in candidate (`transformers` FP16)** |
+| **V3-4 Acoustic Retrieval (`LAION-CLAP`)** | English `MRR=0.8912`; Raw VI `MRR=0.0916`; Offline VI→EN map `MRR=0.4295`; VRAM `1,192 MB` | **`PASS`** *(with VI→EN mapping)* | **Approved opt-in only when VI→EN mapping/NMT enabled** |
+| **V3-5 QA Rank-Decay Pixel Weights + Selective Citations** | `dev_60 ANLS: 0.6920 -> 0.6418` (`multi: 0.6597 -> 0.5594`, `Δ=-0.0502`, `CI95=[-0.1057, -0.0092]`) | **`FAIL`** | **REJECT — keep V2.1 uniform pixel budget** |
+| **V3-7 Single-T4 Serving & Residency** | Encode `P95=60.96 ms`, VRAM `15.48%`, `oom_recovered=true`, `freed=1.0`, LRU eviction OK | **`PASS`** | **Verified** |
+| **V2.1 Immutable RAG Ceiling (`frozen_50`)** | `Evidence R@5=0.8767 < 0.90`, `RAG ANLS=0.5704 < 0.68` | **`FAIL`** | **Unchanged — requires new training** |
+| **Live Docker Compose GPU E2E** | No `>= 16 GB` local Docker GPU host | **`NOT_EVALUATED`** | **Pending target host** |
 
 ---
 
-## 3. Promotion Checklist (Once Kaggle GPU Slots Open)
+## 2. Key Technical Findings Guiding the Hold Decision
 
-1. Push and collect all 4 prepared bundles via `offline/kaggle/cli.py`:
-   - `runs/v3_ablations/720baa7b9582482e` (`v3-image-ablation`)
-   - `runs/v3_ablations/df5ce4a32db94e6b` (`v3-video-ablation`)
-   - `runs/v3_ablations/1c6f82284f54466e` (`v3-audio-ablation`)
-   - `runs/v3_ablations/4e512b6ecab44b61` (`v3-qa-rag-ablation`)
-2. Verify every SHA-256 `manifest.json` and paired bootstrap 95% CIs against predeclared V3 modality gates in [docs/V3_UPGRADE_SPEC.md](V3_UPGRADE_SPEC.md).
-3. Promote **only** the individual strategies that strictly beat their baselines without violating latency, VRAM, or regression tolerances.
-4. Re-calibrate selective answering (`A2_full`) on dev before re-enabling `selective.enabled` in any V3 policy.
-5. Re-run single-T4 multi-modality E2E, `900 s` sustained stress, and OOM recovery verification, then update [docs/V3_BENCHMARK_REPORT.md](V3_BENCHMARK_REPORT.md).
+1. **Multi-image QA pixel weighting regression:** Applying `compute_question_aware_allocation_weights()` without OCR text starved secondary evidence images and significantly hurt multi-image QA (`-10.03 pp` on `dev_60`). Uniform V2.1 dynamic pixel budgeting remains strictly superior.
+2. **Static-camera video moments:** Frozen clip-level `SigLIP-2` beats full-clip `V0` on `R@5@IoU=0.5` (`0.10` vs `0.00`) on `TACoS`, but loses significantly on mean IoU (`0.0238` vs `0.0759`). Dynamic multi-shot benchmark evaluation (e.g., `QVHighlights`) or temporal adaptation is needed before making hierarchical moments the default.
+3. **CUDA 13.0 compatibility:** `faster_whisper` (`ctranslate2`) requires `libcublas.so.12` and crashes under CUDA 13.0 (`torch 2.11+`/`2.14+cu130`). Native PyTorch `transformers` FP16 (`openai/whisper-large-v3-turbo`) works cleanly at `RTF=0.0903` and `1.97 GB` VRAM.
+4. **CLAP language gap:** `laion/clap-htsat-unfused` cannot reliably match raw Vietnamese acoustic queries (`Hit@1=0.0541`); offline VI→EN mapping raises `MRR` `4.7×` (`0.0916 → 0.4295`). Production acoustic search must never expose raw Vietnamese directly to CLAP.
+5. **Re-calibration prerequisite:** `runtime_policy_v3_candidate.json` keeps `selective.enabled=false` because any V3 retrieval change requires fresh dev-split calibration before enabling selective abstention.
 
-## 4. Rollback Plan
+---
 
-- Revert `VMS_RUNTIME_POLICY_PATH` to `configs/releases/runtime_policy.json` (immutable V2.1 default) and re-point traffic to the V2.1 index generation (`siglip2_r2_e0_ba3d0cee`).
-- For multi-image-heavy QA regressions, switch QA adapter in policy to preserved `ExpA_final` (`a47564ae1f3814f2b18e3a7b9e919fc194a7b81d6f6fc0de8df6a3e915b43834`).
+## 3. Rollback & Next Steps
+
+- Keep `configs/releases/runtime_policy.json` (`vms-runtime-v1-dev60-locked`) as the production default.
+- Rollback QA for multi-image-heavy deployments to preserved `ExpA_final` (`a47564ae1f3814f2b18e3a7b9e919fc194a7b81d6f6fc0de8df6a3e915b43834`) via policy override without mutating historical `release_lock.json`.
+- Before promoting the full V3 policy, run full-scale `I0–I4` OCR+region fusion, calibrate `A2_full` on dev with opt-in `I2` + `Whisper Large V3 Turbo` enabled, and execute live Docker Compose GPU E2E + `900 s` sustained stress on a `>= 16 GB` NVIDIA deployment host.

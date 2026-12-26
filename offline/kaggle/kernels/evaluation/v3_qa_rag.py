@@ -31,11 +31,23 @@ def main() -> None:
     )
     out = Path(os.environ["VMS_OUTPUT_DIR"])
     lock_path = find_input_file("release_lock.json", "vms-g4-locked-adapters-private")
-    eval_env = os.environ.get("VMS_EVAL_JSON", "").strip()
-    rep = run_v3_qa_rag_ablation(lock_path, lock_path.parent, out, Path(eval_env) if eval_env else None)
+    eval_env = os.environ.get("VMS_EVAL_JSONL", "").strip()
+    img_env = os.environ.get("VMS_IMAGE_ROOT", "").strip()
+    rep = run_v3_qa_rag_ablation(
+        lock_path,
+        lock_path.parent,
+        out,
+        Path(eval_env) if eval_env else None,
+        image_root=Path(img_env) if img_env else None,
+    )
     print(
         json.dumps(
-            {"gate": rep["gate"], "adapter_check": rep["adapter_check"], "hygiene": rep["grounding_hygiene"]},
+            {
+                "gate": rep["gate"],
+                "status": rep["status"],
+                "before": rep.get("before_v21_baseline"),
+                "after": rep.get("after_v3_candidate"),
+            },
             ensure_ascii=False,
         )
     )

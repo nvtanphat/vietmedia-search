@@ -30,10 +30,20 @@ def main() -> None:
     )
     out = Path(os.environ["VMS_OUTPUT_DIR"])
     lock_path = find_input_file("release_lock.json", "vms-g4-locked-adapters-private")
-    max_imgs = int(os.environ.get("VMS_MAX_IMAGES", "300"))
-    rep = run_v3_image_ablation(lock_path, lock_path.parent, out, max_images=max_imgs)
+    max_dev = int(os.environ.get("VMS_MAX_DEV_IMAGES", "300"))
+    max_test = int(os.environ.get("VMS_MAX_TEST_IMAGES", "500"))
+    rep = run_v3_image_ablation(lock_path, lock_path.parent, out, max_dev_images=max_dev, max_test_images=max_test)
     print(
-        json.dumps({"gate": rep["gate"], "modes": rep["modes"], "i2i": rep["crop_i2i_retrieval"]}, ensure_ascii=False)
+        json.dumps(
+            {
+                "gate": rep["gate"],
+                "selected": rep["selected_mode_from_dev"],
+                "dev": rep["dev_ablation"]["t2i_modes"],
+                "test": rep["frozen_test"]["t2i_modes"],
+                "i2i": rep["frozen_test"].get("crop_i2i_retrieval"),
+            },
+            ensure_ascii=False,
+        )
     )
 
 

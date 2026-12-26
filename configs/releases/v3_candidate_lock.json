@@ -2,7 +2,7 @@
   "schema_version": 1,
   "candidate_id": "vms-v3-multimodal-candidate",
   "base_release_id": "vms-v2.1-g4-locked-fullcorpus-16119",
-  "status": "candidate_pending_kaggle_gpu_verification",
+  "status": "colab_t4_evaluated_partial_hold",
   "fine_tuning_performed": false,
   "preserved_checkpoints": {
     "retrieval_default": {

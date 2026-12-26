@@ -177,8 +177,32 @@ class TestV3ResidencyAndManifests(unittest.TestCase):
         )
         self.assertFalse(v3_rp.selective.enabled)
         v3_lock = json.loads(v3_lock_path.read_text(encoding="utf-8"))
-        self.assertEqual(v3_lock["status"], "candidate_pending_kaggle_gpu_verification")
+        self.assertEqual(v3_lock["status"], "colab_t4_evaluated_partial_hold")
         self.assertFalse(v3_lock["fine_tuning_performed"])
+
+    def test_v3_esc50_vietnamese_prompts_and_openviic_dict_loader(self) -> None:
+        import tempfile
+
+        from offline.evaluation.v3.audio_prompts import ESC50_VI_QUERIES, get_esc50_vi_query
+        from offline.evaluation.v3.image_ablation import load_openviic_split
+
+        self.assertEqual(len(ESC50_VI_QUERIES), 50)
+        self.assertEqual(get_esc50_vi_query("dog"), "tiếng chó sủa")
+        self.assertEqual(get_esc50_vi_query("rain"), "tiếng mưa rơi")
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            img = root / "001.jpg"
+            img.write_bytes(b"jpg")
+            (root / "dev.json").write_text(
+                json.dumps({"001.jpg": {"captions": ["con mèo", "mèo trắng"]}}, ensure_ascii=False),
+                encoding="utf-8",
+            )
+            dids, paths, qs, t2i, i2t = load_openviic_split(root, "dev", {"001.jpg": img}, 10)
+            self.assertEqual(dids, ["001.jpg"])
+            self.assertEqual(len(paths), 1)
+            self.assertEqual(len(qs), 2)
+            self.assertEqual(t2i["q_0"], {"001.jpg"})
+            self.assertEqual(i2t["001.jpg"], {"q_0", "q_1"})
 
 
 if __name__ == "__main__":

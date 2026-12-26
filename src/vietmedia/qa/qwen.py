@@ -220,6 +220,35 @@ class Qwen3VLAdapter:
             return True, f"Trả lời ngắn gọn bằng tiếng Việt dựa trên hình ảnh.\nCâu hỏi: {question_vi}"
         return False, build_grounded_qa_prompt(question_vi, evidence, prompt_version=self.config.prompt_version)
 
+    def _build_qa_response(
+        self,
+        use_option_c: bool,
+        raw_text: str,
+        evidence: list[EvidenceItem],
+        qa_mode: str,
+        latency_ms: float,
+        annotated_relevant_sources: set[str] | None,
+        question_vi: str,
+        use_selective_citations: bool,
+    ) -> QAResponse:
+        if use_option_c:
+            return wrap_direct_answer_as_grounded_response(
+                raw_text,
+                evidence,
+                qa_mode=qa_mode,
+                latency_ms=latency_ms,
+                annotated_relevant_sources=annotated_relevant_sources,
+                question_vi=question_vi,
+                use_selective_citations=use_selective_citations,
+            )
+        return parse_structured_qa_output(
+            raw_text,
+            evidence,
+            qa_mode=qa_mode,
+            latency_ms=latency_ms,
+            annotated_relevant_sources=annotated_relevant_sources,
+        )
+
     def answer(
         self,
         question_vi: str,
@@ -230,30 +259,27 @@ class Qwen3VLAdapter:
         cancel_event: threading.Event | None = None,
         total_pixel_budget: int | None = None,
         return_logprobs: bool = False,
+        *,
+        allocation_weights: list[float] | None = None,
+        use_selective_citations: bool = False,
     ) -> QAResponse:
         """Answer a grounded Vietnamese QA request using configured prompt and parser strategy."""
         if self.model is None or self.processor is None:
             raise RuntimeError("Call load() before answer()")
         if not images or not evidence:
-            return wrap_direct_answer_as_grounded_response(
-                "", evidence, qa_mode=qa_mode, latency_ms=0.0, annotated_relevant_sources=annotated_relevant_sources
-            )
-        use_option_c, prompt = self._resolve_qa_prompt(question_vi, evidence)
-        raw_text, latency_ms, tstats = self.generate_text(
+            return wrap_direct_answer_as_grounded_response("", evidence, qa_mode, 0.0, annotated_relevant_sources)
+        use_c, prompt = self._resolve_qa_prompt(question_vi, evidence)
+        raw, ms, stats = self.generate_text(
             prompt=prompt,
             images=images,
             use_adapter=True,
             cancel_event=cancel_event,
             total_pixel_budget=total_pixel_budget,
+            allocation_weights=allocation_weights,
             return_logprobs=return_logprobs,
         )
-        builder = wrap_direct_answer_as_grounded_response if use_option_c else parse_structured_qa_output
-        resp = builder(
-            raw_text,
-            evidence,
-            qa_mode=qa_mode,
-            latency_ms=latency_ms,
-            annotated_relevant_sources=annotated_relevant_sources,
+        resp = self._build_qa_response(
+            use_c, raw, evidence, qa_mode, ms, annotated_relevant_sources, question_vi, use_selective_citations
         )
-        resp.mean_logprob = tstats.get("mean_logprob")
+        resp.mean_logprob = stats.get("mean_logprob")
         return resp
