@@ -1,5 +1,15 @@
-"""Video perception, shot segmentation, OCR, and ASR adapters."""
+"""Video/image/audio perception, shot/region segmentation, OCR, ASR, and CLAP adapters."""
 
+from .audio_asr import ASRChunk, UnifiedASRAdapter, compute_wer_cer, extract_audio_wav_16k
+from .audio_clap import (
+    CLAP_EMBEDDING_DIM,
+    CLAP_MODEL_ID,
+    CLAP_SAMPLE_RATE,
+    AudioWindow,
+    ClapAudioEncoder,
+    slice_audio_windows,
+    translate_acoustic_query_vi_to_en,
+)
 from .media import (
     VideoSegment,
     compute_frame_deltas,
@@ -14,16 +24,37 @@ from .ocr_asr import (
     compute_ocr_cache_fingerprint,
     format_ocr_context,
 )
+from .regions import ImageRegionCrop, clamp_normalized_bbox, crop_normalized_bbox, generate_multiscale_regions
+from .video_moments import KeyframeSample, VideoHierarchy, build_video_hierarchy, decode_video_frames_with_pts
 
 __all__ = [
+    "CLAP_EMBEDDING_DIM",
+    "CLAP_MODEL_ID",
+    "CLAP_SAMPLE_RATE",
+    "ASRChunk",
+    "AudioWindow",
+    "ClapAudioEncoder",
+    "ImageRegionCrop",
+    "KeyframeSample",
+    "UnifiedASRAdapter",
+    "VideoHierarchy",
     "VideoSegment",
     "VietnameseASRAdapter",
     "VietnameseOCRAdapter",
+    "build_video_hierarchy",
+    "clamp_normalized_bbox",
     "compute_frame_deltas",
     "compute_ocr_cache_fingerprint",
+    "compute_wer_cer",
+    "crop_normalized_bbox",
+    "decode_video_frames_with_pts",
     "detect_audio_stream",
     "detect_shot_boundaries",
+    "extract_audio_wav_16k",
     "format_ocr_context",
+    "generate_multiscale_regions",
     "probe_media_metadata",
     "select_adaptive_keyframes",
+    "slice_audio_windows",
+    "translate_acoustic_query_vi_to_en",
 ]

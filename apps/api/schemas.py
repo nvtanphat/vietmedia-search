@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 ALLOWED_UPLOAD_MIMES: dict[str, tuple[str, str]] = {
     "image/jpeg": ("image", "jpg"),
@@ -101,12 +101,21 @@ class JobOut(BaseModel):
 
 class SearchRequest(BaseModel):
     workspace_id: str
-    query: str = Field(min_length=1, max_length=512)
+    query: str | None = Field(default=None, max_length=512)
+    query_image_b64: str | None = Field(default=None, max_length=8_000_000)
+    query_bbox: list[float] | None = Field(default=None, min_length=4, max_length=4)
+    image_weight: float = Field(default=0.65, ge=0.0, le=1.0)
     target_kind: str | None = Field(default=None, pattern="^(image|video|audio)$")
     top_k: int = Field(default=10, ge=1, le=100)
     mode: str = Field(default="hybrid", pattern="^(hybrid|dense|bm25)$")
 
-    _nonempty_query = field_validator("query")(_strip_nonempty)
+    @model_validator(mode="after")
+    def _require_text_or_image(self) -> SearchRequest:
+        q_clean = (self.query or "").strip()
+        self.query = q_clean or None
+        if not self.query and not (self.query_image_b64 or "").strip():
+            raise ValueError("Provide a non-empty query or query_image_b64")
+        return self
 
 
 class AuthRegisterRequest(BaseModel):

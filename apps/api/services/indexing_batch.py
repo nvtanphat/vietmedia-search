@@ -163,6 +163,56 @@ def delete_qdrant_points(qdrant: QdrantStore, generation: str, point_ids: list[s
             qdrant.delete_point_by_id(generation=generation, point_id=pid)
 
 
+def build_indexed_batch_commit(
+    asset: Any,
+    ver: Any,
+    units: list[PreparedSegmentUnit],
+    segs: list[Segment],
+    point_map: dict[str, str],
+    gen: str,
+    mode: str,
+    job_id: str | None,
+    fence: int | None,
+    tok: str | None,
+) -> IndexedBatchCommit:
+    """Construct IndexedBatchCommit binding asset, version, segments, and ownership token."""
+    return IndexedBatchCommit(
+        asset.workspace_id,
+        asset.id,
+        ver.id,
+        ver.sha256,
+        gen,
+        mode,
+        units,
+        segs,
+        point_map,
+        job_id,
+        fence,
+        tok,
+        QdrantStore.VECTOR_NAME_VISUAL,
+    )
+
+
+def format_batch_result(
+    segments: list[Segment],
+    point_map: dict[str, str],
+    generation: str,
+    indexing_mode: str,
+    has_audio: bool,
+) -> dict[str, Any]:
+    """Build normalized indexing summary payload for single or multi-segment commits."""
+    first_seg = segments[0]
+    return {
+        "segment_id": first_seg.id,
+        "segment_ids": [s.id for s in segments],
+        "point_id": point_map.get(first_seg.id),
+        "point_ids": list(point_map.values()),
+        "generation": generation,
+        "indexing_mode": indexing_mode,
+        "has_audio": has_audio,
+    }
+
+
 def compensate_qdrant_points(
     qdrant: QdrantStore,
     generation: str,

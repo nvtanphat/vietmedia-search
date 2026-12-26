@@ -160,6 +160,30 @@
       "internet": true,
       "entrypoint": "offline/kaggle/kernels/evaluation/qa.py",
       "description": "Canonical G4 frozen QA evaluation (locked Qwen3-VL-8B + FullCorpus_final adapter, VMS_EVAL_MODE=frozen)"
+    },
+    "v3-image-ablation": {
+      "state": "implemented",
+      "gate": "V3-2",
+      "device": "t4",
+      "internet": true,
+      "entrypoint": "offline/kaggle/kernels/evaluation/v3_image.py",
+      "description": "GATE V3-2 image region and I2I retrieval ablation on OpenViIC"
+    },
+    "v3-video-ablation": {
+      "state": "implemented",
+      "gate": "V3-3",
+      "device": "t4",
+      "internet": true,
+      "entrypoint": "offline/kaggle/kernels/evaluation/v3_video.py",
+      "description": "GATE V3-3 MSVD-Vi regression and timestamped video moment retrieval ablation"
+    },
+    "v3-audio-ablation": {
+      "state": "implemented",
+      "gate": "V3-4",
+      "device": "t4",
+      "internet": true,
+      "entrypoint": "offline/kaggle/kernels/evaluation/v3_audio.py",
+      "description": "GATE V3-4 Vietnamese ASR (PhoWhisper vs Whisper Large V3 Turbo) and LAION-CLAP benchmark"
     }
   }
 }

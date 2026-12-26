@@ -16,9 +16,15 @@ from apps.api.db import Asset, AssetVersion, Job, Segment
 from apps.api.services.indexing_batch import (
     IndexedBatchCommit,
     PreparedSegmentUnit,
+    build_indexed_batch_commit,
     compensate_qdrant_points,
     delete_qdrant_points,
+    format_batch_result,
     upsert_qdrant_batch_from_units,
+)
+from apps.api.services.indexing_pipeline.unit_builders import (
+    build_hierarchical_video_units,
+    build_region_image_units,
 )
 from apps.api.services.indexing_store import commit_indexed_batch, sha256_bytes, upsert_segment
 from apps.api.services.jobs import (
@@ -30,6 +36,27 @@ from apps.api.services.jobs import (
 from apps.api.storage import ObjectStore, QdrantStore, build_object_key
 from src.vietmedia.perception import probe_media_metadata
 from src.vietmedia.retrieval import aggregate_frame_embeddings, sample_uniform_frames_with_timestamps
+
+
+def _feature_flags(runtime: Any) -> Any:
+    rp = getattr(runtime, "runtime_policy", None)
+    return getattr(rp, "feature_extraction", None) if rp is not None else None
+
+
+def _prepare_image_units(runtime: Any, version: AssetVersion, raw_path: Path) -> list[PreparedSegmentUnit]:
+    flags = _feature_flags(runtime)
+    if flags is not None and bool(getattr(flags, "region_tiling_enabled", False)):
+        return build_region_image_units(runtime, version, raw_path)
+    vec = np.asarray(runtime.encode_images([raw_path])[0], dtype=np.float32)
+    return [
+        PreparedSegmentUnit(
+            unit_key="global",
+            kind="image",
+            thumbnail_key=version.blob_key,
+            vectors={QdrantStore.VECTOR_NAME_VISUAL: vec},
+            ocr_source_path=raw_path,
+        )
+    ]
 
 
 def _prepare_video_units(
@@ -57,6 +84,9 @@ def _prepare_video_units(
         aggregate_frame_embeddings(runtime.encode_pil_images(frames), method=runtime.lock_spec.retrieval.video_pooling),
         dtype=np.float32,
     )
+    flags = _feature_flags(runtime)
+    if flags is not None and bool(getattr(flags, "video_hierarchical_enabled", False)):
+        return build_hierarchical_video_units(runtime, asset.id, raw_path, thumb_key, vec, pts_ms, dur_ms)
     return [
         PreparedSegmentUnit(
             unit_key="global",
@@ -88,38 +118,27 @@ def _prepare_media_units(
         version.duration_ms = dur_ms if dur_ms > 0 else None
         raise ValueError("audio_indexing_pipeline_not_enabled")
     version.has_audio = False
-    vec = np.asarray(runtime.encode_images([raw_path])[0], dtype=np.float32)
-    unit = PreparedSegmentUnit(
-        unit_key="global",
-        kind="image",
-        thumbnail_key=version.blob_key,
-        vectors={QdrantStore.VECTOR_NAME_VISUAL: vec},
-        ocr_source_path=raw_path,
-    )
-    return [unit], "image"
+    return _prepare_image_units(runtime, version, raw_path), "image"
 
 
-def _persist_segment_hierarchy(
-    db: Session, asset_version_id: str, generation: str, units: list[PreparedSegmentUnit]
-) -> list[Segment]:
+def _persist_segment_hierarchy(db: Session, ver_id: str, gen: str, units: list[PreparedSegmentUnit]) -> list[Segment]:
     by_key: dict[str, Segment] = {}
-    sorted_units = sorted(units, key=lambda u: 0 if u.parent_unit_key is None else 1)
-    for u in sorted_units:
-        parent_seg = by_key.get(u.parent_unit_key) if u.parent_unit_key else None
-        seg = upsert_segment(
+    for u in sorted(units, key=lambda x: 0 if x.parent_unit_key is None else 1):
+        parent = by_key.get(u.parent_unit_key) if u.parent_unit_key else None
+        pid = parent.id if parent is not None else None
+        by_key[u.unit_key] = upsert_segment(
             db,
-            asset_version_id=asset_version_id,
-            generation=generation,
+            asset_version_id=ver_id,
+            generation=gen,
             kind=u.kind,
             unit_key=u.unit_key,
             start_ms=u.start_ms,
             end_ms=u.end_ms,
             bbox_json=u.bbox,
-            parent_segment_id=parent_seg.id if parent_seg is not None else None,
+            parent_segment_id=pid,
             thumbnail_key=u.thumbnail_key,
             metadata_json=u.metadata,
         )
-        by_key[u.unit_key] = seg
     return [by_key[u.unit_key] for u in units]
 
 
@@ -168,52 +187,35 @@ def _commit_batch_with_compensation(
     delete_qdrant_points(qdrant, payload.generation, stale_pids)
 
 
-def _make_batch_commit(
+def _run_batch_upsert_and_commit(
+    db: Session,
+    qdrant: QdrantStore,
+    rt: Any,
+    cfg: Settings | None,
     asset: Asset,
-    version: AssetVersion,
+    ver: AssetVersion,
     units: list[PreparedSegmentUnit],
-    segments: list[Segment],
-    point_map: dict[str, str],
-    generation: str,
-    indexing_mode: str,
+    segs: list[Segment],
+    gen: str,
+    mode: str,
     job_id: str | None,
-    fence_attempt: int | None,
-    owner_token: str | None,
-) -> IndexedBatchCommit:
-    return IndexedBatchCommit(
-        asset.workspace_id,
-        asset.id,
-        version.id,
-        version.sha256,
-        generation,
-        indexing_mode,
-        units,
-        segments,
-        point_map,
-        job_id,
-        fence_attempt,
-        owner_token,
-        QdrantStore.VECTOR_NAME_VISUAL,
+    fence: int | None,
+) -> dict[str, str]:
+    tok = make_owner_token(job_id, fence)
+    pm = upsert_qdrant_batch_from_units(
+        qdrant,
+        rt,
+        asset=asset,
+        version=ver,
+        units=units,
+        segments=segs,
+        generation=gen,
+        indexing_mode=mode,
+        owner_token=tok,
     )
-
-
-def _format_batch_result(
-    segments: list[Segment],
-    point_map: dict[str, str],
-    generation: str,
-    indexing_mode: str,
-    has_audio: bool,
-) -> dict[str, Any]:
-    first_seg = segments[0]
-    return {
-        "segment_id": first_seg.id,
-        "segment_ids": [s.id for s in segments],
-        "point_id": point_map.get(first_seg.id),
-        "point_ids": list(point_map.values()),
-        "generation": generation,
-        "indexing_mode": indexing_mode,
-        "has_audio": has_audio,
-    }
+    payload = build_indexed_batch_commit(asset, ver, units, segs, pm, gen, mode, job_id, fence, tok)
+    _commit_batch_with_compensation(db, qdrant, rt, cfg, payload)
+    return pm
 
 
 def index_prepared_segment_batch(
@@ -235,23 +237,10 @@ def index_prepared_segment_batch(
         raise ValueError("Cannot commit an empty segment batch")
     segments = _persist_segment_hierarchy(db, version.id, generation, units)
     db.commit()
-    owner_token = make_owner_token(job_id, fence_attempt)
-    pm = upsert_qdrant_batch_from_units(
-        qdrant,
-        runtime,
-        asset=asset,
-        version=version,
-        units=units,
-        segments=segments,
-        generation=generation,
-        indexing_mode=indexing_mode,
-        owner_token=owner_token,
+    pm = _run_batch_upsert_and_commit(
+        db, qdrant, runtime, cfg, asset, version, units, segments, generation, indexing_mode, job_id, fence_attempt
     )
-    payload = _make_batch_commit(
-        asset, version, units, segments, pm, generation, indexing_mode, job_id, fence_attempt, owner_token
-    )
-    _commit_batch_with_compensation(db, qdrant, runtime, cfg, payload)
-    return _format_batch_result(segments, pm, generation, indexing_mode, version.has_audio)
+    return format_batch_result(segments, pm, generation, indexing_mode, version.has_audio)
 
 
 def preprocess_and_index_asset(

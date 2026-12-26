@@ -1,0 +1,186 @@
+"""LAION-CLAP acoustic encoder (512-d separate space), audio windowing, and VI->EN acoustic mapping."""
+
+from __future__ import annotations
+
+import unicodedata
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+from src.vietmedia.retrieval.engine import validate_and_normalize_embeddings
+
+CLAP_MODEL_ID = "laion/clap-htsat-unfused"
+CLAP_EMBEDDING_DIM = 512
+CLAP_SAMPLE_RATE = 48000
+
+_VI_EN_ACOUSTIC_TERMS: tuple[tuple[str, str], ...] = (
+    ("tiếng chó sủa", "dog barking"),
+    ("chó sủa", "dog barking"),
+    ("tiếng mèo kêu", "cat meowing"),
+    ("tiếng mưa", "rain falling"),
+    ("tiếng sấm", "thunder"),
+    ("tiếng gió", "wind blowing"),
+    ("tiếng còi xe", "car horn"),
+    ("tiếng vỗ tay", "clapping hands"),
+    ("tiếng cười", "laughter"),
+    ("tiếng khóc", "crying baby"),
+    ("tiếng nước chảy", "water flowing"),
+    ("tiếng sóng biển", "ocean waves"),
+    ("tiếng chim hót", "chirping birds"),
+    ("tiếng đồng hồ", "clock tick"),
+    ("tiếng bước chân", "footsteps"),
+    ("tiếng gõ cửa", "door wood knock"),
+    ("tiếng còi báo động", "siren"),
+    ("tiếng xe cứu thương", "siren"),
+    ("tiếng máy bay", "airplane"),
+    ("tiếng tàu hỏa", "train"),
+    ("tiếng nhạc", "music"),
+    ("tiếng ho", "coughing"),
+    ("tiếng hắt hơi", "sneezing"),
+    ("tiếng pháo hoa", "fireworks"),
+)
+
+
+@dataclass(frozen=True)
+class AudioWindow:
+    """Sliding acoustic window preserving sample-accurate timestamps."""
+
+    unit_key: str
+    start_ms: int
+    end_ms: int
+    waveform: np.ndarray
+
+
+def slice_audio_windows(
+    waveform: np.ndarray,
+    *,
+    sample_rate: int = CLAP_SAMPLE_RATE,
+    window_s: float = 10.0,
+    stride_s: float = 5.0,
+    silence_rms: float = 0.002,
+) -> list[AudioWindow]:
+    """Slice mono float waveform into overlapping windows, dropping pure silence."""
+    arr = np.asarray(waveform, dtype=np.float32).reshape(-1)
+    if arr.size == 0 or sample_rate <= 0:
+        return []
+    win_n = max(1, int(round(window_s * sample_rate)))
+    step_n = max(1, int(round(stride_s * sample_rate)))
+    out: list[AudioWindow] = []
+    idx = 0
+    for start in range(0, arr.size, step_n):
+        seg = arr[start : start + win_n]
+        if seg.size == 0:
+            break
+        rms = float(np.sqrt(np.mean(seg * seg)))
+        if rms >= silence_rms:
+            s_ms = int(round((start / sample_rate) * 1000.0))
+            e_ms = int(round(((start + seg.size) / sample_rate) * 1000.0))
+            out.append(AudioWindow(f"aud_{idx}", s_ms, max(s_ms + 1, e_ms), seg))
+            idx += 1
+        if start + win_n >= arr.size:
+            break
+    return out
+
+
+def translate_acoustic_query_vi_to_en(query_vi: str, *, translator: Any = None) -> str:
+    """Map Vietnamese sound-event queries to English for CLAP using offline lookup or local NMT."""
+    norm = " ".join(unicodedata.normalize("NFC", query_vi).lower().split())
+    if translator is not None:
+        return str(translator(norm)).strip() or norm
+    for vi_phrase, en_phrase in _VI_EN_ACOUSTIC_TERMS:
+        if vi_phrase in norm:
+            return en_phrase
+    return norm
+
+
+class ClapAudioEncoder:
+    """Lazy-loaded LAION-CLAP encoder operating strictly in a separate 512-d acoustic vector space."""
+
+    def __init__(
+        self,
+        model_id: str = CLAP_MODEL_ID,
+        *,
+        device: str = "cuda",
+        embedding_dim: int = CLAP_EMBEDDING_DIM,
+    ) -> None:
+        self.model_id = model_id
+        self.device = device
+        self.embedding_dim = embedding_dim
+        self.model: Any = None
+        self.processor: Any = None
+
+    def load(self) -> None:
+        from transformers import ClapModel, ClapProcessor
+
+        self.processor = ClapProcessor.from_pretrained(self.model_id)
+        self.model = ClapModel.from_pretrained(self.model_id).to(self.device)
+        self.model.eval()
+
+    def unload(self) -> None:
+        self.model = None
+        self.processor = None
+
+    def encode_audio_waveforms(
+        self,
+        waveforms: list[np.ndarray],
+        *,
+        sample_rate: int = CLAP_SAMPLE_RATE,
+        batch_size: int = 16,
+    ) -> np.ndarray:
+        """Encode mono waveforms into L2-normalized 512-d acoustic vectors."""
+        if self.model is None or self.processor is None:
+            raise RuntimeError("Call load() before encode_audio_waveforms()")
+        if not waveforms:
+            empty: np.ndarray = np.zeros((0, self.embedding_dim), dtype=np.float32)
+            return empty
+        import torch
+
+        chunks: list[np.ndarray] = []
+        for i in range(0, len(waveforms), batch_size):
+            batch = [np.asarray(w, dtype=np.float32).reshape(-1) for w in waveforms[i : i + batch_size]]
+            with torch.inference_mode():
+                inp = self.processor(audio=batch, sampling_rate=sample_rate, return_tensors="pt").to(self.device)
+                feats = self.model.get_audio_features(**inp)
+                if hasattr(feats, "pooler_output") and feats.pooler_output is not None:
+                    feats = feats.pooler_output
+                chunks.append(feats.float().cpu().numpy())
+        return validate_and_normalize_embeddings(np.concatenate(chunks, axis=0), expected_dim=self.embedding_dim)
+
+    def encode_texts(self, texts: list[str], *, batch_size: int = 32) -> np.ndarray:
+        """Encode text queries into L2-normalized 512-d acoustic space."""
+        if self.model is None or self.processor is None:
+            raise RuntimeError("Call load() before encode_texts()")
+        if not texts:
+            empty: np.ndarray = np.zeros((0, self.embedding_dim), dtype=np.float32)
+            return empty
+        import torch
+
+        chunks: list[np.ndarray] = []
+        for i in range(0, len(texts), batch_size):
+            with torch.inference_mode():
+                inp = self.processor(text=texts[i : i + batch_size], return_tensors="pt", padding=True).to(self.device)
+                feats = self.model.get_text_features(**inp)
+                if hasattr(feats, "pooler_output") and feats.pooler_output is not None:
+                    feats = feats.pooler_output
+                chunks.append(feats.float().cpu().numpy())
+        return validate_and_normalize_embeddings(np.concatenate(chunks, axis=0), expected_dim=self.embedding_dim)
+
+    def encode_audio_file_windows(
+        self,
+        audio_path: Path,
+        *,
+        window_s: float = 10.0,
+        stride_s: float = 5.0,
+    ) -> tuple[list[AudioWindow], np.ndarray]:
+        """Load audio resampled to 48 kHz, slice non-silent windows, and return embeddings."""
+        import librosa
+
+        wav, _sr = librosa.load(str(audio_path), sr=CLAP_SAMPLE_RATE, mono=True)
+        windows = slice_audio_windows(wav, sample_rate=CLAP_SAMPLE_RATE, window_s=window_s, stride_s=stride_s)
+        if not windows:
+            empty: np.ndarray = np.zeros((0, self.embedding_dim), dtype=np.float32)
+            return [], empty
+        embs = self.encode_audio_waveforms([w.waveform for w in windows], sample_rate=CLAP_SAMPLE_RATE)
+        return windows, embs

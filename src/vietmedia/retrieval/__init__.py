@@ -19,22 +19,39 @@ from .hybrid import (
     rrf_fuse_rankings,
     tokenize_vi,
 )
+from .region_search import compose_multimodal_query_vector, rank_global_and_regions
 from .siglip import RetrievalAdapterError, SiglipRetrievalEncoder
+from .temporal import (
+    TemporalProposal,
+    local_temporal_aggregate,
+    retrieve_video_moments,
+    search_sequential_events,
+    temporal_iou,
+    temporal_nms,
+)
 
 __all__ = [
     "RetrievalAdapterError",
     "SiglipRetrievalEncoder",
+    "TemporalProposal",
     "VietnameseBM25Index",
     "aggregate_frame_embeddings",
     "chunked_exact_topk",
+    "compose_multimodal_query_vector",
     "deduplicate_by_parent_asset",
     "deduplicate_hits_by_parent_asset",
     "l2_normalize",
+    "local_temporal_aggregate",
     "normalize_query_vi",
+    "rank_global_and_regions",
+    "retrieve_video_moments",
     "route_query",
     "rrf_fuse_rankings",
     "sample_uniform_frames",
     "sample_uniform_frames_with_timestamps",
+    "search_sequential_events",
+    "temporal_iou",
+    "temporal_nms",
     "tokenize_vi",
     "unwrap_feature_tensor",
     "validate_and_normalize_embeddings",
