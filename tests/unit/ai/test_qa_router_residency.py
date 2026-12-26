@@ -63,18 +63,19 @@ class TestV3QAGrounding(unittest.TestCase):
         self.assertEqual(cited, ["ev_0"])
         self.assertLess(len(cited), len(ev))
 
-    def test_selective_citations_visual_fallback_picks_only_primary(self) -> None:
+    def test_selective_citations_no_unconditional_ev0_fallback_multi(self) -> None:
         ev = [EvidenceItem(evidence_id=f"ev_{i}", source_image_id=f"a{i}", media_type="image") for i in range(4)]
-        cited = select_grounded_citations("màu xanh", "Áo màu gì?", ev)
-        self.assertEqual(cited, ["ev_0"])
+        self.assertEqual(select_grounded_citations("màu xanh", "Áo màu gì?", ev), [])
+        self.assertEqual(select_grounded_citations("màu xanh", "Áo màu gì?", ev[:1]), ["ev_0"])
+        self.assertEqual(select_grounded_citations("màu xanh", "Áo màu gì?", ev, allow_visual_fallback=True), ["ev_0"])
 
     def test_multimodal_context_and_prompt_include_asr_bbox_timestamps(self) -> None:
         ev = self._sample_evidence()
         ctx = build_multimodal_qa_context(ev)
         self.assertIn("bbox=[0.10,0.20,0.80,0.70]", ctx)
         self.assertIn("t=12000..18000ms", ctx)
-        self.assertIn("ASR: Người phát biểu nói về thời tiết Hà Nội", ctx)
-        self.assertIn("Audio: applause", ctx)
+        self.assertIn("ASR_transcript: Người phát biểu nói về thời tiết Hà Nội", ctx)
+        self.assertIn("Acoustic_events: applause", ctx)
         prompt = build_grounded_qa_prompt("Doanh thu?", ev)
         self.assertIn("ev_0", prompt)
         self.assertIn("Doanh thu?", prompt)

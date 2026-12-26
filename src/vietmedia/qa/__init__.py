@@ -5,6 +5,7 @@ from .contracts import (
     EvidenceItem,
     QAClaim,
     QAResponse,
+    build_direct_multimodal_prompt,
     build_grounded_qa_prompt,
     parse_structured_qa_output,
     validate_citations,
@@ -15,6 +16,8 @@ from .grounding_context import (
     compute_question_aware_allocation_weights,
     format_evidence_line,
     select_grounded_citations,
+    select_relevant_ocr_context,
+    verify_citation_support,
 )
 from .pipeline import run_qa_c0, run_qa_c1, run_qa_s
 from .preprocessing import (
@@ -56,6 +59,7 @@ __all__ = [
     "VisionGridSpec",
     "allocate_dynamic_image_sizes",
     "build_answer_verification_prompt",
+    "build_direct_multimodal_prompt",
     "build_grounded_qa_prompt",
     "build_multimodal_qa_context",
     "build_ocr_bm25_index",
@@ -82,6 +86,8 @@ __all__ = [
     "run_qa_s",
     "select_evidence_adaptive",
     "select_grounded_citations",
+    "select_relevant_ocr_context",
     "validate_citations",
+    "verify_citation_support",
     "wrap_direct_answer_as_grounded_response",
 ]

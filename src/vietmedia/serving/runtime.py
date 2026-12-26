@@ -227,6 +227,10 @@ class AIRuntime:
         offered_at: float | None = None,
         total_pixel_budget: int | None = None,
         return_logprobs: bool = False,
+        include_evidence_context: bool = False,
+        allocation_weights: list[float] | None = None,
+        use_selective_citations: bool = False,
+        allow_visual_fallback: bool = False,
     ) -> QAResponse:
         return dispatch_answer_qa(
             self,
@@ -239,6 +243,10 @@ class AIRuntime:
             offered_at=offered_at,
             total_pixel_budget=total_pixel_budget,
             return_logprobs=return_logprobs,
+            include_evidence_context=include_evidence_context,
+            allocation_weights=allocation_weights,
+            use_selective_citations=use_selective_citations,
+            allow_visual_fallback=allow_visual_fallback,
         )
 
     def verify_evidence_labels(

@@ -188,6 +188,7 @@ class QARequest(BaseModel):
 class CitationOut(BaseModel):
     evidence_id: str
     asset_id: str
+    asset_version_id: str | None = None
     filename: str
     kind: str
     media_type: str | None = None
@@ -195,6 +196,7 @@ class CitationOut(BaseModel):
     start_ms: int | None = None
     end_ms: int | None = None
     bbox: list[float] | None = None
+    audio_events: list[str] | None = None
 
 
 class QAResponseOut(BaseModel):

@@ -27,6 +27,8 @@ class EvidenceItem:
     bbox: tuple[float, float, float, float] | None = None
     segment_id: str | None = None
     unit_key: str | None = None
+    asset_version_id: str | None = None
+    is_untrusted_text: bool = True
 
 
 @dataclass(frozen=True)

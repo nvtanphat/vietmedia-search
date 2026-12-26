@@ -37,6 +37,43 @@ def _shot_units(
     return out
 
 
+def _keyframe_end_ms(idx: int, keyframes: list[Any], duration_ms: int) -> int:
+    cur_ms = int(keyframes[idx].timestamp_ms)
+    if idx + 1 < len(keyframes):
+        return max(cur_ms + 1, int(keyframes[idx + 1].timestamp_ms))
+    return max(cur_ms + 1, int(duration_ms))
+
+
+def _coverage_metadata(hier: Any) -> dict[str, Any]:
+    cov = hier.coverage
+    if cov is None:
+        return {}
+    return {
+        "decoded_duration_ms": cov.decoded_duration_ms,
+        "coverage_ratio": cov.coverage_ratio,
+        "is_complete": cov.is_complete,
+        "unprocessed_ranges_ms": cov.unprocessed_ranges_ms,
+        "sampling_strategy": cov.sampling_strategy,
+    }
+
+
+def _build_keyframe_units(
+    keyframes: list[Any], kf_vecs: np.ndarray, thumb_key: str, final_dur: int
+) -> list[PreparedSegmentUnit]:
+    return [
+        PreparedSegmentUnit(
+            unit_key=kf.unit_key,
+            kind="keyframe",
+            start_ms=kf.timestamp_ms,
+            end_ms=_keyframe_end_ms(idx, keyframes, final_dur),
+            parent_unit_key=kf.shot_unit_key,
+            thumbnail_key=thumb_key,
+            vectors={QdrantStore.VECTOR_NAME_VISUAL: np.asarray(kf_vecs[idx], dtype=np.float32)},
+        )
+        for idx, kf in enumerate(keyframes)
+    ]
+
+
 def build_hierarchical_video_units(
     runtime: Any,
     asset_id: str,
@@ -46,32 +83,29 @@ def build_hierarchical_video_units(
     global_pts: list[int],
     dur_ms: int,
 ) -> list[PreparedSegmentUnit]:
-    """Emit global clip + lossless shot + keyframe PreparedSegmentUnits for V3 video indexing."""
-    hier = build_video_hierarchy(raw_path, asset_id, global_num_frames=runtime.lock_spec.retrieval.num_video_frames)
+    """Emit full-coverage global clip + shot + uniform/motion keyframe PreparedSegmentUnits."""
+    hier = build_video_hierarchy(
+        raw_path,
+        asset_id,
+        max_scan_frames=None,
+        dedup_delta=0.0,
+        uniform_stride_s=2.0,
+        global_num_frames=runtime.lock_spec.retrieval.num_video_frames,
+    )
     kf_imgs = [kf.image for kf in hier.keyframes]
     kf_vecs = runtime.encode_pil_images(kf_imgs) if kf_imgs else np.zeros((0, global_vec.size), dtype=np.float32)
+    final_dur = max(1, dur_ms or hier.duration_ms)
     root = PreparedSegmentUnit(
         unit_key="global",
         kind="clip",
         start_ms=0,
-        end_ms=max(1, dur_ms or hier.duration_ms),
+        end_ms=final_dur,
         thumbnail_key=thumb_key,
-        metadata={"frame_pts_ms": global_pts},
+        metadata={"frame_pts_ms": global_pts, **_coverage_metadata(hier)},
         vectors={QdrantStore.VECTOR_NAME_VISUAL: global_vec},
     )
     shots = _shot_units(hier.shots, hier.keyframes, kf_vecs, thumb_key, global_vec)
-    kfs = [
-        PreparedSegmentUnit(
-            unit_key=kf.unit_key,
-            kind="keyframe",
-            start_ms=kf.timestamp_ms,
-            end_ms=kf.timestamp_ms + 1000,
-            parent_unit_key=kf.shot_unit_key,
-            thumbnail_key=thumb_key,
-            vectors={QdrantStore.VECTOR_NAME_VISUAL: np.asarray(kf_vecs[idx], dtype=np.float32)},
-        )
-        for idx, kf in enumerate(hier.keyframes)
-    ]
+    kfs = _build_keyframe_units(hier.keyframes, kf_vecs, thumb_key, final_dur)
     return [root, *shots, *kfs]
 
 

@@ -1,0 +1,115 @@
+"""Typed multi-frame video, region crop, and OCR/ASR/CLAP artifact loaders for grounded QA."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from apps.api.db import Artifact, Segment
+from src.vietmedia.retrieval import sample_uniform_frames_with_timestamps
+
+
+def _append_artifact_text(
+    mod: str, txt: Any, ocr_parts: list[str], asr_parts: list[str], audio_labels: list[str]
+) -> None:
+    clean = str(txt or "").strip()
+    if not clean:
+        return
+    if mod == "ocr":
+        ocr_parts.append(clean)
+    elif mod in ("asr", "transcript"):
+        asr_parts.append(clean)
+    else:
+        audio_labels.extend(lbl.strip() for lbl in clean.split(",") if lbl.strip())
+
+
+def load_segment_multimodal_texts(db: Session, seg: Segment | None) -> tuple[str | None, str | None, tuple[str, ...]]:
+    """Load OCR spans, ASR transcripts, and CLAP acoustic event labels pinned to a segment."""
+    if seg is None:
+        return None, None, ()
+    stmt = select(Artifact.modality, Artifact.text_content).where(
+        Artifact.segment_id == seg.id,
+        Artifact.modality.in_(("ocr", "asr", "transcript", "audio_events", "clap")),
+        Artifact.text_content.is_not(None),
+    )
+    ocr_parts: list[str] = []
+    asr_parts: list[str] = []
+    audio_labels: list[str] = []
+    for mod, txt in db.execute(stmt).all():
+        _append_artifact_text(mod, txt, ocr_parts, asr_parts, audio_labels)
+    return (" | ".join(ocr_parts) or None), (" | ".join(asr_parts) or None), tuple(dict.fromkeys(audio_labels))
+
+
+def crop_region_if_present(pil_img: Any, bbox: list[float] | None) -> Any:
+    """Crop normalized [x1, y1, x2, y2] region safely when present."""
+    if not bbox or len(bbox) != 4:
+        return pil_img
+    w, h = pil_img.size
+    x1, y1, x2, y2 = (max(0.0, min(1.0, float(v))) for v in bbox)
+    if x2 <= x1 or y2 <= y1:
+        return pil_img
+    return pil_img.crop(
+        (int(x1 * w), int(y1 * h), max(int(x1 * w) + 1, int(x2 * w)), max(int(y1 * h) + 1, int(y2 * h)))
+    )
+
+
+def _read_video_frame_at_ms(local_path: Path, target_ms: int) -> tuple[Any, int] | None:
+    import cv2
+    from PIL import Image
+
+    cap = cv2.VideoCapture(str(local_path))
+    if not cap.isOpened():
+        return None
+    try:
+        cap.set(cv2.CAP_PROP_POS_MSEC, float(max(0, target_ms)))
+        ok, bgr = cap.read()
+        if not ok:
+            return None
+        actual_ms = max(0, int(round(float(cap.get(cv2.CAP_PROP_POS_MSEC) or target_ms))))
+        return Image.fromarray(cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)), actual_ms
+    finally:
+        cap.release()
+
+
+def _sample_single_midpoint(local_path: Path, start_ms: int, span_end: int) -> list[tuple[Any, int]]:
+    seeked = _read_video_frame_at_ms(local_path, (start_ms + span_end) // 2)
+    if seeked is not None:
+        return [seeked]
+    frames, pts = sample_uniform_frames_with_timestamps(local_path, num_frames=1)
+    return [(frames[0], pts[0] if pts else start_ms)]
+
+
+def _sample_span_frames(local_path: Path, start_ms: int, span_end: int, count: int) -> list[tuple[Any, int]]:
+    targets = [start_ms + int(round((i + 0.5) * (span_end - start_ms) / count)) for i in range(count)]
+    out: list[tuple[Any, int]] = []
+    seen_ts: set[int] = set()
+    for t_ms in targets:
+        seeked = _read_video_frame_at_ms(local_path, t_ms)
+        if seeked is not None and seeked[1] not in seen_ts:
+            out.append(seeked)
+            seen_ts.add(seeked[1])
+    if out:
+        return out
+    frames, pts = sample_uniform_frames_with_timestamps(local_path, num_frames=min(count, 4))
+    return list(zip(frames, pts, strict=True))
+
+
+def sample_video_segment_frames(
+    local_path: Path,
+    start_ms: int | None,
+    end_ms: int | None,
+    *,
+    num_frames: int = 4,
+) -> list[tuple[Any, int]]:
+    """Sample chronologically ordered frames with real PTS timestamps inside a located segment."""
+    count = max(1, min(int(num_frames), 8))
+    if start_ms is None:
+        frames, pts = sample_uniform_frames_with_timestamps(local_path, num_frames=count)
+        return list(zip(frames, pts, strict=True))
+    span_end = end_ms if (end_ms is not None and end_ms > start_ms) else start_ms
+    if count == 1 or span_end <= start_ms:
+        return _sample_single_midpoint(local_path, start_ms, span_end)
+    return _sample_span_frames(local_path, start_ms, span_end, count)

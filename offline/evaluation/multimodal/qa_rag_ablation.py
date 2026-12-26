@@ -1,194 +1,193 @@
-"""GATE V3-5 end-to-end Qwen3-VL inference benchmark: V2.1 baseline vs V3 candidate on dev_60."""
+"""V3.1 Q0/Q1/Q2 Grounded Multimodal QA & End-to-End Image RAG benchmark."""
 
 from __future__ import annotations
 
-import json
 import time
 from pathlib import Path
 from typing import Any
 
-import numpy as np
-
-from offline.evaluation.multimodal.common import paired_bootstrap_ci, peak_vram_mb, sha256_file, write_v3_report
-from offline.evaluation.qa_metrics import (
-    compute_anls,
-    compute_exact_match,
-    compute_paper_anls,
-    compute_token_f1,
+from offline.evaluation.multimodal.common import peak_vram_mb, write_v3_report
+from offline.evaluation.multimodal.qa_scoring import (
+    compute_ci_block,
+    load_eval_rows,
+    load_media_list,
+    load_ocr_texts,
+    score_prediction,
+    summarize_qa_rows,
+    write_preds_jsonl,
 )
 from src.vietmedia.config import ReleaseLock
 from src.vietmedia.grounding import EvidenceItem
-from src.vietmedia.qa import Qwen3VLAdapter, compute_question_aware_allocation_weights
+from src.vietmedia.qa import Qwen3VLAdapter, build_ocr_bm25_index, compute_question_aware_allocation_weights
+
+_VARIANTS = ("Q0", "Q1", "Q2")
 
 
-def _load_eval_rows(eval_jsonl: Path, limit: int | None) -> list[dict[str, Any]]:
-    rows = [json.loads(line) for line in eval_jsonl.read_text(encoding="utf-8").splitlines() if line.strip()]
-    return rows[:limit] if limit is not None else rows
+def _infer_row(
+    adapter: Qwen3VLAdapter, q: str, imgs: list[Any], evs: list[EvidenceItem], variant: str, qa_mode: str
+) -> Any:
+    weights = compute_question_aware_allocation_weights(q, evs, use_rank_decay=False) if variant != "Q0" else None
+    return adapter.answer(
+        q,
+        imgs,
+        evs,
+        qa_mode=qa_mode,
+        allocation_weights=weights,
+        include_evidence_context=(variant != "Q0"),
+        use_selective_citations=(variant == "Q2"),
+        allow_visual_fallback=False,
+    )
 
 
-def _load_row_media(row: dict[str, Any], image_root: Path) -> tuple[list[Any], list[EvidenceItem]]:
-    from PIL import Image
-
-    imgs, evs = [], []
-    for idx, rel in enumerate(list(row.get("image_paths") or [])):
-        fp = image_root / str(rel)
-        if not fp.is_file():
-            fp = image_root / "images" / Path(str(rel)).name
-        if not fp.is_file():
-            raise FileNotFoundError(f"Missing eval image {rel!r} under {image_root}")
-        imgs.append(Image.open(fp).convert("RGB"))
-        evs.append(EvidenceItem(evidence_id=f"ev_{idx}", source_image_id=Path(str(rel)).name, media_type="image"))
-    return imgs, evs
-
-
-def _score_prediction(row: dict[str, Any], resp: Any, gt: str, supplied_ids: set[str]) -> dict[str, Any]:
-    pred = str(resp.answer_vi or "")
-    cited = list(resp.cited_evidence_ids or [])
-    ref_valid = 1.0 if all(c in supplied_ids for c in cited) else 0.0
-    return {
-        "question_id": str(row.get("question_id") or ""),
-        "kind": str(row.get("kind") or "single"),
-        "question": str(row.get("question") or ""),
-        "ground_truth": gt,
-        "prediction": pred,
-        "status": resp.status,
-        "anls": compute_anls(pred, gt),
-        "paper_anls": compute_paper_anls(pred, gt),
-        "token_f1": compute_token_f1(pred, gt),
-        "em": compute_exact_match(pred, gt),
-        "citation_count": len(cited),
-        "supplied_count": len(supplied_ids),
-        "citation_ref_valid": ref_valid,
-        "citation_completeness": round(len(cited) / max(1, len(supplied_ids)), 4),
-        "latency_ms": round(float(resp.latency_ms), 2),
-        "cited_ids": cited,
-    }
+def _run_oracle_variant(
+    adapter: Qwen3VLAdapter, rows: list[dict[str, Any]], image_root: Path, ocr_map: dict[str, str], variant: str
+) -> list[dict[str, Any]]:
+    return [
+        score_prediction(
+            row,
+            _infer_row(adapter, str(row.get("question") or ""), *media, variant, "QA-S"),
+            str(row.get("answer") or ""),
+            media[1],
+        )
+        for row in rows
+        if (media := load_media_list(list(row.get("image_paths") or []), image_root, ocr_map))
+    ]
 
 
-def _summarize_rows(rows: list[dict[str, Any]]) -> dict[str, Any]:
-    def _mean(key: str, subset: list[dict[str, Any]]) -> float:
-        return round(float(np.mean([float(r[key]) for r in subset])), 6) if subset else 0.0
-
-    single = [r for r in rows if r["kind"] == "single"]
-    multi = [r for r in rows if r["kind"] == "multi"]
-    lats = [float(r["latency_ms"]) for r in rows]
-    return {
-        "n_total": len(rows),
-        "n_single": len(single),
-        "n_multi": len(multi),
-        "ANLS": _mean("anls", rows),
-        "paper_ANLS": _mean("paper_anls", rows),
-        "Token_F1": _mean("token_f1", rows),
-        "EM": _mean("em", rows),
-        "single_ANLS": _mean("anls", single),
-        "multi_ANLS": _mean("anls", multi),
-        "citation_reference_validity": _mean("citation_ref_valid", rows),
-        "avg_citations": _mean("citation_count", rows),
-        "avg_citation_completeness": _mean("citation_completeness", rows),
-        "source_correctness": "not_evaluated_oracle_input",
-        "semantic_claim_support_status": "unannotated_not_evaluated",
-        "latency_p50_ms": round(float(np.percentile(lats, 50)), 2) if lats else 0.0,
-        "latency_p95_ms": round(float(np.percentile(lats, 95)), 2) if lats else 0.0,
-    }
-
-
-def _run_variant(
+def _run_rag_variant(
     adapter: Qwen3VLAdapter,
     rows: list[dict[str, Any]],
     image_root: Path,
-    *,
-    use_v3: bool,
+    ocr_map: dict[str, str],
+    bm25_idx: Any,
+    variant: str,
+    top_k: int = 3,
 ) -> list[dict[str, Any]]:
     preds: list[dict[str, Any]] = []
+    qa_mode = "QA-C0" if variant == "Q0" else "QA-C1"
     for row in rows:
-        q = str(row.get("question") or "")
-        gt = str(row.get("answer") or "")
-        imgs, evs = _load_row_media(row, image_root)
-        weights = compute_question_aware_allocation_weights(q, evs) if use_v3 else None
-        resp = adapter.answer(
-            q,
-            imgs,
-            evs,
-            qa_mode="QA-S",
-            allocation_weights=weights,
-            use_selective_citations=use_v3,
+        q, gt = str(row.get("question") or ""), str(row.get("answer") or "")
+        gt_srcs = {Path(str(p)).name for p in (row.get("image_paths") or [])}
+        ranked = [d for d, _s in bm25_idx.search(q, top_k=max(5, top_k))]
+        imgs, evs = load_media_list(ranked[:top_k], image_root, ocr_map)
+        resp = _infer_row(adapter, q, imgs, evs, variant, qa_mode)
+        preds.append(
+            score_prediction(row, resp, gt, evs, gt_sources=gt_srcs, retrieved_ids=[Path(d).name for d in ranked])
         )
-        preds.append(_score_prediction(row, resp, gt, {e.evidence_id for e in evs}))
     return preds
 
 
-def _write_preds_jsonl(out_dir: Path, name: str, preds: list[dict[str, Any]]) -> str:
-    p = out_dir / name
-    p.write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in preds) + "\n", encoding="utf-8")
-    return sha256_file(p)
-
-
-def _execute_pair(
-    lock: ReleaseLock, base_dir: Path, rows: list[dict[str, Any]], img_dir: Path, torch_mod: Any
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, Any], dict[str, float]]:
+def _execute_qa_variants(
+    lock: ReleaseLock,
+    base_dir: Path,
+    rows: list[dict[str, Any]],
+    img_dir: Path,
+    ocr_map: dict[str, str],
+    bm25_idx: Any,
+    variants: tuple[str, ...],
+    tag: str,
+    out_dir: Path,
+    rag_top_k: int,
+    torch_mod: Any,
+) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any], dict[str, str], dict[str, Any], dict[str, float]]:
     if torch_mod.cuda.is_available():
         torch_mod.cuda.reset_peak_memory_stats()
     adapter = Qwen3VLAdapter(lock.qa)
     adapter.load(base_dir=base_dir)
+    o_res, r_res, o_preds, r_preds, shas = {}, {}, {}, {}, {}
     try:
-        base_preds = _run_variant(adapter, rows, img_dir, use_v3=False)
-        v3_preds = _run_variant(adapter, rows, img_dir, use_v3=True)
+        for v in variants:
+            op = _run_oracle_variant(adapter, rows, img_dir, ocr_map, v)
+            o_preds[v], o_res[v] = op, summarize_qa_rows(op)
+            shas[f"oracle_{v}"] = write_preds_jsonl(out_dir, f"v31_qa_{tag}_oracle_{v}.jsonl", op)
+            if bm25_idx is not None:
+                rp = _run_rag_variant(adapter, rows, img_dir, ocr_map, bm25_idx, v, top_k=rag_top_k)
+                r_preds[v], r_res[v] = rp, summarize_qa_rows(rp, has_retrieval=True)
+                shas[f"rag_{v}"] = write_preds_jsonl(out_dir, f"v31_qa_{tag}_rag_{v}.jsonl", rp)
         meta = {"adapter_active": adapter.adapter_active, "adapter_sha256": adapter.loaded_adapter_sha256}
-        return base_preds, v3_preds, meta, peak_vram_mb(torch_mod)
+        return o_res, r_res, compute_ci_block(o_preds, r_preds), shas, meta, peak_vram_mb(torch_mod)
     finally:
         adapter.unload()
 
 
-def _assemble_qa_payload(
+def _build_qa_report_payload(
+    tag: str,
     eval_jsonl: Path,
-    out_dir: Path,
-    base_preds: list[dict[str, Any]],
-    v3_preds: list[dict[str, Any]],
+    ocr_cache_path: Path | None,
     meta: dict[str, Any],
+    o_res: dict[str, Any],
+    r_res: dict[str, Any],
+    cis: dict[str, Any],
+    shas: dict[str, str],
     vram: dict[str, float],
     elapsed_s: float,
 ) -> dict[str, Any]:
     return {
-        "gate": "V3-5",
+        "gate": "V3.1-QA",
         "status": "ok",
-        "eval_dataset": str(eval_jsonl.name),
+        "tag": tag,
+        "eval_dataset": eval_jsonl.name,
+        "ocr_cache_used": ocr_cache_path.name if ocr_cache_path and ocr_cache_path.is_file() else None,
         "adapter": meta,
-        "before_v21_baseline": _summarize_rows(base_preds),
-        "after_v3_candidate": _summarize_rows(v3_preds),
-        "paired_ci_anls_v3_minus_v21": paired_bootstrap_ci(
-            [float(r["anls"]) for r in base_preds], [float(r["anls"]) for r in v3_preds]
-        ),
-        "predictions_sha256": {
-            "baseline": _write_preds_jsonl(out_dir, "v3_qa_baseline_preds.jsonl", base_preds),
-            "v3_candidate": _write_preds_jsonl(out_dir, "v3_qa_candidate_preds.jsonl", v3_preds),
-        },
+        "oracle_qa": o_res,
+        "end_to_end_rag": r_res,
+        "paired_bootstrap_ci": cis,
+        "predictions_sha256": shas,
         "peak_vram": vram,
         "elapsed_s": round(elapsed_s, 2),
     }
 
 
-def run_v3_qa_rag_ablation(
-    lock_path: Path,
-    base_dir: Path,
-    out_dir: Path,
-    eval_jsonl: Path | None = None,
-    *,
-    image_root: Path | None = None,
-    max_samples: int | None = None,
-) -> dict[str, Any]:
-    """Run real end-to-end Qwen3-VL inference comparing V2.1 baseline vs V3 candidate."""
-    import torch
-
-    t0 = time.perf_counter()
-    if eval_jsonl is None or not eval_jsonl.is_file():
-        payload = {"gate": "V3-5", "status": "blocked_missing_eval_jsonl", "elapsed_s": 0.0}
-        write_v3_report(out_dir, "v3_qa_rag_ablation.json", payload)
-        return payload
+def _prepare_qa_context(
+    lock_path: Path, base_dir: Path, out_dir: Path, eval_jsonl: Path, opts: dict[str, Any]
+) -> tuple[ReleaseLock, Path, dict[str, str], Any]:
+    image_root: Path | None = opts.get("image_root")
     img_dir = image_root if (image_root is not None and image_root.is_dir()) else eval_jsonl.parent
+    raw_ocr, ocr_map = load_ocr_texts(opts.get("ocr_cache_path"))
+    bm25_idx = build_ocr_bm25_index(raw_ocr) if (opts.get("run_rag", True) and raw_ocr) else None
     lock = ReleaseLock.from_file(lock_path)
     lock.validate(require_locked=True, verify_adapter_files=True, base_dir=base_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    b_p, v_p, meta, vram = _execute_pair(lock, base_dir, _load_eval_rows(eval_jsonl, max_samples), img_dir, torch)
-    payload = _assemble_qa_payload(eval_jsonl, out_dir, b_p, v_p, meta, vram, time.perf_counter() - t0)
-    write_v3_report(out_dir, "v3_qa_rag_ablation.json", payload)
+    return lock, img_dir, ocr_map, bm25_idx
+
+
+def run_v3_qa_rag_ablation(
+    lock_path: Path, base_dir: Path, out_dir: Path, eval_jsonl: Path | None = None, **opts: Any
+) -> dict[str, Any]:
+    """Run isolated Q0/Q1/Q2 Oracle QA and End-to-End OCR-BM25 RAG benchmarks on locked Qwen3-VL."""
+    import torch
+
+    t0, tag = time.perf_counter(), str(opts.get("tag", "dev60"))
+    if eval_jsonl is None or not eval_jsonl.is_file():
+        payload = {"gate": "V3.1-QA", "status": "blocked_missing_eval_jsonl", "elapsed_s": 0.0}
+        write_v3_report(out_dir, f"v31_qa_{tag}.json", payload)
+        return payload
+    lock, img_dir, ocr_map, bm25_idx = _prepare_qa_context(lock_path, base_dir, out_dir, eval_jsonl, opts)
+    rows = load_eval_rows(eval_jsonl, opts.get("max_samples"))
+    res = _execute_qa_variants(
+        lock,
+        base_dir,
+        rows,
+        img_dir,
+        ocr_map,
+        bm25_idx,
+        opts.get("variants", _VARIANTS),
+        tag,
+        out_dir,
+        int(opts.get("rag_top_k", 3)),
+        torch,
+    )
+    payload = _build_qa_report_payload(
+        tag,
+        eval_jsonl,
+        opts.get("ocr_cache_path"),
+        res[4],
+        res[0],
+        res[1],
+        res[2],
+        res[3],
+        res[5],
+        time.perf_counter() - t0,
+    )
+    write_v3_report(out_dir, f"v31_qa_{tag}.json", payload)
     return payload

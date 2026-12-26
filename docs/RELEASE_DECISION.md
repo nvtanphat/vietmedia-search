@@ -9,7 +9,7 @@ The production default remains locked release **`2.1.0`** (`configs/releases/rel
 
 ## Promotion Matrix
 
-Full benchmark details and SHA-256 checksums are recorded in [MULTIMODAL_BENCHMARKS.md](MULTIMODAL_BENCHMARKS.md) and [EVALUATION.md](EVALUATION.md).
+Full benchmark details and SHA-256 checksums are recorded in [MULTIMODAL_BENCHMARKS.md](MULTIMODAL_BENCHMARKS.md) and [EVALUATION.md](EVALUATION.md). V3.1 Video Retrieval and Grounded Multimodal QA results are recorded in [V3.1_OPTIMIZATION_REPORT.md](V3.1_OPTIMIZATION_REPORT.md).
 
 | Capability | Empirical Result | Status | Decision |
 |---|---|---|---|

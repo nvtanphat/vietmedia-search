@@ -2,7 +2,7 @@
 
 Empirical evaluation of the opt-in multimodal extensions executed on a single **Google Colab Tesla T4** (`14,912.69 MB` VRAM, PyTorch `2.14.1+cu130`, CUDA `13.0`) using the canonical `offline/evaluation/multimodal/` and `src/vietmedia/` modules and the locked `2.1.0` release bundle (`ba3d0cee...`, `7a76c467...`). Zero fine-tuning was performed and no acceptance thresholds were relaxed.
 
-Baseline `2.1.0` reference metrics are documented in [EVALUATION.md](EVALUATION.md). Per-capability promotion decisions are summarized in [RELEASE_DECISION.md](RELEASE_DECISION.md).
+Baseline `2.1.0` reference metrics are documented in [EVALUATION.md](EVALUATION.md). Per-capability promotion decisions are summarized in [RELEASE_DECISION.md](RELEASE_DECISION.md). The follow-up V3.1 Video Retrieval & Grounded QA fixes (stratified 25-video `TACoS`, locked `MSVD-Vi 175/875`, `Q0`/`Q1` QA ablations, and audio-only/multi-frame E2E) are reported in [V3.1_OPTIMIZATION_REPORT.md](V3.1_OPTIMIZATION_REPORT.md).
 
 ## 1. Image Region & Image-to-Image Retrieval (`v3_image_ablation.json`)
 

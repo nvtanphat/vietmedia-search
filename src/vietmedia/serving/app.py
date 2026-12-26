@@ -13,7 +13,7 @@ from contextlib import asynccontextmanager
 from typing import Any
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response, status
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from src.vietmedia.grounding import EvidenceItem
 from src.vietmedia.serving.runtime import (
@@ -32,12 +32,40 @@ class EmbedImagesRequest(BaseModel):
     images_b64: list[str] = Field(min_length=1, max_length=16)
 
 
+class EvidenceItemPayload(BaseModel):
+    evidence_id: str = Field(min_length=1, max_length=64)
+    source_image_id: str = Field(min_length=1, max_length=128)
+    media_type: str = Field(default="image", max_length=32)
+    timestamp_ms: int | None = None
+    end_timestamp_ms: int | None = None
+    ocr_text: str | None = Field(default=None, max_length=4000)
+    asr_text: str | None = Field(default=None, max_length=4000)
+    audio_events: list[str] = Field(default_factory=list, max_length=16)
+    bbox: list[float] | None = Field(default=None, min_length=4, max_length=4)
+    segment_id: str | None = None
+    unit_key: str | None = None
+    asset_version_id: str | None = None
+
+
 class InternalQARequest(BaseModel):
     question_vi: str = Field(min_length=1, max_length=1000)
-    images_b64: list[str] = Field(min_length=1, max_length=4)
-    evidence: list[dict[str, str]] = Field(min_length=1, max_length=4)
+    images_b64: list[str] = Field(default_factory=list, max_length=8)
+    evidence: list[EvidenceItemPayload] = Field(min_length=1, max_length=8)
     qa_mode: str = Field(default="QA-S", pattern="^(QA-S|QA-C0|QA-C1)$")
     return_logprobs: bool = False
+    include_evidence_context: bool = False
+    allocation_weights: list[float] | None = None
+    use_selective_citations: bool = False
+    allow_visual_fallback: bool = False
+
+    @model_validator(mode="after")
+    def _require_visual_or_text_evidence(self) -> InternalQARequest:
+        has_text = any(
+            bool((e.ocr_text or "").strip() or (e.asr_text or "").strip() or e.audio_events) for e in self.evidence
+        )
+        if not self.images_b64 and not has_text:
+            raise ValueError("Provide at least one image or non-empty OCR/ASR/audio evidence")
+        return self
 
 
 class InternalSelectiveRequest(BaseModel):
@@ -106,16 +134,27 @@ def _register_health_routes(app: FastAPI) -> None:
         return out
 
 
+def _to_evidence_item(e: EvidenceItemPayload) -> EvidenceItem:
+    bbox_tuple = (e.bbox[0], e.bbox[1], e.bbox[2], e.bbox[3]) if e.bbox and len(e.bbox) == 4 else None
+    return EvidenceItem(
+        evidence_id=e.evidence_id,
+        source_image_id=e.source_image_id,
+        media_type=e.media_type,
+        timestamp_ms=e.timestamp_ms,
+        end_timestamp_ms=e.end_timestamp_ms,
+        ocr_text=e.ocr_text,
+        asr_text=e.asr_text,
+        audio_events=tuple(e.audio_events),
+        bbox=bbox_tuple,
+        segment_id=e.segment_id,
+        unit_key=e.unit_key,
+        asset_version_id=e.asset_version_id,
+    )
+
+
 def _handle_internal_qa(rt: Any, body: InternalQARequest) -> dict[str, Any]:
-    imgs = _decode_b64_images(body.images_b64)
-    ev = [
-        EvidenceItem(
-            evidence_id=e["evidence_id"],
-            source_image_id=e["source_image_id"],
-            media_type=e.get("media_type", "image"),
-        )
-        for e in body.evidence
-    ]
+    imgs = _decode_b64_images(body.images_b64) if body.images_b64 else []
+    ev = [_to_evidence_item(e) for e in body.evidence]
     # Do NOT treat arbitrary caller-supplied evidence as ground-truth relevant sources.
     resp = rt.answer_qa(
         question_vi=body.question_vi,
@@ -124,6 +163,10 @@ def _handle_internal_qa(rt: Any, body: InternalQARequest) -> dict[str, Any]:
         qa_mode=body.qa_mode,
         annotated_relevant_sources=None,
         return_logprobs=body.return_logprobs,
+        include_evidence_context=body.include_evidence_context,
+        allocation_weights=body.allocation_weights,
+        use_selective_citations=body.use_selective_citations,
+        allow_visual_fallback=body.allow_visual_fallback,
     )
     return {
         "status": resp.status,

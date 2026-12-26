@@ -22,7 +22,7 @@ def _preprocess_for_grid(
     if not images:
         return []
     budget = total_pixel_budget if total_pixel_budget is not None else config.total_pixel_budget
-    return preprocess_qa_images(
+    processed: list[Any] = preprocess_qa_images(
         images,
         dynamic_resolution=config.dynamic_resolution,
         max_image_side=config.max_image_side,
@@ -32,6 +32,19 @@ def _preprocess_for_grid(
         patch_multiple=grid_spec.spatial_factor,
         weights=allocation_weights,
     )
+    return processed
+
+
+def _build_user_content(
+    prompt: str, processed_images: list[Any], image_labels: list[str] | None = None
+) -> list[dict[str, Any]]:
+    content: list[dict[str, Any]] = []
+    for idx, img in enumerate(processed_images):
+        if image_labels and idx < len(image_labels) and image_labels[idx]:
+            content.append({"type": "text", "text": image_labels[idx]})
+        content.append({"type": "image", "image": img})
+    content.append({"type": "text", "text": prompt})
+    return content
 
 
 def prepare_chat_inputs(
@@ -43,11 +56,11 @@ def prepare_chat_inputs(
     *,
     total_pixel_budget: int | None = None,
     allocation_weights: list[float] | None = None,
+    image_labels: list[str] | None = None,
 ) -> tuple[dict[str, Any], list[Any], int, int, int]:
-    """Preprocess images on true grid factor and run processor tokenization on CPU."""
+    """Preprocess images on true grid factor (or text-only for audio QA) and tokenize on CPU."""
     processed_images = _preprocess_for_grid(config, grid_spec, images, total_pixel_budget, allocation_weights)
-    content: list[dict[str, Any]] = [{"type": "image", "image": img} for img in processed_images]
-    content.append({"type": "text", "text": prompt})
+    content = _build_user_content(prompt, processed_images, image_labels=image_labels)
     inputs = processor.apply_chat_template(
         [{"role": "user", "content": content}],
         tokenize=True,
@@ -121,6 +134,135 @@ def estimate_tokens(
         "total_pixels": tot_px,
         "spatial_factor": grid_spec.spatial_factor,
     }
+
+
+def build_image_labels(images: list[Any], evidence: list[Any]) -> list[str] | None:
+    """Emit timestamp or region labels interleaved before frames when temporal/region metadata exists."""
+    if not images or len(images) != len(evidence):
+        return None
+    labels: list[str] = []
+    has_meta = False
+    for item in evidence:
+        if item.timestamp_ms is not None:
+            has_meta = True
+            labels.append(f"[{item.evidence_id} @ {item.timestamp_ms / 1000.0:.1f}s]")
+        elif item.media_type == "image_region" and item.bbox is not None:
+            has_meta = True
+            labels.append(f"[{item.evidence_id} region]")
+        else:
+            labels.append(f"[{item.evidence_id}]")
+    return labels if has_meta else None
+
+
+def has_text_proxy_evidence(evidence: list[Any]) -> bool:
+    """Return True if any evidence item carries OCR, ASR, or acoustic event text."""
+    return any(bool((e.ocr_text or "").strip() or (e.asr_text or "").strip() or e.audio_events) for e in evidence)
+
+
+def build_qa_prompt_for_config(
+    config: QAConfig,
+    question_vi: str,
+    evidence: list[Any],
+    *,
+    include_evidence_context: bool,
+    has_images: bool,
+    max_ocr_chars: int,
+    max_asr_chars: int,
+) -> tuple[bool, str]:
+    """Resolve locked Option-C or structured JSON QA prompt for Qwen3VLAdapter."""
+    from .contracts import build_direct_multimodal_prompt, build_grounded_qa_prompt
+
+    if config.response_strategy != "option_c_direct_wrapper":
+        return False, build_grounded_qa_prompt(question_vi, evidence, prompt_version=config.prompt_version)
+    prompt = build_direct_multimodal_prompt(
+        question_vi,
+        evidence,
+        include_evidence_context=include_evidence_context,
+        has_images=has_images,
+        max_ocr_chars=max_ocr_chars,
+        max_asr_chars=max_asr_chars,
+    )
+    return True, prompt
+
+
+def finalize_qa_response(
+    use_option_c: bool,
+    raw_text: str,
+    evidence: list[Any],
+    qa_mode: str,
+    latency_ms: float,
+    annotated_relevant_sources: set[str] | None,
+    question_vi: str,
+    use_selective_citations: bool,
+    allow_visual_fallback: bool,
+) -> Any:
+    """Parse structured JSON or wrap direct answer into QAResponse."""
+    from .contracts import parse_structured_qa_output, wrap_direct_answer_as_grounded_response
+
+    if use_option_c:
+        return wrap_direct_answer_as_grounded_response(
+            raw_text,
+            evidence,
+            qa_mode=qa_mode,
+            latency_ms=latency_ms,
+            annotated_relevant_sources=annotated_relevant_sources,
+            question_vi=question_vi,
+            use_selective_citations=use_selective_citations,
+            allow_visual_fallback=allow_visual_fallback,
+        )
+    return parse_structured_qa_output(
+        raw_text,
+        evidence,
+        qa_mode=qa_mode,
+        latency_ms=latency_ms,
+        annotated_relevant_sources=annotated_relevant_sources,
+    )
+
+
+def _generate_with_prompt(
+    adapter: Any, prompt: str, images: list[Any], evidence: list[Any], opts: dict[str, Any], inc_ctx: bool
+) -> tuple[str, float, dict[str, Any]]:
+    raw, ms, stats = adapter.generate_text(
+        prompt=prompt,
+        images=images,
+        use_adapter=True,
+        cancel_event=opts.get("cancel_event"),
+        total_pixel_budget=opts.get("total_pixel_budget"),
+        allocation_weights=opts.get("allocation_weights"),
+        image_labels=build_image_labels(images, evidence) if inc_ctx else None,
+        return_logprobs=bool(opts.get("return_logprobs", False)),
+    )
+    return str(raw), float(ms), dict(stats)
+
+
+def execute_adapter_answer(
+    adapter: Any, question_vi: str, images: list[Any], evidence: list[Any], qa_mode: str, opts: dict[str, Any]
+) -> Any:
+    """Resolve prompt, run Qwen3-VL generation, and assemble grounded QAResponse."""
+    inc_ctx = bool(opts.get("include_evidence_context", False))
+    use_c, prompt = build_qa_prompt_for_config(
+        adapter.config,
+        question_vi,
+        evidence,
+        include_evidence_context=inc_ctx or (not images),
+        has_images=bool(images),
+        max_ocr_chars=int(opts.get("max_ocr_chars", 600)),
+        max_asr_chars=int(opts.get("max_asr_chars", 600)),
+    )
+    raw, ms, stats = _generate_with_prompt(adapter, prompt, images, evidence, opts, inc_ctx)
+    resp = finalize_qa_response(
+        use_c,
+        raw,
+        evidence,
+        qa_mode,
+        ms,
+        opts.get("annotated_relevant_sources"),
+        question_vi,
+        bool(opts.get("use_selective_citations", False)),
+        bool(opts.get("allow_visual_fallback", False)),
+    )
+    resp.mean_logprob = stats.get("mean_logprob")
+    return resp
 
 
 def extract_trimmed_and_logprob(

@@ -24,6 +24,23 @@ from src.vietmedia.serving.runtime import (
 )
 
 
+def _serialize_evidence_item(e: EvidenceItem) -> dict[str, Any]:
+    return {
+        "evidence_id": e.evidence_id,
+        "source_image_id": e.source_image_id,
+        "media_type": e.media_type,
+        "timestamp_ms": e.timestamp_ms,
+        "end_timestamp_ms": e.end_timestamp_ms,
+        "ocr_text": e.ocr_text,
+        "asr_text": e.asr_text,
+        "audio_events": list(e.audio_events),
+        "bbox": list(e.bbox) if e.bbox is not None else None,
+        "segment_id": e.segment_id,
+        "unit_key": e.unit_key,
+        "asset_version_id": e.asset_version_id,
+    }
+
+
 def _encode_pil_png_b64(img: Any) -> str:
     buf = io.BytesIO()
     img.convert("RGB").save(buf, format="PNG")
@@ -140,16 +157,21 @@ class RemoteAIRuntime:
         qa_mode: str = "QA-S",
         annotated_relevant_sources: set[str] | None = None,
         return_logprobs: bool = False,
+        include_evidence_context: bool = False,
+        allocation_weights: list[float] | None = None,
+        use_selective_citations: bool = False,
+        allow_visual_fallback: bool = False,
     ) -> QAResponse:
         payload = {
             "question_vi": question_vi,
             "images_b64": [_encode_pil_png_b64(im) for im in images],
-            "evidence": [
-                {"evidence_id": e.evidence_id, "source_image_id": e.source_image_id, "media_type": e.media_type}
-                for e in evidence
-            ],
+            "evidence": [_serialize_evidence_item(e) for e in evidence],
             "qa_mode": qa_mode,
             "return_logprobs": bool(return_logprobs),
+            "include_evidence_context": bool(include_evidence_context),
+            "allocation_weights": allocation_weights,
+            "use_selective_citations": bool(use_selective_citations),
+            "allow_visual_fallback": bool(allow_visual_fallback),
         }
         data = self._post("/internal/qa", payload)
         return QAResponse(

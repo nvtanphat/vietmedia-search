@@ -174,7 +174,10 @@ def _run_qa_inference_stage(
             db, store, resolved_assets, runtime.active_generation, Path(td), hit_meta_by_asset=hit_meta
         )
         timings.media_load_ms = (time.perf_counter() - t_media0) * 1000.0
-        if not images:
+        has_text_ev = any(
+            bool((e.ocr_text or "").strip() or (e.asr_text or "").strip() or e.audio_events) for e in evidence
+        )
+        if not evidence or (not images and not has_text_ev):
             return build_insufficient_qa_payload(
                 request_id, qa_mode, _MSG_NO_VALID_IMAGES, model_version, adapter_sha, timings
             )

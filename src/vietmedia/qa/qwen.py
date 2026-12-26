@@ -11,13 +11,15 @@ from typing import Any
 from src.vietmedia.config import QAConfig
 from src.vietmedia.grounding import EvidenceItem
 
-from .contracts import (
-    QAResponse,
-    build_grounded_qa_prompt,
-    parse_structured_qa_output,
-    wrap_direct_answer_as_grounded_response,
+from .contracts import QAResponse, wrap_direct_answer_as_grounded_response
+from .generation import (
+    build_qa_prompt_for_config,
+    estimate_tokens,
+    execute_adapter_answer,
+    extract_trimmed_and_logprob,
+    has_text_proxy_evidence,
+    prepare_chat_inputs,
 )
-from .generation import estimate_tokens, extract_trimmed_and_logprob, prepare_chat_inputs
 from .preprocessing import VisionGridSpec, resolve_vision_grid_spec
 
 DEFAULT_MODEL_ID = "Qwen/Qwen3-VL-8B-Instruct"
@@ -51,7 +53,8 @@ class Qwen3VLAdapter:
                 f"Adapter base_model_id={self.config.adapter.base_model_id!r} != {self.config.model_id!r}"
             )
         try:
-            return self.config.adapter.verify_on_disk(base_dir)
+            verified: Path = self.config.adapter.verify_on_disk(base_dir)
+            return verified
         except (FileNotFoundError, ValueError) as exc:
             raise AdapterVerificationError(str(exc)) from exc
 
@@ -185,6 +188,7 @@ class Qwen3VLAdapter:
         cancel_event: threading.Event | None = None,
         total_pixel_budget: int | None = None,
         allocation_weights: list[float] | None = None,
+        image_labels: list[str] | None = None,
         return_logprobs: bool = False,
     ) -> tuple[str, float, dict[str, Any]]:
         """Run single-loaded Qwen3-VL generation with dynamic grid alignment, cancel, and optional logprob."""
@@ -202,6 +206,7 @@ class Qwen3VLAdapter:
             images,
             total_pixel_budget=total_pixel_budget,
             allocation_weights=allocation_weights,
+            image_labels=image_labels,
         )
         dev_inputs = {k: v.to(self.model.device) if hasattr(v, "to") else v for k, v in inputs.items()}
         ctx = (
@@ -214,39 +219,24 @@ class Qwen3VLAdapter:
             gen_out = self.model.generate(**gen_kwargs)
         return self._decode_with_stats(dev_inputs, gen_out, in_tok, vis_tok, tot_px, return_logprobs, t0, F)
 
-    def _resolve_qa_prompt(self, question_vi: str, evidence: list[EvidenceItem]) -> tuple[bool, str]:
-        use_option_c = self.config.response_strategy == "option_c_direct_wrapper"
-        if use_option_c:
-            return True, f"Trả lời ngắn gọn bằng tiếng Việt dựa trên hình ảnh.\nCâu hỏi: {question_vi}"
-        return False, build_grounded_qa_prompt(question_vi, evidence, prompt_version=self.config.prompt_version)
-
-    def _build_qa_response(
+    def _resolve_qa_prompt(
         self,
-        use_option_c: bool,
-        raw_text: str,
-        evidence: list[EvidenceItem],
-        qa_mode: str,
-        latency_ms: float,
-        annotated_relevant_sources: set[str] | None,
         question_vi: str,
-        use_selective_citations: bool,
-    ) -> QAResponse:
-        if use_option_c:
-            return wrap_direct_answer_as_grounded_response(
-                raw_text,
-                evidence,
-                qa_mode=qa_mode,
-                latency_ms=latency_ms,
-                annotated_relevant_sources=annotated_relevant_sources,
-                question_vi=question_vi,
-                use_selective_citations=use_selective_citations,
-            )
-        return parse_structured_qa_output(
-            raw_text,
+        evidence: list[EvidenceItem],
+        *,
+        include_evidence_context: bool = False,
+        has_images: bool = True,
+        max_ocr_chars: int = 600,
+        max_asr_chars: int = 600,
+    ) -> tuple[bool, str]:
+        return build_qa_prompt_for_config(
+            self.config,
+            question_vi,
             evidence,
-            qa_mode=qa_mode,
-            latency_ms=latency_ms,
-            annotated_relevant_sources=annotated_relevant_sources,
+            include_evidence_context=include_evidence_context,
+            has_images=has_images,
+            max_ocr_chars=max_ocr_chars,
+            max_asr_chars=max_asr_chars,
         )
 
     def answer(
@@ -259,27 +249,19 @@ class Qwen3VLAdapter:
         cancel_event: threading.Event | None = None,
         total_pixel_budget: int | None = None,
         return_logprobs: bool = False,
-        *,
-        allocation_weights: list[float] | None = None,
-        use_selective_citations: bool = False,
+        **opts: Any,
     ) -> QAResponse:
-        """Answer a grounded Vietnamese QA request using configured prompt and parser strategy."""
+        """Answer a grounded Vietnamese QA request (visual, multi-frame video, or audio-only text proxy)."""
         if self.model is None or self.processor is None:
             raise RuntimeError("Call load() before answer()")
-        if not images or not evidence:
+        if not evidence or (not images and not has_text_proxy_evidence(evidence)):
             return wrap_direct_answer_as_grounded_response("", evidence, qa_mode, 0.0, annotated_relevant_sources)
-        use_c, prompt = self._resolve_qa_prompt(question_vi, evidence)
-        raw, ms, stats = self.generate_text(
-            prompt=prompt,
-            images=images,
-            use_adapter=True,
-            cancel_event=cancel_event,
-            total_pixel_budget=total_pixel_budget,
-            allocation_weights=allocation_weights,
-            return_logprobs=return_logprobs,
-        )
-        resp = self._build_qa_response(
-            use_c, raw, evidence, qa_mode, ms, annotated_relevant_sources, question_vi, use_selective_citations
-        )
-        resp.mean_logprob = stats.get("mean_logprob")
+        call_opts = {
+            **opts,
+            "annotated_relevant_sources": annotated_relevant_sources,
+            "cancel_event": cancel_event,
+            "total_pixel_budget": total_pixel_budget,
+            "return_logprobs": return_logprobs,
+        }
+        resp: QAResponse = execute_adapter_answer(self, question_vi, images, evidence, qa_mode, call_opts)
         return resp
