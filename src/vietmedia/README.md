@@ -1,18 +1,23 @@
-# `src/vietmedia` — Pure Production AI Runtime
+# `src/vietmedia` — Production AI Runtime
 
-Package AI lõi dùng chung **chỉ chứa code production runtime** (configuration, retrieval, perception, grounding, QA, model serving). **Không chứa** training, evaluation, dataset audit hay Kaggle orchestration (tất cả nằm tại `offline/`).
+Shared pure-production AI runtime package for VietMedia Search (`2.1.0`). Contains configuration validation, multimodal perception, retrieval, grounding, Visual QA, and single-GPU serving. Training, evaluation, dataset audits, and remote orchestration live strictly under `offline/`.
 
-Ranh giới phụ thuộc một chiều (khóa bằng test tự động và CI):
+## Import Boundaries
+
+Enforced automatically by unit tests and `python -m offline.check_code_quality`:
+
 - `apps/{api,worker}` → `src/vietmedia`
-- `offline/{training,evaluation,datasets,kaggle}` → `src/vietmedia`
-- `src/vietmedia` **không** import `apps/` hay `offline/`.
-- Production Docker images (`deployment/Dockerfile.{api,worker}`) **không** copy `offline/`.
+- `offline/*` → `src/vietmedia`
+- `src/vietmedia` **must never** import `apps/` or `offline/`.
+- Production Docker images (`deployment/Dockerfile.{api,worker}`) exclude `offline/`.
 
-| Module / Subpackage | Trách nhiệm chính |
+## Package Layout
+
+| Module / Subpackage | Responsibility |
 |---|---|
-| `config.py` | Typed config (`RetrievalConfig`, `QAConfig`, `LoRAAdapterSpec`, `ReleaseLock`, `GateResult`) và kiểm tra tương thích T4 / khóa phát hành. |
-| `grounding.py` | `EvidenceItem`, `QAClaim`, `GroundingAudit`, `validate_claims()`. |
-| `perception.py` | Probe metadata (`ffprobe`/OpenCV), shot boundaries, adaptive keyframes, OCR/ASR adapters (`no_audio_stream`). |
-| `retrieval/` | `engine.py` (`normalize_query_vi`, `l2_normalize`, `aggregate_frame_embeddings`, exact top-k, frame sampling), `hybrid.py` (BM25, parent dedup, RRF, routing), `siglip.py` (`SiglipRetrievalEncoder`). |
-| `qa/` | `contracts.py`, `preprocessing.py`, `pipeline.py` (`QA-S`/`QA-C0`/`QA-C1`), `qwen.py` (`Qwen3VLAdapter`, cooperative cancel & base-instruct toggle), `rag.py` (GT-free adaptive selection, OCR-BM25 + RRF, sufficiency/verification parsers, calibrated `SelectiveAnswerPolicy`). |
-| `serving/` | `scheduler.py` (`RequestCostModel`, `DeadlineScheduler` S0/S2/S3/S4), `runtime.py` (`ServingSettings`, `AIRuntime`), `client.py` (`RemoteAIRuntime`), `app.py` (single-GPU-owner FastAPI service), `requirements-gpu.txt`. |
+| `config/` | Typed `ReleaseLock`, `RuntimePolicy` domain schemas (`QAPolicyConfig`, `OCRPolicyConfig`, `RetrievalPolicyConfig`, `SelectivePolicyConfig`, `SchedulerPolicyConfig`, `FeatureExtractionPolicyConfig`), fail-closed loader, and active generation hashing. |
+| `grounding.py` | `EvidenceItem`, `QAClaim`, `GroundingAudit`, and citation validation. |
+| `perception/` | Media probing, shot detection, keyframes (`media.py`, `video_moments.py`), multi-scale region crops (`regions.py`), OCR/ASR adapters (`ocr_asr.py`, `audio_asr.py`), and 512-d acoustic embeddings (`audio_clap.py`). |
+| `retrieval/` | `SigLIP-2` encoder (`siglip.py`), exact top-k and normalization (`engine.py`), Vietnamese BM25 and parent-preserving RRF (`hybrid.py`), region/I2I ranking (`region_search.py`), temporal NMS and sequential DP (`temporal.py`), multimodal router (`router.py`), and rank-space fusion (`fusion.py`). |
+| `qa/` | `Qwen3-VL-8B` adapter (`qwen.py`), dynamic pixel budgeting (`preprocessing.py`), prompt/wrapper contracts (`contracts.py`), multimodal context and selective citation helpers (`grounding_context.py`), `QA-S`/`QA-C0`/`QA-C1` pipelines (`pipeline.py`), generation helpers (`generation.py`), RAG helpers (`rag.py`), and calibrated selective gate (`selective.py`). |
+| `serving/` | `DeadlineScheduler` (`scheduler.py`, `queue_policy.py`, `cost_model.py`), `ModelResidencyManager` (`residency.py`), model loading and bounded dispatch (`loader.py`, `dispatch.py`, `verification.py`), `AIRuntime` (`runtime.py`), `RemoteAIRuntime` (`client.py`), and internal FastAPI app (`app.py`). |
