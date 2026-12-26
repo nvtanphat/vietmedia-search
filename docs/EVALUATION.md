@@ -125,4 +125,11 @@ Machine-readable hashes and adapter lineage live in [configs/releases/release_lo
 
 ## Multimodal Extension Evaluation
 
-Multimodal extension benchmarks (`multimodal-image-eval`, `multimodal-video-eval`, `multimodal-audio-eval`, `multimodal-qa-eval`) live under `offline/evaluation/multimodal/` and were evaluated on a Google Colab Tesla T4 runtime (SHA-256 verified). See [MULTIMODAL_BENCHMARKS.md](MULTIMODAL_BENCHMARKS.md) and [RELEASE_DECISION.md](RELEASE_DECISION.md).
+Multimodal extension benchmarks (`multimodal-image-eval`, `multimodal-video-eval`, `multimodal-audio-eval`, `multimodal-qa-eval`) live under `offline/evaluation/multimodal/` and were evaluated on a Google Colab Tesla T4 runtime (SHA-256 verified). See [MULTIMODAL_BENCHMARKS.md](MULTIMODAL_BENCHMARKS.md), [V3.1_OPTIMIZATION_REPORT.md](V3.1_OPTIMIZATION_REPORT.md), [V3.2_RAG_OPTIMIZATION_REPORT.md](V3.2_RAG_OPTIMIZATION_REPORT.md), and [RELEASE_DECISION.md](RELEASE_DECISION.md).
+
+## V3.2 Multimodal Reranker Candidate Summary (`Qwen3-VL-Reranker-2B`)
+
+Full 4-way ablations, paired bootstrap 95% CIs, real-logprob calibration, T4 sequential swap E2E, and 19/19 SHA-256 manifest live in [V3.2_RAG_OPTIMIZATION_REPORT.md](V3.2_RAG_OPTIMIZATION_REPORT.md) (frozen lock in [RETRIEVAL_ARCHITECTURE_LOCK.md](RETRIEVAL_ARCHITECTURE_LOCK.md)):
+- **`frozen_50` (`pool=10`, T4):** `Evidence R@5` **`0.8767 → 0.9300`** (**PASS `≥ 0.90`**); `RAG ANLS` `0.5704 → 0.6295` (`R2_mm`, `CI95=[+0.0126, +0.1222]`, `5W/0L`) / `0.6684` (`R2_mm_prune`, `CI95=[+0.0224, +0.1828]`, **FAIL `< 0.68`**); `multi` `0.4458 → 0.5387 / 0.5153` (**FAIL `< 0.60`**).
+- **`val300_hold` (`120`):** `R@5` `0.7312 → 0.7597` (`CI95=[+0.0069, +0.0556]`); `RAG ANLS` `0.4561 → 0.5207 / 0.5211` (`+6.46 / +6.50 pp`). Real-logprob `SelectiveAnswerPolicy`: `refusal=1.0000` (**PASS**), `coverage=0.7333` (**FAIL `< 0.85`**), `Brier=0.1837`.
+- **Single-T4 residency:** `8B` NF4 `return_logprobs=True` peaks at `13,420 MB` (`90.0%`); `2B` peaks at `4,128 MB` (`128`-tok) / `10,472 MB` (`256`-tok), requiring sequential swap (`shutdown_freed_ratio=0.9984`). Remains **opt-in candidate (`enabled=false`)**; `Qwen3-Reranker-0.6B` deleted.

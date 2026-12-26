@@ -1,0 +1,120 @@
+{
+  "schema_version": 1,
+  "lock_id": "vms-retrieval-arch-lock-v3.1-frozen",
+  "base_commit": "9ccba80dedf933d905e2da60577bacf4ca2bf090",
+  "base_release_lock": "configs/releases/release_lock.json",
+  "base_runtime_policy": "configs/releases/runtime_policy.json",
+  "evaluation_protocol": "configs/evaluation_protocol.json",
+  "fine_tuning_allowed": false,
+  "subsystems": {
+    "text_to_image": {
+      "architecture": "SigLIP-2 SO400M Dual-LoRA",
+      "model_id": "google/siglip2-so400m-patch14-384",
+      "model_revision": "e8e487298228002f3d8a82e0cd5c8ea9c567f57f",
+      "adapter_name": "R2_dual_lora",
+      "adapter_sha256": "ba3d0ceeb0529ac1c18326e8970f9bf4c8a8df2619a692d3d72b101177c08386",
+      "embedding_dim": 1152,
+      "preprocessing": { "padding": "max_length", "max_length": 64, "lowercase": true, "precision": "float16", "similarity": "cosine_exact" },
+      "index": { "vector_name": "visual_vi", "generation_tag": "siglip2_r2_e0_ba3d0cee" },
+      "status": "production_default",
+      "benchmark_ref": "UIT-OpenViIC frozen test (2001/10000): T2I R@1=0.3948, R@5=0.6274, R@10=0.7142, MRR=0.5030, I2T Hit@1=0.5847"
+    },
+    "image_to_image": {
+      "architecture": "SigLIP-2 SO400M Dual-LoRA + Region/Crop Retrieval",
+      "model_id": "google/siglip2-so400m-patch14-384",
+      "model_revision": "e8e487298228002f3d8a82e0cd5c8ea9c567f57f",
+      "adapter_sha256": "ba3d0ceeb0529ac1c18326e8970f9bf4c8a8df2619a692d3d72b101177c08386",
+      "embedding_dim": 1152,
+      "fusion": { "mode": "I2", "global_weight": 0.6, "region_weight": 0.4, "query_image_weight": 0.65 },
+      "status": "candidate_opt_in",
+      "feature_flag": "region_tiling_enabled",
+      "benchmark_ref": "UIT-OpenViIC subset test (300/1498): I2 R@5=0.8164 vs I0 0.8017 (+1.47 pp, CI95=[+0.33, +2.54] pp); Crop I2I R@1=0.9633"
+    },
+    "text_retrieval": {
+      "architecture": "Vietnamese OCR Okapi BM25",
+      "ocr_backend": "easyocr",
+      "ocr_min_confidence": 0.25,
+      "ocr_max_chars": 2400,
+      "bm25": { "k1": 1.5, "b": 0.75, "tokenizer": "syllable_nfc_numeric_safe" },
+      "status": "production_default",
+      "benchmark_ref": "ViInfographicVQA dev_60 OCR-BM25 R@5=0.8486; frozen_50 R@5=0.8767, E2E RAG ANLS=0.5704"
+    },
+    "video_level_retrieval": {
+      "architecture": "SigLIP-2 SO400M Dual-LoRA + 4-Frame Global Mean Pooling",
+      "model_id": "google/siglip2-so400m-patch14-384",
+      "model_revision": "e8e487298228002f3d8a82e0cd5c8ea9c567f57f",
+      "adapter_sha256": "ba3d0ceeb0529ac1c18326e8970f9bf4c8a8df2619a692d3d72b101177c08386",
+      "embedding_dim": 1152,
+      "temporal": { "num_video_frames": 4, "pooling": "mean" },
+      "status": "production_default",
+      "benchmark_ref": "MSVD-Vi locked test (175/875): R@1=0.6720, R@5=0.8983, R@10=0.9349, MRR=0.7718, nDCG@10=0.8097"
+    },
+    "video_moment_retrieval": {
+      "architecture": "Full-video PTS + Multi-scale 8/16/32/64s windows + Top-m pooling + Soft-NMS",
+      "model_id": "google/siglip2-so400m-patch14-384",
+      "model_revision": "e8e487298228002f3d8a82e0cd5c8ea9c567f57f",
+      "adapter_sha256": "ba3d0ceeb0529ac1c18326e8970f9bf4c8a8df2619a692d3d72b101177c08386",
+      "temporal": { "max_scan_frames": null, "uniform_stride_s": 2.0, "dedup_delta": 0.0, "window_scales_ms": [8000, 16000, 32000, 64000], "pool_method": "top_m", "nms": "soft_nms" },
+      "status": "candidate_opt_in_limited_scope",
+      "feature_flag": "video_hierarchical_enabled",
+      "scope_note": "Benchmarked on static-camera silent TACoS (25 test vids/150 q): mIoU=0.1489 vs V0 0.0876 (+6.13 pp, vg-CI=[+2.35, +9.78] pp), R@5@0.5=0.2133, Oracle R@0.5=0.7933. Dynamic multi-shot audio-bearing moment benchmark remains NOT_EVALUATED.",
+      "benchmark_ref": "docs/V3.1_OPTIMIZATION_REPORT.md"
+    },
+    "speech_retrieval": {
+      "architecture": "Whisper Large V3 Turbo (PyTorch FP16) + Timestamped Text Retrieval",
+      "model_id": "openai/whisper-large-v3-turbo",
+      "runtime": "transformers_float16_cuda13",
+      "license": "MIT",
+      "status": "candidate_opt_in_limited_scope",
+      "feature_flag": "asr_enabled",
+      "benchmark_ref": "google/fleurs vi_vn test (60 samples): WER=0.1534, CER=0.0704, RTF=0.0903, VRAM=1966 MB; Audio-only QA smoke 3/3 answerable + 3/3 refusal"
+    },
+    "audio_event_retrieval": {
+      "architecture": "LAION-CLAP (512-d separate space) + Offline VI-to-EN Mapping",
+      "model_id": "laion/clap-htsat-unfused",
+      "embedding_dim": 512,
+      "vector_space": "audio_clap",
+      "license": "Apache-2.0 / CC0",
+      "status": "candidate_opt_in_limited_scope",
+      "feature_flag": "audio_clap_enabled",
+      "benchmark_ref": "ESC-50 fold 5 (200 clips/37 classes): offline VI->EN MRR=0.4295 (raw VI=0.0916, EN upper=0.8912), VRAM=1192 MB"
+    },
+    "vqa_reader": {
+      "architecture": "Qwen3-VL-8B-Instruct QLoRA (FullCorpus_final) + Uniform Dynamic Resolution",
+      "model_id": "Qwen/Qwen3-VL-8B-Instruct",
+      "model_revision": "0c351dd01ed87e9c1b53cbc748cba10e6187ff3b",
+      "adapter_name": "FullCorpus_final",
+      "adapter_sha256": "7a76c467108ee69ab344c1930a6444323f669aacb981ebdf0ff13d7dc83698e8",
+      "rollback_adapter_name": "ExpA_final",
+      "rollback_adapter_sha256": "a47564ae1f3814f2b18e3a7b9e919fc194a7b81d6f6fc0de8df6a3e915b43834",
+      "preprocessing": { "quantization": "bitsandbytes_nf4_4bit", "compute_dtype": "float16", "attn_impl": "sdpa", "patch_multiple": 32, "total_pixel_budget": 1200000, "per_image_min_pixels": 200704, "per_image_max_pixels": 1003520, "use_rank_decay": false, "max_new_tokens": 256, "temperature": 0.0, "response_strategy": "option_c_direct_wrapper" },
+      "status": "production_default",
+      "benchmark_ref": "dev_60 Oracle=0.6920 (multi=0.6597); val_300 holdout Oracle=0.6706; frozen_50 Oracle=0.7537 (32px), RAG Q0=0.5704"
+    },
+    "rag_reranker": {
+      "architecture": "Qwen3-VL-Reranker-2B (multimodal binary-head cross-encoder, inference-only)",
+      "model_id": "Qwen/Qwen3-VL-Reranker-2B",
+      "model_revision": "4bd860ac4f15ad1897a214615cccc700f8f71818",
+      "license": "apache-2.0",
+      "precision_t4": "float16",
+      "precision_l4": "bfloat16",
+      "max_length": 4096,
+      "max_pixels": 262144,
+      "frame_max_pixels": 196608,
+      "max_frames": 4,
+      "scoring": "sigmoid((last_hidden_state[-1] @ (w_yes - w_no)))",
+      "candidate_pool_size": 10,
+      "t4_residency": "sequential_swap_recommended_for_fp16_256tok_or_4128mb_at_128tok",
+      "scope": "rag_orchestration_only_standalone_search_unchanged",
+      "status": "v3.2_candidate_opt_in_replaces_0.6b",
+      "superseded_model": "Qwen/Qwen3-Reranker-0.6B (removed after 2B outperformed on dev_60: R@3 0.8278 vs 0.8000, MRR 0.8889 vs 0.8486, RAG ANLS 0.6564 vs 0.6069, and 2.9x lower VRAM via dropped lm_head)",
+      "benchmark_ref": "docs/V3.2_RAG_OPTIMIZATION_REPORT.md"
+    }
+  },
+  "rollback_rules": {
+    "default_policy": "configs/releases/runtime_policy.json",
+    "qa_multi_image_rollback_adapter": "a47564ae1f3814f2b18e3a7b9e919fc194a7b81d6f6fc0de8df6a3e915b43834",
+    "reranker_fallback": "If Qwen3-VL-Reranker-2B is disabled, missing, times out, or OOMs, fall back deterministically to base BM25 / rank-space fusion order and log fallback_reason.",
+    "search_api_isolation": "Standalone Search API (/v1/search) remains behaviorally unchanged; V3.2 reranking applies strictly inside the RAG orchestration path."
+  }
+}

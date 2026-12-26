@@ -4,8 +4,33 @@ from __future__ import annotations
 
 from src.vietmedia.config import QAConfig, RetrievalConfig, RuntimePolicy
 from src.vietmedia.qa import Qwen3VLAdapter, SelectiveAnswerPolicy
-from src.vietmedia.retrieval import SiglipRetrievalEncoder
+from src.vietmedia.retrieval import Qwen3VLRerankerAdapter, SiglipRetrievalEncoder, VLRerankerConfig
 from src.vietmedia.serving.contracts import ServingConfigProtocol
+
+
+def build_vl_reranker(settings: ServingConfigProtocol, runtime_policy: RuntimePolicy | None) -> Qwen3VLRerankerAdapter:
+    """Construct lazy Qwen3-VL-Reranker-2B adapter from validated RuntimePolicy."""
+    rp_rk = runtime_policy.reranker if runtime_policy is not None else None
+    cfg = (
+        VLRerankerConfig(
+            model_id=rp_rk.model_id,
+            model_revision=rp_rk.model_revision,
+            device=settings.ai_device,
+            max_length=rp_rk.max_length,
+            max_pixels=rp_rk.max_pixels,
+            frame_max_pixels=rp_rk.frame_max_pixels,
+            max_frames=rp_rk.max_frames,
+            batch_size=rp_rk.batch_size,
+            candidate_pool_size=rp_rk.candidate_pool_size,
+            rerank_weight=rp_rk.weight,
+            base_weight=rp_rk.base_weight,
+            timeout_s=rp_rk.timeout_s,
+            fallback_on_error=rp_rk.fallback_on_error,
+        )
+        if rp_rk is not None
+        else VLRerankerConfig(device=settings.ai_device)
+    )
+    return Qwen3VLRerankerAdapter(cfg)
 
 
 def init_selective_policy(runtime_policy: RuntimePolicy | None) -> SelectiveAnswerPolicy | None:

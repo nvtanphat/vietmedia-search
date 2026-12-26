@@ -21,10 +21,11 @@ from apps.api.services.qa_evidence import (
     load_evidence_items,
     resolve_qa_policy_and_model,
 )
+from apps.api.services.qa_pipeline.rag_orchestrator import rerank_and_select_hits
 from apps.api.services.search import compute_visual_retrieval_signals, execute_search
 from apps.api.storage import ObjectStore, QdrantStore
 from src.vietmedia.config import RetrievalPolicyConfig, SelectivePolicyConfig
-from src.vietmedia.qa import select_evidence_adaptive
+from src.vietmedia.qa import plan_vietnamese_query, select_evidence_adaptive
 from src.vietmedia.serving.runtime import RuntimeProtocol
 
 _MSG_NO_MEDIA = "Không tìm thấy tài nguyên media phù hợp trong không gian làm việc để trả lời câu hỏi này."
@@ -86,6 +87,15 @@ def _select_candidate_assets(
     return _resolve_live_assets(db, workspace_id, hits)
 
 
+def _resolve_rag_plan_and_pool(runtime: RuntimeProtocol, question_vi: str, eff_top_k: int) -> tuple[bool, int, bool]:
+    rk_cfg = runtime.runtime_policy.reranker if runtime.runtime_policy is not None else None
+    use_rk = bool(rk_cfg is not None and rk_cfg.enabled)
+    pool_size = max(eff_top_k, rk_cfg.candidate_pool_size) if (use_rk and rk_cfg is not None) else max(eff_top_k, 4)
+    plan = plan_vietnamese_query(question_vi)
+    lex_ocr_only = plan.intent not in {"speech_question", "acoustic_event", "temporal_event", "cross_modal_multihop"}
+    return use_rk, pool_size, lex_ocr_only
+
+
 def _retrieve_workspace_assets(
     db: Session,
     store: ObjectStore,
@@ -98,6 +108,7 @@ def _retrieve_workspace_assets(
     eff_top_k: int,
     need_selective_cfg: bool,
 ) -> tuple[list[Asset], dict[str, float], dict[str, dict[str, Any]]]:
+    use_rk, pool_size, lex_ocr_only = _resolve_rag_plan_and_pool(runtime, question_vi, eff_top_k)
     search_res = execute_search(
         db,
         store,
@@ -105,23 +116,22 @@ def _retrieve_workspace_assets(
         runtime,
         workspace_id=workspace_id,
         query_vi=question_vi,
-        top_k=max(eff_top_k, 4),
+        top_k=pool_size,
         mode=ret_cfg.mode,
-        lexical_only_ocr=True,
+        lexical_only_ocr=lex_ocr_only,
     )
     signals = {k: float(v) for k, v in (search_res.get("retrieval_signals") or {}).items()}
     if need_selective_cfg and ret_cfg.mode == "bm25":
-        vis_sig = compute_visual_retrieval_signals(
-            db, qdrant, runtime, workspace_id=workspace_id, query_vi=question_vi, limit=10
-        )
-        signals["top1_visual"], signals["visual_margin"] = (
-            float(vis_sig["top1_visual"]),
-            float(vis_sig["visual_margin"]),
-        )
+        vs = compute_visual_retrieval_signals(db, qdrant, runtime, workspace_id=workspace_id, query_vi=question_vi)
+        signals["top1_visual"], signals["visual_margin"] = float(vs["top1_visual"]), float(vs["visual_margin"])
     hits = list(search_res["results"])
     hit_meta = {str(h["asset_id"]): h for h in hits if h.get("asset_id")}
-    resolved = _select_candidate_assets(db, workspace_id, hits, ret_cfg, question_vi, eff_top_k)
-    return resolved, signals, hit_meta
+    if use_rk and hits:
+        chosen_hits, _rag_meta = rerank_and_select_hits(
+            db, runtime, workspace_id=workspace_id, question_vi=question_vi, hits=hits, max_images=eff_top_k
+        )
+        return _resolve_live_assets(db, workspace_id, chosen_hits), signals, hit_meta
+    return _select_candidate_assets(db, workspace_id, hits, ret_cfg, question_vi, eff_top_k), signals, hit_meta
 
 
 def _infer_and_finalize(

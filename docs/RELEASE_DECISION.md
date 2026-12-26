@@ -9,7 +9,7 @@ The production default remains locked release **`2.1.0`** (`configs/releases/rel
 
 ## Promotion Matrix
 
-Full benchmark details and SHA-256 checksums are recorded in [MULTIMODAL_BENCHMARKS.md](MULTIMODAL_BENCHMARKS.md) and [EVALUATION.md](EVALUATION.md). V3.1 Video Retrieval and Grounded Multimodal QA results are recorded in [V3.1_OPTIMIZATION_REPORT.md](V3.1_OPTIMIZATION_REPORT.md).
+Full benchmark details and SHA-256 checksums are recorded in [MULTIMODAL_BENCHMARKS.md](MULTIMODAL_BENCHMARKS.md) and [EVALUATION.md](EVALUATION.md). V3.1 Video Retrieval and Grounded Multimodal QA results are recorded in [V3.1_OPTIMIZATION_REPORT.md](V3.1_OPTIMIZATION_REPORT.md). V3.2 `Qwen3-VL-Reranker-2B` RAG results and architecture freeze are recorded in [RETRIEVAL_ARCHITECTURE_LOCK.md](RETRIEVAL_ARCHITECTURE_LOCK.md) and [V3.2_RAG_OPTIMIZATION_REPORT.md](V3.2_RAG_OPTIMIZATION_REPORT.md).
 
 | Capability | Empirical Result | Status | Decision |
 |---|---|---|---|
@@ -19,7 +19,8 @@ Full benchmark details and SHA-256 checksums are recorded in [MULTIMODAL_BENCHMA
 | **Acoustic retrieval (`LAION-CLAP`)** | English `MRR=0.8912`; raw VI `MRR=0.0916`; offline VI → EN map `MRR=0.4295`; VRAM `1,192 MB` | **`PASS`** | Opt-in only with VI → EN query mapping |
 | **QA rank-decay weights & selective cites** | `dev_60 ANLS: 0.6920 → 0.6418` (`multi: 0.6597 → 0.5594`, `Δ=-0.0502`, `CI95=[-0.1057, -0.0092]`) | **`FAIL`** | Rejected — keep uniform pixel budget |
 | **Single-T4 serving & residency** | Encode `P95=60.96 ms`, VRAM `15.48%`, OOM recovery OK, `freed=1.0`, LRU eviction OK | **`PASS`** | Verified |
-| **Infographic RAG (`frozen_50`)** | `Evidence R@5=0.8767 < 0.90`, `RAG ANLS=0.5704 < 0.68` | **`FAIL`** | Known frozen-checkpoint ceiling |
+| **Infographic RAG (`frozen_50`, V2.1/V3.1 default)** | `Evidence R@5=0.8767 < 0.90`, `RAG ANLS=0.5704 < 0.68` | **`FAIL`** | Known frozen-checkpoint ceiling |
+| **V3.2 `Qwen3-VL-Reranker-2B` *(opt-in candidate)*** | `frozen_50`: `R@5=0.9300` (**PASS**), `RAG ANLS=0.6295` / `0.6684` (**FAIL `< 0.68`**), `multi=0.5387 / 0.5153` (**FAIL `< 0.60`**); `val300_hold`: `+6.46 / +6.50 pp`; real-logprob `refusal=1.00` (**PASS**), `coverage=0.7333` (**FAIL `< 0.85`**); sequential T4 swap (`99.84%` freed) | **`PARTIAL_PASS`** | Opt-in ([runtime_policy_v32_candidate.json](../configs/releases/runtime_policy_v32_candidate.json), `enabled=false`); `0.6B` deleted |
 | **Live Docker Compose GPU E2E** | Requires `>= 16 GB` NVIDIA deployment host | **`NOT_EVALUATED`** | Pending target host |
 
 ## Key Findings

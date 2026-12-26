@@ -1,0 +1,213 @@
+"""Unit tests for V3.2 retrieval lock, Qwen3-VL-Reranker-2B, planner, selector, and CRAG."""
+
+from __future__ import annotations
+
+import unittest
+from pathlib import Path
+from typing import Any
+
+from PIL import Image
+
+from apps.api.services.qa_pipeline.rag_orchestrator import audit_response_grounding
+from offline.evaluation.multimodal.rag_v32_benchmark import evaluate_stage_a_variant, score_ranking_item
+from src.vietmedia.config import ReleaseLock, RuntimePolicy
+from src.vietmedia.grounding import EvidenceItem
+from src.vietmedia.qa import (
+    CandidateEvidence,
+    assess_evidence_sufficiency,
+    evaluate_claim_grounding,
+    execute_adaptive_rag_cycle,
+    plan_vietnamese_query,
+    select_budgeted_evidence,
+    try_grounded_arithmetic,
+)
+from src.vietmedia.retrieval import (
+    DEFAULT_VL_RERANKER_REVISION,
+    RerankerCandidate,
+    RerankScoreCache,
+    VLRerankerConfig,
+    build_vl_rerank_messages,
+    format_candidate_document,
+    rerank_modality_aware,
+)
+
+
+class _StubVLReranker:
+    def __init__(self, score_fn: Any = None, fail: Exception | None = None) -> None:
+        self._score_fn = score_fn
+        self._fail = fail
+        self.calls: list[list[RerankerCandidate]] = []
+
+    def score_candidates(
+        self, query: str, cands: list[RerankerCandidate], **_kw: Any
+    ) -> tuple[list[float], dict[str, Any]]:
+        self.calls.append(cands)
+        if self._fail is not None:
+            raise self._fail
+        scores = [float(self._score_fn(query, c)) for c in cands]
+        return scores, {"cache_hits": 0, "scored_count": len(cands), "latency_ms": 1.5}
+
+
+class TestV32VLRerankerAndConfigs(unittest.TestCase):
+    def test_candidate_policy_and_architecture_lock_validate(self) -> None:
+        lock = ReleaseLock.from_file(Path("configs/releases/release_lock.json"))
+        rp_prod = RuntimePolicy.from_file(Path("configs/releases/runtime_policy.json"))
+        rp_prod.validate(release_lock=lock)
+        self.assertFalse(rp_prod.reranker.enabled)
+        rp_v32 = RuntimePolicy.from_file(Path("configs/releases/runtime_policy_v32_candidate.json"))
+        rp_v32.validate(release_lock=lock)
+        self.assertEqual(rp_v32.reranker.model_revision, DEFAULT_VL_RERANKER_REVISION)
+        self.assertEqual(rp_v32.reranker.candidate_pool_size, 10)
+        self.assertEqual(rp_v32.reranker.model_id, "Qwen/Qwen3-VL-Reranker-2B")
+
+    def test_formatting_preserves_diacritics_and_cache_isolation(self) -> None:
+        cand = RerankerCandidate(
+            "ev_1", "a1", "video_shot", ocr_text="Tăng trưởng 6,5% năm 2024", timestamp_ms=4000, end_timestamp_ms=8000
+        )
+        doc = format_candidate_document(cand)
+        self.assertIn("Tăng trưởng 6,5% năm 2024", doc)
+        self.assertIn("4000ms-8000ms", doc)
+        cache = RerankScoreCache(max_size=2)
+        k1 = RerankScoreCache.make_key("rev1", "inst", "q1", "d1")
+        k2 = RerankScoreCache.make_key("rev2", "inst", "q1", "d1")
+        self.assertNotEqual(k1, k2)
+        cache.put(k1, 0.8)
+        cache.put(k2, 0.3)
+        self.assertEqual(cache.get(k1), 0.8)
+        cache.put(RerankScoreCache.make_key("rev1", "inst", "q2", "d2"), 0.9)
+        self.assertIsNone(cache.get(k2))
+
+    def test_vl_reranker_multimodal_messages_and_fallback(self) -> None:
+        VLRerankerConfig().validate()
+        self.assertEqual(DEFAULT_VL_RERANKER_REVISION, "4bd860ac4f15ad1897a214615cccc700f8f71818")
+        img = Image.new("RGB", (640, 480), color=(255, 255, 255))
+        c_img = RerankerCandidate("i1", "a1", "image", ocr_text="", image=img, base_score=0.6, base_rank=2)
+        msgs_i, imgs_i, vids_i = build_vl_rerank_messages("biểu đồ màu gì?", c_img)
+        self.assertEqual(len(imgs_i), 1)
+        self.assertEqual(len(vids_i), 0)
+        self.assertEqual(imgs_i[0].size[0] % 32, 0)
+        self.assertEqual(msgs_i[0]["role"], "system")
+        frames = tuple(Image.new("RGB", (320, 240)) for _ in range(6))
+        c_vid = RerankerCandidate(
+            "v1",
+            "a2",
+            "video_shot",
+            asr_text="mở cửa",
+            video_frames=frames,
+            frame_timestamps_ms=(0, 1000, 2000, 3000, 4000, 5000),
+            base_score=0.9,
+            base_rank=1,
+        )
+        _m, imgs_v, vids_v = build_vl_rerank_messages("ai mở cửa?", c_vid, max_frames=4)
+        self.assertEqual(len(imgs_v), 0)
+        self.assertEqual(len(vids_v), 1)
+        self.assertEqual(len(vids_v[0]), 4)
+        c_empty = RerankerCandidate("e0", "a3", "image", base_score=0.75, base_rank=3)
+        stub = _StubVLReranker(lambda _q, c: 0.97 if c.image is not None else 0.05)
+        ranked, fb, meta = rerank_modality_aware("biểu đồ", [c_vid, c_empty, c_img], stub)
+        self.assertIsNone(fb)
+        self.assertTrue(meta["rerank_used"])
+        self.assertEqual(ranked[0][0].evidence_id, "i1")
+        self.assertIsNone(next(r[2] for r in ranked if r[0].evidence_id == "e0"))
+        broken = _StubVLReranker(fail=RuntimeError("oom"))
+        fb_rows, fb_reason, fb_meta = rerank_modality_aware("biểu đồ", [c_vid, c_img], broken)
+        self.assertFalse(fb_meta["rerank_used"])
+        self.assertIn("reranker_fallback", fb_reason or "")
+        self.assertEqual(fb_rows[0][0].evidence_id, "v1")
+
+
+class TestV32PlannerSelectorAndCRAG(unittest.TestCase):
+    def test_vietnamese_query_planner_intents_and_anchor(self) -> None:
+        p_cmp = plan_vietnamese_query("So sánh doanh thu năm 2023 và năm 2024 của Vinamilk?")
+        self.assertEqual(p_cmp.intent, "multi_image_comparison")
+        self.assertEqual(p_cmp.expected_min_sources, 2)
+        self.assertEqual(p_cmp.expanded_queries[0], p_cmp.original_query)
+        self.assertEqual(plan_vietnamese_query("Tổng số ca nhiễm là bao nhiêu?").intent, "numeric_aggregation")
+        self.assertEqual(plan_vietnamese_query("Đoạn video người đàn ông mở tủ lúc nào?").intent, "temporal_event")
+        self.assertEqual(plan_vietnamese_query("Người nói gì trong buổi phỏng vấn?").intent, "speech_question")
+        self.assertEqual(plan_vietnamese_query("Có tiếng còi xe cứu thương không?").intent, "acoustic_event")
+        self.assertEqual(plan_vietnamese_query("Biểu đồ CPI tháng 8 ghi nhận bao nhiêu?").intent, "ocr_specific")
+        self.assertEqual(plan_vietnamese_query("Thủ đô của Pháp là gì?").intent, "single_source_factual")
+
+    def test_selector_prunes_single_distractor_and_protects_multi_source(self) -> None:
+        p_single = plan_vietnamese_query("Chỉ số CPI tháng 8 là bao nhiêu?")
+        c1 = CandidateEvidence(
+            "c1", "a1", ocr_text="Chỉ số CPI tháng 8 tăng 0,45%", rerank_score=0.95, fused_score=0.92
+        )
+        c2 = CandidateEvidence("c2", "a2", ocr_text="bóng đá world cup", rerank_score=0.05, fused_score=0.10)
+        res_s = select_budgeted_evidence(p_single, [c1, c2], max_images=3, use_rerank_pruning=True)
+        self.assertEqual([c.evidence_id for c in res_s.selected], ["c1"])
+        self.assertEqual(res_s.dropped_low_score, ["c2"])
+
+        p_multi = plan_vietnamese_query("So sánh xuất khẩu Australia và vốn đầu tư từ Nhật Bản?")
+        m1 = CandidateEvidence("m1", "a1", ocr_text="xuất khẩu Australia 356 tỷ", rerank_score=0.90, fused_score=0.85)
+        m2 = CandidateEvidence("m2", "a2", ocr_text="bài viết khác", rerank_score=0.40, fused_score=0.45)
+        m3 = CandidateEvidence(
+            "m3", "a3", ocr_text="vốn đầu tư Nhật Bản 1,8 tỷ USD", rerank_score=0.70, fused_score=0.68
+        )
+        res_m = select_budgeted_evidence(p_multi, [m1, m2, m3], max_images=2, use_rerank_pruning=True)
+        self.assertEqual({c.evidence_id for c in res_m.selected}, {"m1", "m3"})
+
+    def test_adaptive_rag_bounded_single_round_and_grounding(self) -> None:
+        plan = plan_vietnamese_query("So sánh xuất khẩu Australia và vốn đầu tư từ Nhật Bản?")
+        calls: list[int] = []
+
+        def retrieve(_p: Any, pool: int) -> list[CandidateEvidence]:
+            calls.append(pool)
+            if pool <= 10:
+                return [
+                    CandidateEvidence(
+                        "m1", "a1", ocr_text="xuất khẩu Australia 356 tỷ", rerank_score=0.8, fused_score=0.8
+                    )
+                ]
+            return [
+                CandidateEvidence("m1", "a1", ocr_text="xuất khẩu Australia 356 tỷ", rerank_score=0.8, fused_score=0.8),
+                CandidateEvidence(
+                    "m2", "a2", ocr_text="vốn đầu tư Nhật Bản 1,8 tỷ", rerank_score=0.85, fused_score=0.85
+                ),
+            ]
+
+        ans, cited, sel, trace, extra = execute_adaptive_rag_cycle(
+            plan,
+            retrieve_fn=retrieve,
+            rerank_fn=lambda _p, cs: (cs, None, {"rerank_used": True}),
+            select_fn=lambda p, cs: select_budgeted_evidence(p, cs, max_images=3),
+            generate_fn=lambda _p, _s: ("xuất khẩu Australia 356 tỷ", ["m1"], {"status": "answered"}),
+            max_corrective_rounds=1,
+            candidate_pool_size=10,
+            corrective_pool_size=20,
+        )
+        self.assertEqual(calls, [10, 20])
+        self.assertEqual(trace.corrective_rounds, 1)
+        self.assertEqual(trace.vlm_calls, 1)
+        self.assertEqual(len(sel.selected), 2)
+        self.assertIn("TARGETED_RETRIEVAL", trace.state_path)
+        self.assertTrue(extra["grounding"].citation_id_valid)
+        self.assertEqual(extra["grounding"].semantic_claim_support_status, "unannotated_not_evaluated")
+        self.assertEqual(ans, "xuất khẩu Australia 356 tỷ")
+        self.assertEqual(cited, ["m1"])
+        self.assertEqual(try_grounded_arithmetic("sum", [(10.0, "tỷ"), (5.5, "tỷ")]), (15.5, "tỷ"))
+        self.assertEqual(try_grounded_arithmetic("sum", [(10.0, "tỷ"), (5.5, "triệu")]), (None, "unit_mismatch"))
+        ev = [CandidateEvidence("ev_0", "a1", asr_text="giá vàng ngày 5/3 đạt 66,5", start_ms=1000, end_ms=5000)]
+        rep = evaluate_claim_grounding("giá vàng 66,5", ["ev_0"], ev, temporal_target_ms=(3000, 4000))
+        self.assertTrue(rep.citation_id_valid)
+        self.assertTrue(rep.temporal_grounding_valid)
+        self.assertEqual(assess_evidence_sufficiency(plan, select_budgeted_evidence(plan, [])).status, "insufficient")
+
+    def test_stage_a_helper_and_grounding_bridge(self) -> None:
+        items = [{"question_id": "q1", "kind": "single", "question": "giá vàng 66,5", "image_paths": ["d3"]}]
+        ocr = {"d1": "thời tiết hà nội", "d2": "bóng đá", "d3": "giá vàng ngày 5/3 là 66,5"}
+        stub = _StubVLReranker(lambda _q, c: 0.99 if "66,5" in c.ocr_text else 0.01)
+        s0, _ = evaluate_stage_a_variant(items, ocr, variant="R0")
+        s2, _ = evaluate_stage_a_variant(items, ocr, variant="R2", adapter=stub)
+        self.assertEqual(s0["overall"]["r3"], 1.0)
+        self.assertEqual(s2["overall"]["sel_rec"], 1.0)
+        self.assertEqual(score_ranking_item(["d3", "d1"], ["d3"], {"d3"})["ndcg10"], 1.0)
+        ev_items = [EvidenceItem("ev_0", "a1", media_type="image", ocr_text="giá vàng 66,5")]
+        bridge = audit_response_grounding("giá vàng 66,5", ["ev_0"], ev_items)
+        self.assertTrue(bridge["citation_id_valid"])
+        self.assertEqual(bridge["semantic_claim_support_status"], "unannotated_not_evaluated")
+
+
+if __name__ == "__main__":
+    unittest.main()

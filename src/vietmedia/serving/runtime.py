@@ -18,7 +18,11 @@ from src.vietmedia.config import (
 )
 from src.vietmedia.grounding import EvidenceItem
 from src.vietmedia.qa import QAResponse, Qwen3VLAdapter
-from src.vietmedia.retrieval import SiglipRetrievalEncoder, normalize_query_vi
+from src.vietmedia.retrieval import (
+    Qwen3VLRerankerAdapter,
+    SiglipRetrievalEncoder,
+    normalize_query_vi,
+)
 from src.vietmedia.serving.contracts import (
     RuntimeProtocol,
     ServingConfigProtocol,
@@ -34,7 +38,12 @@ from src.vietmedia.serving.dispatch import (
     hit_timing,
     run_bounded,
 )
-from src.vietmedia.serving.loader import init_selective_policy, load_verified_qa, load_verified_retrieval
+from src.vietmedia.serving.loader import (
+    build_vl_reranker,
+    init_selective_policy,
+    load_verified_qa,
+    load_verified_retrieval,
+)
 from src.vietmedia.serving.scheduler import (
     DeadlineScheduler,
     InferenceQueueFullError,
@@ -93,6 +102,7 @@ class AIRuntime:
         self._shutdown = False
         self._retrieval: SiglipRetrievalEncoder | None = None
         self._qa: Qwen3VLAdapter | None = None
+        self._reranker: Qwen3VLRerankerAdapter | None = None
         self._text_cache = TextEmbeddingCache(max_size=512)
         self._tls = threading.local()
 
@@ -128,6 +138,12 @@ class AIRuntime:
             if self._qa is None:
                 self._qa = load_verified_qa(self.settings, self.effective_qa_config)
             return self._qa
+
+    def reranker(self) -> Qwen3VLRerankerAdapter:
+        with self._init_lock:
+            if self._reranker is None:
+                self._reranker = build_vl_reranker(self.settings, self.runtime_policy)
+            return self._reranker
 
     def _run_bounded(
         self,
@@ -265,6 +281,6 @@ class AIRuntime:
     def shutdown(self) -> None:
         self._shutdown = True
         self._scheduler.shutdown()
-        for attr in (self._retrieval, self._qa):
+        for attr in (self._retrieval, self._qa, self._reranker):
             if attr is not None:
                 attr.unload()

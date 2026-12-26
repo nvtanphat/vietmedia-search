@@ -1,5 +1,16 @@
 """Provider-independent multimodal QA contracts, canonical adapter, and RAG pipelines."""
 
+from .adaptive_rag import (
+    ClaimGroundingReport,
+    RAGTrace,
+    SufficiencyVerdict,
+    assess_evidence_sufficiency,
+    evaluate_claim_grounding,
+    execute_adaptive_rag_cycle,
+    extract_numeric_literals,
+    try_grounded_arithmetic,
+)
+from .context_selector import CandidateEvidence, SelectionResult, select_budgeted_evidence
 from .contracts import (
     VALID_QA_MODES,
     EvidenceItem,
@@ -29,6 +40,7 @@ from .preprocessing import (
     resize_images_dynamic,
     resolve_vision_grid_spec,
 )
+from .query_planner import QueryPlan, plan_vietnamese_query
 from .qwen import DEFAULT_MODEL_ID, AdapterVerificationError, Qwen3VLAdapter
 from .rag import (
     SelectiveAnswerPolicy,
@@ -49,15 +61,22 @@ from .rag import (
 
 __all__ = [
     "AdapterVerificationError",
+    "CandidateEvidence",
+    "ClaimGroundingReport",
     "DEFAULT_MODEL_ID",
     "VALID_QA_MODES",
     "EvidenceItem",
     "QAClaim",
     "QAResponse",
+    "QueryPlan",
     "Qwen3VLAdapter",
+    "RAGTrace",
+    "SelectionResult",
     "SelectiveAnswerPolicy",
+    "SufficiencyVerdict",
     "VisionGridSpec",
     "allocate_dynamic_image_sizes",
+    "assess_evidence_sufficiency",
     "build_answer_verification_prompt",
     "build_direct_multimodal_prompt",
     "build_grounded_qa_prompt",
@@ -70,6 +89,9 @@ __all__ = [
     "compute_question_aware_allocation_weights",
     "compute_risk_coverage",
     "compute_visual_tokens_from_grid",
+    "evaluate_claim_grounding",
+    "execute_adaptive_rag_cycle",
+    "extract_numeric_literals",
     "fit_conformal_risk_threshold",
     "format_evidence_line",
     "hybrid_retrieve_rrf",
@@ -77,6 +99,7 @@ __all__ = [
     "parse_structured_qa_output",
     "parse_sufficiency_label",
     "parse_verification_label",
+    "plan_vietnamese_query",
     "preprocess_qa_images",
     "resize_image_max_side",
     "resize_images_dynamic",
@@ -84,9 +107,11 @@ __all__ = [
     "run_qa_c0",
     "run_qa_c1",
     "run_qa_s",
+    "select_budgeted_evidence",
     "select_evidence_adaptive",
     "select_grounded_citations",
     "select_relevant_ocr_context",
+    "try_grounded_arithmetic",
     "validate_citations",
     "verify_citation_support",
     "wrap_direct_answer_as_grounded_response",

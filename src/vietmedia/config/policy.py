@@ -24,6 +24,7 @@ from .policy_schema import (
     SchedulerPolicyConfig,
     SelectivePolicyConfig,
 )
+from .reranker_policy import RerankerPolicyConfig
 
 
 @dataclass(frozen=True)
@@ -41,6 +42,7 @@ class RuntimePolicy:
     selective: SelectivePolicyConfig = field(default_factory=SelectivePolicyConfig)
     scheduler: SchedulerPolicyConfig = field(default_factory=SchedulerPolicyConfig)
     feature_extraction: FeatureExtractionPolicyConfig = field(default_factory=FeatureExtractionPolicyConfig)
+    reranker: RerankerPolicyConfig = field(default_factory=RerankerPolicyConfig)
     provenance: dict[str, Any] = field(default_factory=dict)
 
     def checksum(self) -> str:
@@ -59,6 +61,8 @@ class RuntimePolicy:
         }
         if self.feature_extraction.has_multimodal_extensions():
             payload["feature_extraction"] = self.feature_extraction.to_dict()
+        if self.reranker.enabled:
+            payload["reranker"] = self.reranker.to_dict()
         return canonical_json_sha256(payload)
 
     def selective_checksum(self) -> str:
@@ -170,6 +174,7 @@ class RuntimePolicy:
         self.ocr.validate()
         self.retrieval.validate()
         self.scheduler.validate()
+        self.reranker.validate()
         self._validate_selective(release_lock, verify_selective_checksum)
 
     @classmethod
@@ -189,6 +194,7 @@ class RuntimePolicy:
             selective=SelectivePolicyConfig.from_dict(raw.get("selective", {})),
             scheduler=SchedulerPolicyConfig.from_dict(raw.get("scheduler", {})),
             feature_extraction=FeatureExtractionPolicyConfig.from_dict(raw.get("feature_extraction")),
+            reranker=RerankerPolicyConfig.from_dict(raw.get("reranker")),
             provenance=dict(raw.get("provenance", {})),
         )
 
