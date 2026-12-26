@@ -23,6 +23,13 @@ from .audit_ops import (
     find_e2_adapter_weights,
     write_candidate_policy,
 )
+from .candidate_parity import (
+    build_paired_bootstrap_summary,
+    build_parity_perf_summary,
+    encode_base_probe_texts,
+    eval_e2_retrieval_and_isolation,
+    load_parity_inputs,
+)
 from .checks import (
     check_policy_fail_closed,
     eval_e0_galleries,
@@ -33,13 +40,6 @@ from .checks import (
 )
 from .qa_audit import build_parity_gates, run_e2_qa_and_selective_audit
 from .selective_audit import check_serving_api_contract
-from .suite_e2 import (
-    build_paired_bootstrap_summary,
-    build_parity_perf_summary,
-    encode_base_probe_texts,
-    eval_e2_retrieval_and_isolation,
-    load_parity_inputs,
-)
 
 
 def _run_e0_stage(

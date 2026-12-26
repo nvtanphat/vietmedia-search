@@ -10,7 +10,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from offline.evaluation.infographic_final import run_eval_final
+from offline.evaluation.infographic_comparison import run_eval_final
 from offline.training.infographic.runner import run_mine_ocr, run_train_or_baseline
 
 SUPPORTED_MODES = ("smoke", "baseline_e0", "mine_ocr", "train_e1", "train_e2", "eval_final")

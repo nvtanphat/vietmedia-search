@@ -57,7 +57,7 @@ from offline.evaluation.validation import (  # noqa: E402
     sha256_file,
     write_validation_bundle,
 )
-from offline.evaluation.validation.final_regression import run_final_regression  # noqa: E402
+from offline.evaluation.validation.regression_suite import run_final_regression  # noqa: E402
 from offline.evaluation.validation.serving_opt import log_phase, run_single_t4_opt, run_stress_mode  # noqa: E402
 from src.vietmedia.config import ReleaseLock  # noqa: E402
 from src.vietmedia.serving.runtime import AIRuntime, ServingSettings  # noqa: E402

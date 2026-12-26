@@ -14,7 +14,7 @@ import numpy as np
 from offline.evaluation.validation.common import find_input_file, sha256_file
 from src.vietmedia.perception.ocr_asr import VietnameseOCRAdapter, format_ocr_context
 
-from .baseline_e0 import run_baseline_e0_stage
+from .baseline import run_baseline_e0_stage
 from .checkpoint import load_text_lora_siglip
 from .data import (
     DEFAULT_SEED,
