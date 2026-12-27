@@ -55,6 +55,6 @@ Configure `NEXT_PUBLIC_API_BASE_URL` (default `http://localhost:8000`) to point 
 
 ## Offline GPU Execution
 
-- Run reproducible GPU suites through [offline/kaggle/cli.py](../offline/kaggle/cli.py) or approved Colab CLI workflows (`offline/colab/`).
+- Run reproducible GPU suites through [offline/kaggle/cli.py](../offline/kaggle/cli.py) or the official Colab CLI.
 - Never commit credentials, `.env`, `runs/`, `data/`, `releases/`, `*.safetensors`, or local design zips.
 - Canonical evaluation helpers for reranking live at [offline/evaluation/multimodal/rag_rerank_benchmark.py](../offline/evaluation/multimodal/rag_rerank_benchmark.py).

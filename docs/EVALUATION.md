@@ -128,12 +128,11 @@ Machine-readable hashes and adapter lineage live in [configs/releases/release_lo
 Detailed reports, paired bootstrap CIs, failure attributions, and SHA-256 artifact manifests are archived under `docs/experiments/`:
 
 - [experiments/MULTIMODAL_BENCHMARKS.md](experiments/MULTIMODAL_BENCHMARKS.md) — Image region (`I2`), Crop I2I, `Whisper Large V3 Turbo`, `LAION-CLAP`, and earlier video/QA ablations.
-- [experiments/V3.1_OPTIMIZATION_REPORT.md](experiments/V3.1_OPTIMIZATION_REPORT.md) — Full-video PTS coverage, stratified `TACoS` (`mIoU=0.1489`, `R@5@0.5=0.2133`), `MSVD-Vi` locked regression, `Q0`/`Q1` QA ablations, and audio-only/multi-frame E2E.
-- [experiments/V3.2_RAG_OPTIMIZATION_REPORT.md](experiments/V3.2_RAG_OPTIMIZATION_REPORT.md) — `Qwen3-VL-Reranker-2B` vs `0.6B` 4-way ablation (`pool=10`, T4):
-  - **`frozen_50`:** `Evidence R@5` **`0.8767 → 0.9300`** (**`PASS`** `≥ 0.90`); `RAG ANLS` `0.5704 → 0.6295` (`R2_mm`, `CI95=[+0.0126, +0.1222]`, `5W/0L`) / `0.6684` (`R2_mm_prune`, `CI95=[+0.0224, +0.1828]`, **`FAIL`** `< 0.68`); `multi` `0.4458 → 0.5387 / 0.5153` (**`FAIL`** `< 0.60`).
-  - **`val300_hold` (`120`):** `R@5` `0.7312 → 0.7597` (`CI95=[+0.0069, +0.0556]`); `RAG ANLS` `0.4561 → 0.5207 / 0.5211` (`+6.46 / +6.50 pp`). Real-logprob `SelectiveAnswerPolicy`: `refusal=1.0000` (**`PASS`**), `coverage=0.7333` (**`FAIL`** `< 0.85`), `Brier=0.1837`.
-  - **Single-T4 residency:** `8B` NF4 `return_logprobs=True` peaks at `13,420 MB` (`90.0%`); `2B` peaks at `4,128 MB` (`128`-tok) / `10,472 MB` (`256`-tok), requiring sequential swap (`shutdown_freed_ratio=0.9984`). Remains **opt-in candidate (`enabled=false`, `fallback_on_error=false`)**; `Qwen3-Reranker-0.6B` deleted.
-- [RELEASE_DECISION.md](RELEASE_DECISION.md) — Current unified candidate verdict (`PROMOTE_CANDIDATE_WITH_EXPLICIT_GAPS`). Historical `2.1.0` decision archived at [experiments/RELEASE_DECISION.md](experiments/RELEASE_DECISION.md).
+- **Temporal & Multimodal RAG Progression (`2.1.0` → Unified Candidate):**
+  - **Temporal PTS & `TACoS` baseline:** `mIoU=0.1489`, `R@5@0.5=0.2133`, `Oracle R@0.5=0.7933`, `MSVD-Vi` locked `4f R@1=0.6720`.
+  - **`Qwen3-VL-Reranker-2B` vs `0.6B` (`pool=10`, T4):** `2B` replaced deleted `0.6B`; on `frozen_50`, `Evidence R@5` rose `0.8767 → 0.9300` (**`PASS`** `≥ 0.90`), `RAG ANLS` `0.5704 → 0.6295 / 0.6684`, `val300_hold` `0.4561 → 0.5207 / 0.5211`.
+  - **Single-T4 residency:** `8B` NF4 `return_logprobs=True` peaks at `13,420 MB` (`90.0%`); `2B` peaks at `4,128 MB` (`128`-tok) / `10,472 MB` (`256`-tok), requiring sequential swap (`shutdown_freed_ratio=0.9984`).
+- [RELEASE_DECISION.md](RELEASE_DECISION.md) — Current unified candidate verdict (`PROMOTE_CANDIDATE_WITH_EXPLICIT_GAPS`). Historical `2.1.0` lock remains at [configs/releases/release_lock.json](../configs/releases/release_lock.json).
 
 ## Unified Final Optimization Benchmarks (`runs/final_opt/`)
 

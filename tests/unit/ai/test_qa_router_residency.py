@@ -164,22 +164,23 @@ class TestV3ResidencyAndManifests(unittest.TestCase):
     def test_candidate_manifests_validate_cleanly(self) -> None:
         lock_path = REPO_ROOT / "configs" / "releases" / "release_lock.json"
         v2_rp_path = REPO_ROOT / "configs" / "releases" / "runtime_policy.json"
-        cand_rp_path = REPO_ROOT / "configs" / "releases" / "runtime_policy_candidate.json"
-        cand_lock_path = REPO_ROOT / "configs" / "releases" / "multimodal_candidate_lock.json"
+        cand_lock_path = REPO_ROOT / "configs" / "releases" / "release_lock_unified_candidate.json"
+        cand_rp_path = REPO_ROOT / "configs" / "releases" / "runtime_policy_unified_candidate.json"
 
         lock = ReleaseLock.from_file(lock_path)
+        cand_lock_obj = ReleaseLock.from_file(cand_lock_path)
         v2_rp = RuntimePolicy.from_file(v2_rp_path)
         cand_rp = RuntimePolicy.from_file(cand_rp_path)
         v2_rp.validate(release_lock=lock)
-        cand_rp.validate(release_lock=lock)
+        cand_rp.validate(release_lock=cand_lock_obj)
         self.assertNotEqual(
             compute_active_generation(lock, v2_rp),
-            compute_active_generation(lock, cand_rp),
+            compute_active_generation(cand_lock_obj, cand_rp),
         )
-        self.assertFalse(cand_rp.selective.enabled)
+        self.assertTrue(cand_rp.selective.enabled)
+        self.assertTrue(cand_rp.reranker.enabled)
         cand_lock = json.loads(cand_lock_path.read_text(encoding="utf-8"))
-        self.assertEqual(cand_lock["status"], "colab_t4_evaluated_partial_hold")
-        self.assertFalse(cand_lock["fine_tuning_performed"])
+        self.assertEqual(cand_lock["status"], "candidate")
 
     def test_esc50_vietnamese_prompts_and_openviic_dict_loader(self) -> None:
         import tempfile

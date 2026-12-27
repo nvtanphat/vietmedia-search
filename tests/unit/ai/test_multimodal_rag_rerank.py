@@ -50,16 +50,17 @@ class _StubVLReranker:
 
 class TestV32VLRerankerAndConfigs(unittest.TestCase):
     def test_candidate_policy_and_architecture_lock_validate(self) -> None:
-        lock = ReleaseLock.from_file(Path("configs/releases/release_lock.json"))
+        lock_base = ReleaseLock.from_file(Path("configs/releases/release_lock.json"))
         rp_prod = RuntimePolicy.from_file(Path("configs/releases/runtime_policy.json"))
-        rp_prod.validate(release_lock=lock)
+        rp_prod.validate(release_lock=lock_base)
         self.assertFalse(rp_prod.reranker.enabled)
-        rp_v32 = RuntimePolicy.from_file(Path("configs/releases/runtime_policy_rerank_candidate.json"))
-        rp_v32.validate(release_lock=lock)
-        self.assertEqual(rp_v32.reranker.model_revision, DEFAULT_VL_RERANKER_REVISION)
-        self.assertEqual(rp_v32.reranker.candidate_pool_size, 10)
-        self.assertEqual(rp_v32.reranker.model_id, "Qwen/Qwen3-VL-Reranker-2B")
-        self.assertFalse(rp_v32.reranker.fallback_on_error)
+        lock_cand = ReleaseLock.from_file(Path("configs/releases/release_lock_unified_candidate.json"))
+        rp_cand = RuntimePolicy.from_file(Path("configs/releases/runtime_policy_unified_candidate.json"))
+        rp_cand.validate(release_lock=lock_cand)
+        self.assertEqual(rp_cand.reranker.model_revision, DEFAULT_VL_RERANKER_REVISION)
+        self.assertEqual(rp_cand.reranker.candidate_pool_size, 20)
+        self.assertEqual(rp_cand.reranker.model_id, "Qwen/Qwen3-VL-Reranker-2B")
+        self.assertFalse(rp_cand.reranker.fallback_on_error)
 
     def test_formatting_preserves_diacritics_and_cache_isolation(self) -> None:
         cand = RerankerCandidate(
