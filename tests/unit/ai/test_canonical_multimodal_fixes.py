@@ -340,7 +340,7 @@ class TestCanonicalMultimodalFixes(unittest.TestCase):
             )
 
     def test_unified_policy_feature_extraction_changes_generation(self) -> None:
-        uni_lock = ReleaseLock.from_file(Path("releases/vms-unified-joint-bal-rerank2b-candidate/release_lock.json"))
+        uni_lock = ReleaseLock.from_file(Path("configs/releases/release_lock_unified_candidate.json"))
         uni_pol = RuntimePolicy.from_file(Path("configs/releases/runtime_policy_unified_candidate.json"))
         self.assertTrue(uni_pol.feature_extraction.asr_enabled)
         self.assertTrue(uni_pol.feature_extraction.audio_clap_enabled)
