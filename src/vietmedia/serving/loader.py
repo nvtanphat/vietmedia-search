@@ -139,12 +139,17 @@ def run_rerank_with_residency(
 
 def is_slot_resident(runtime: Any, slot_name: str) -> bool:
     """Return True when the requested model slot is currently loaded and resident."""
-    obj = {"retrieval": runtime._retrieval, "qa_qwen3_vl": runtime._qa, "reranker_vl_2b": runtime._reranker}.get(
-        slot_name
-    )
+    slots = {
+        "retrieval": runtime._retrieval,
+        "qa_qwen3_vl": runtime._qa,
+        "reranker_vl_2b": runtime._reranker,
+        "asr_whisper": getattr(runtime, "_asr", None),
+        "audio_clap": getattr(runtime, "_clap", None),
+    }
+    obj = slots.get(slot_name)
     if obj is None:
         return False
-    return bool(getattr(obj, "is_loaded", True))
+    return bool(getattr(obj, "is_loaded", getattr(obj, "_engine", getattr(obj, "model", True)) is not None))
 
 
 def effective_budget_s(runtime: Any, timeout_s: float | None, slot_name: str | None) -> float:

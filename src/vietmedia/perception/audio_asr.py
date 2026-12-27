@@ -50,13 +50,14 @@ def _safe_detect_audio(media_path: Path) -> tuple[bool | None, str | None]:
         return None, str(exc)[:200]
 
 
-def extract_audio_wav_16k(
+def extract_audio_wav_pcm(
     media_path: Path,
     out_wav: Path,
     *,
+    sample_rate: int = 16000,
     silence_rms_threshold: float = 0.002,
 ) -> dict[str, Any]:
-    """Extract mono 16 kHz PCM WAV via FFmpeg with explicit no-audio/decode/silence checks."""
+    """Extract mono PCM16 WAV via FFmpeg at requested sample rate with explicit status checks."""
     if not media_path.is_file():
         return {"status": "decode_error", "error": f"file_not_found:{media_path}", "duration_ms": 0, "rms": 0.0}
     has_audio, probe_err = _safe_detect_audio(media_path)
@@ -67,7 +68,20 @@ def extract_audio_wav_16k(
     ffmpeg = shutil.which("ffmpeg")
     if ffmpeg is None:
         return {"status": "decode_error", "error": "ffmpeg_not_found", "duration_ms": 0, "rms": 0.0}
-    cmd = [ffmpeg, "-y", "-i", str(media_path), "-vn", "-ac", "1", "-ar", "16000", "-f", "wav", str(out_wav)]
+    cmd = [
+        ffmpeg,
+        "-y",
+        "-i",
+        str(media_path),
+        "-vn",
+        "-ac",
+        "1",
+        "-ar",
+        str(int(sample_rate)),
+        "-f",
+        "wav",
+        str(out_wav),
+    ]
     proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
     if proc.returncode != 0 or not out_wav.is_file():
         return {"status": "decode_error", "error": (proc.stderr or "ffmpeg_failed")[:200], "duration_ms": 0, "rms": 0.0}
@@ -75,6 +89,16 @@ def extract_audio_wav_16k(
     if dur_ms <= 0 or rms < silence_rms_threshold:
         return {"status": "silence", "wav_path": str(out_wav), "duration_ms": dur_ms, "rms": round(rms, 6)}
     return {"status": "ok", "wav_path": str(out_wav), "duration_ms": dur_ms, "rms": round(rms, 6)}
+
+
+def extract_audio_wav_16k(
+    media_path: Path,
+    out_wav: Path,
+    *,
+    silence_rms_threshold: float = 0.002,
+) -> dict[str, Any]:
+    """Extract mono 16 kHz PCM WAV via FFmpeg with explicit no-audio/decode/silence checks."""
+    return extract_audio_wav_pcm(media_path, out_wav, sample_rate=16000, silence_rms_threshold=silence_rms_threshold)
 
 
 def _levenshtein_seq(ref: list[str], hyp: list[str]) -> int:
@@ -175,7 +199,17 @@ class UnifiedASRAdapter:
         )
 
     def unload(self) -> None:
+        import gc
+
         self._engine = None
+        gc.collect()
+        try:
+            import torch
+
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+        except Exception:
+            pass
 
     def _load_wav_array_16k(self, audio_path: Path) -> Any:
         if audio_path.suffix.lower() != ".wav":
@@ -211,7 +245,10 @@ class UnifiedASRAdapter:
         return ASRChunk(s_ms, max(s_ms + 1, e_ms), str(ch.get("text") or "").strip(), 0.75, 0.0), e_ms
 
     def _run_transformers(self, audio_path: Path) -> tuple[list[ASRChunk], int]:
-        res = self._engine(str(audio_path), return_timestamps=True)
+        inp = self._load_wav_array_16k(audio_path)
+        res = self._engine(
+            inp, return_timestamps=True, generate_kwargs={"language": self.language, "task": "transcribe"}
+        )
         chunks: list[ASRChunk] = []
         max_end_ms = 0
         for ch in list(res.get("chunks") or []):

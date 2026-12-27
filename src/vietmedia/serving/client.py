@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import base64
-import io
 from pathlib import Path
 from typing import Any
 
@@ -14,6 +12,14 @@ from src.vietmedia.config import ReleaseLock, RuntimePolicy, compute_active_gene
 from src.vietmedia.grounding import EvidenceItem
 from src.vietmedia.qa import QAResponse
 from src.vietmedia.retrieval import normalize_query_vi
+from src.vietmedia.serving.endpoints.audio_client import (
+    encode_pil_images_batched_http,
+    encode_pil_png_bounded,
+    post_audio_embed,
+    post_audio_embed_text,
+    post_audio_transcribe,
+    verify_response_identity,
+)
 from src.vietmedia.serving.runtime import (
     AIRuntime,
     InferenceQueueFullError,
@@ -22,6 +28,22 @@ from src.vietmedia.serving.runtime import (
     TextEmbeddingCache,
     resolve_effective_configs,
 )
+
+
+def _raise_for_ai_status(resp: httpx.Response) -> None:
+    if resp.status_code == 429:
+        raise InferenceQueueFullError(resp.text or "ai-service queue saturated")
+    if resp.status_code == 504:
+        raise InferenceTimeoutError(resp.text or "ai-service inference timed out")
+    if resp.status_code == 422:
+        try:
+            detail = str(resp.json().get("detail", resp.text))
+        except Exception:
+            detail = resp.text
+        raise ValueError(detail)
+    if resp.status_code in (502, 503, 530):
+        raise RuntimeError(f"ai-service unavailable: HTTP {resp.status_code}")
+    resp.raise_for_status()
 
 
 def _serialize_evidence_item(e: EvidenceItem) -> dict[str, Any]:
@@ -56,16 +78,10 @@ def _serialize_rerank_candidate(c: Any) -> dict[str, Any]:
         "bbox": list(c.bbox) if c.bbox is not None else None,
         "base_score": float(c.base_score),
         "base_rank": int(c.base_rank),
-        "image_b64": _encode_pil_png_b64(c.image) if c.image is not None else None,
-        "video_frames_b64": [_encode_pil_png_b64(f) for f in c.video_frames],
+        "image_b64": encode_pil_png_bounded(c.image, max_side=512) if c.image is not None else None,
+        "video_frames_b64": [encode_pil_png_bounded(f, max_side=512) for f in c.video_frames],
         "frame_timestamps_ms": list(c.frame_timestamps_ms),
     }
-
-
-def _encode_pil_png_b64(img: Any) -> str:
-    buf = io.BytesIO()
-    img.convert("RGB").save(buf, format="PNG")
-    return base64.b64encode(buf.getvalue()).decode("ascii")
 
 
 class RemoteAIRuntime:
@@ -121,13 +137,7 @@ class RemoteAIRuntime:
             raise InferenceTimeoutError(f"ai-service request timed out: {path}") from exc
         except httpx.HTTPError as exc:
             raise RuntimeError(f"ai-service unavailable: {exc}") from exc
-        if resp.status_code == 429:
-            raise InferenceQueueFullError(resp.text or "ai-service queue saturated")
-        if resp.status_code == 504:
-            raise InferenceTimeoutError(resp.text or "ai-service inference timed out")
-        if resp.status_code in (502, 503, 530):
-            raise RuntimeError(f"ai-service unavailable: HTTP {resp.status_code}")
-        resp.raise_for_status()
+        _raise_for_ai_status(resp)
         return dict(resp.json())
 
     def _verify_remote_parity(self, body: dict[str, Any]) -> dict[str, Any] | None:
@@ -160,6 +170,7 @@ class RemoteAIRuntime:
         if cached is not None:
             return cached, True
         data = self._post("/internal/embed/text", {"texts": [query_vi]})
+        verify_response_identity(data, self.active_generation)
         vec = np.asarray(data["embeddings"][0], dtype=np.float32)
         self._text_cache.put(cache_key, vec)
         return vec, False
@@ -170,9 +181,20 @@ class RemoteAIRuntime:
         return self.encode_pil_images([Image.open(p).convert("RGB") for p in image_paths])
 
     def encode_pil_images(self, images: list[Any]) -> np.ndarray:
-        data = self._post("/internal/embed/pil-images", {"images_b64": [_encode_pil_png_b64(im) for im in images]})
-        out: np.ndarray = np.asarray(data["embeddings"], dtype=np.float32)
-        return out
+        return encode_pil_images_batched_http(self._post, images, batch_size=12, max_side=768)
+
+    def transcribe_audio(
+        self, audio_path: Path, *, has_audio_stream: bool | None = None, duration_ms: int = 0
+    ) -> dict[str, Any]:
+        return post_audio_transcribe(self._post, audio_path, has_audio_stream=has_audio_stream, duration_ms=duration_ms)
+
+    def encode_audio_windows(
+        self, audio_path: Path, *, window_s: float = 10.0, stride_s: float = 5.0
+    ) -> dict[str, Any]:
+        return post_audio_embed(self._post, audio_path, window_s=window_s, stride_s=stride_s)
+
+    def encode_audio_query_text(self, query_en: str) -> np.ndarray:
+        return post_audio_embed_text(self._post, [query_en])[0]
 
     def answer_qa(
         self,
@@ -190,7 +212,7 @@ class RemoteAIRuntime:
     ) -> QAResponse:
         payload = {
             "question_vi": question_vi,
-            "images_b64": [_encode_pil_png_b64(im) for im in images],
+            "images_b64": [encode_pil_png_bounded(im, max_side=1024) for im in images],
             "evidence": [_serialize_evidence_item(e) for e in evidence],
             "qa_mode": qa_mode,
             "return_logprobs": bool(return_logprobs),
@@ -200,6 +222,7 @@ class RemoteAIRuntime:
             "allow_visual_fallback": bool(allow_visual_fallback),
         }
         data = self._post("/internal/qa", payload)
+        verify_response_identity(data, self.active_generation)
         return QAResponse(
             status=str(data["status"]),
             answer_vi=str(data.get("answer_vi", "")),
@@ -226,7 +249,7 @@ class RemoteAIRuntime:
         payload = {
             "question_vi": question_vi,
             "candidate_answer": candidate_answer,
-            "images_b64": [_encode_pil_png_b64(im) for im in images],
+            "images_b64": [encode_pil_png_bounded(im, max_side=1024) for im in images],
             "ocr_snippets": list(ocr_snippets[:8]),
             "retrieval_signals": {k: float(v) for k, v in retrieval_signals.items() if isinstance(v, (int, float))},
             "mean_logprob": mean_logprob,
@@ -251,6 +274,7 @@ class RemoteAIRuntime:
             "base_weight": base_weight,
         }
         data = self._post("/internal/rerank", payload, timeout_s=timeout_s)
+        verify_response_identity(data, self.active_generation)
         by_id = {c.evidence_id: c for c in candidates}
         rows = [
             (by_id[r["evidence_id"]], float(r["fused_score"]), r.get("rerank_score")) for r in data.get("ranked", [])

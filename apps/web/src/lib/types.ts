@@ -102,6 +102,7 @@ export interface SearchResponse {
   degraded_reason: string | null;
   lexical_sources: string[];
   results: SearchResultItem[];
+  moments?: Array<{ asset_id: string; segment_id: string; start_ms: number; end_ms: number; score: number; modality: string }>;
   latency_ms: { total: number; retrieval: number; rerank: number };
 }
 

@@ -173,6 +173,7 @@ class SearchResponse(BaseModel):
     degraded_reason: str | None = None
     lexical_sources: list[str] = Field(default_factory=list)
     results: list[SearchResultItem]
+    moments: list[dict[str, Any]] = Field(default_factory=list)
     latency_ms: dict[str, float]
 
 

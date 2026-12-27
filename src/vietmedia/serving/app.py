@@ -16,6 +16,7 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response, 
 from pydantic import BaseModel, Field, model_validator
 
 from src.vietmedia.grounding import EvidenceItem
+from src.vietmedia.serving.endpoints.audio import register_audio_routes
 from src.vietmedia.serving.rerank_api import InternalRerankRequest, handle_internal_rerank
 from src.vietmedia.serving.runtime import (
     AIRuntime,
@@ -102,12 +103,14 @@ def _decode_b64_images(images_b64: list[str]) -> list[Any]:
 def _call_bounded_endpoint(fn: Any) -> Any:
     try:
         return fn()
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
     except InferenceQueueFullError as exc:
         raise HTTPException(status_code=429, detail=str(exc), headers={"Retry-After": "2"}) from exc
     except InferenceTimeoutError as exc:
         raise HTTPException(status_code=504, detail=str(exc)) from exc
     except RuntimeError as exc:
-        if "reranker_unavailable" in str(exc):
+        if "reranker_unavailable" in str(exc) or "disabled_in_policy" in str(exc):
             raise HTTPException(status_code=503, detail=str(exc)) from exc
         raise
 
@@ -173,6 +176,9 @@ def _handle_internal_qa(rt: Any, body: InternalQARequest) -> dict[str, Any]:
         use_selective_citations=body.use_selective_citations,
         allow_visual_fallback=body.allow_visual_fallback,
     )
+    eff_qa = getattr(rt, "effective_qa_config", None)
+    ad_sha = eff_qa.adapter.sha256 if (eff_qa is not None and eff_qa.adapter is not None) else None
+    model_ver = f"{eff_qa.model_id}@{eff_qa.model_revision[:8]}" if eff_qa is not None else None
     return {
         "status": resp.status,
         "qa_mode": resp.qa_mode,
@@ -182,6 +188,9 @@ def _handle_internal_qa(rt: Any, body: InternalQARequest) -> dict[str, Any]:
         "validation_error": resp.validation_error,
         "latency_ms": resp.latency_ms,
         "mean_logprob": resp.mean_logprob,
+        "active_generation": getattr(rt, "active_generation", None),
+        "model_version": model_ver,
+        "adapter_sha256": ad_sha,
     }
 
 
@@ -245,6 +254,7 @@ def create_serving_app(settings: Any = None, *, runtime: Any = None) -> FastAPI:
     app.state.runtime = runtime if runtime is not None else AIRuntime(cfg)
     _register_health_routes(app)
     _register_inference_routes(app)
+    register_audio_routes(app, _require_internal_token, _call_bounded_endpoint)
     return app
 
 

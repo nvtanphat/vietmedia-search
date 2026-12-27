@@ -100,6 +100,16 @@ def _score_citation_item(
     return (total, -idx, item.evidence_id) if total > 0.0 else None
 
 
+def _fallback_citation_ids(
+    supplied_evidence: list[EvidenceItem], max_citations: int, allow_visual_fallback: bool
+) -> list[str]:
+    if len(supplied_evidence) == 1 or allow_visual_fallback:
+        return [supplied_evidence[0].evidence_id]
+    if len({e.source_image_id for e in supplied_evidence}) == 1:
+        return [e.evidence_id for e in supplied_evidence[:max_citations]]
+    return []
+
+
 def select_grounded_citations(
     answer_vi: str,
     question_vi: str,
@@ -120,9 +130,7 @@ def select_grounded_citations(
     if scored:
         scored.sort(reverse=True)
         return [eid for _sc, _nidx, eid in scored[:max_citations]]
-    if len(supplied_evidence) == 1 or allow_visual_fallback:
-        return [supplied_evidence[0].evidence_id]
-    return []
+    return _fallback_citation_ids(supplied_evidence, max_citations, allow_visual_fallback)
 
 
 def _is_supported_by_item(ans_toks: set[str], item: EvidenceItem | None) -> bool:

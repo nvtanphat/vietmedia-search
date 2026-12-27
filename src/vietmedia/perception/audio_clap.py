@@ -95,6 +95,31 @@ def translate_acoustic_query_vi_to_en(query_vi: str, *, translator: Any = None) 
     return norm
 
 
+def _load_wav_48k_mono(audio_path: Path, tmp_dir: Path) -> np.ndarray | None:
+    import wave
+
+    from src.vietmedia.perception.audio_asr import extract_audio_wav_pcm
+
+    wav_path = audio_path
+    if audio_path.suffix.lower() != ".wav":
+        ext = extract_audio_wav_pcm(audio_path, tmp_dir / "a48k.wav", sample_rate=CLAP_SAMPLE_RATE)
+        if ext["status"] != "ok":
+            return None
+        wav_path = Path(ext["wav_path"])
+    with wave.open(str(wav_path), "rb") as wf:
+        sr, ch, sw = wf.getframerate(), max(1, wf.getnchannels()), wf.getsampwidth()
+        raw = wf.readframes(wf.getnframes()) if (sr == CLAP_SAMPLE_RATE and sw == 2) else b""
+    if not raw:
+        ext = extract_audio_wav_pcm(audio_path, tmp_dir / "a48k.wav", sample_rate=CLAP_SAMPLE_RATE)
+        if ext["status"] != "ok":
+            return None
+        with wave.open(ext["wav_path"], "rb") as wf2:
+            raw, ch = wf2.readframes(wf2.getnframes()), max(1, wf2.getnchannels())
+    arr = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
+    out: np.ndarray = arr.reshape(-1, ch).mean(axis=1) if ch > 1 else arr
+    return out
+
+
 class ClapAudioEncoder:
     """Lazy-loaded LAION-CLAP encoder operating strictly in a separate 512-d acoustic vector space."""
 
@@ -119,8 +144,18 @@ class ClapAudioEncoder:
         self.model.eval()
 
     def unload(self) -> None:
+        import gc
+
         self.model = None
         self.processor = None
+        gc.collect()
+        try:
+            import torch
+
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+        except Exception:
+            pass
 
     def encode_audio_waveforms(
         self,
@@ -168,19 +203,16 @@ class ClapAudioEncoder:
         return validate_and_normalize_embeddings(np.concatenate(chunks, axis=0), expected_dim=self.embedding_dim)
 
     def encode_audio_file_windows(
-        self,
-        audio_path: Path,
-        *,
-        window_s: float = 10.0,
-        stride_s: float = 5.0,
+        self, audio_path: Path, *, window_s: float = 10.0, stride_s: float = 5.0
     ) -> tuple[list[AudioWindow], np.ndarray]:
-        """Load audio resampled to 48 kHz, slice non-silent windows, and return embeddings."""
-        import librosa
+        """Load mono 48 kHz waveform via FFmpeg/stdlib WAV (no librosa required), slice, and embed."""
+        import tempfile
 
-        wav, _sr = librosa.load(str(audio_path), sr=CLAP_SAMPLE_RATE, mono=True)
+        with tempfile.TemporaryDirectory(prefix="vms_clap_") as td:
+            wav = _load_wav_48k_mono(audio_path, Path(td))
+        if wav is None:
+            return [], np.zeros((0, self.embedding_dim), dtype=np.float32)
         windows = slice_audio_windows(wav, sample_rate=CLAP_SAMPLE_RATE, window_s=window_s, stride_s=stride_s)
         if not windows:
-            empty: np.ndarray = np.zeros((0, self.embedding_dim), dtype=np.float32)
-            return [], empty
-        embs = self.encode_audio_waveforms([w.waveform for w in windows], sample_rate=CLAP_SAMPLE_RATE)
-        return windows, embs
+            return [], np.zeros((0, self.embedding_dim), dtype=np.float32)
+        return windows, self.encode_audio_waveforms([w.waveform for w in windows], sample_rate=CLAP_SAMPLE_RATE)

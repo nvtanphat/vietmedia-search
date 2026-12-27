@@ -110,6 +110,8 @@ class AIRuntime:
         self._retrieval: SiglipRetrievalEncoder | None = None
         self._qa: Qwen3VLAdapter | None = None
         self._reranker: Qwen3VLRerankerAdapter | None = None
+        self._asr: Any = None
+        self._clap: Any = None
         self._residency = ModelResidencyManager(budget_mb=RESIDENCY_BUDGET_MB, cleanup_fn=release_cuda_cache)
         self._text_cache = TextEmbeddingCache(max_size=512)
         self._tls = threading.local()
@@ -160,27 +162,8 @@ class AIRuntime:
     def rerank_candidates(self, **kw: Any) -> tuple[list[tuple[Any, float, float | None]], str | None, dict[str, Any]]:
         return dispatch_rerank(self, **kw)
 
-    def _run_bounded(
-        self,
-        fn: Callable[[], T],
-        timeout_s: float | None = None,
-        *,
-        lane: str = "qa",
-        cost_spec: RequestCostSpec | None = None,
-        cancel_event: threading.Event | None = None,
-        offered_at: float | None = None,
-        observe_cost: bool = True,
-    ) -> T:
-        return run_bounded(
-            self,
-            fn,
-            timeout_s=timeout_s,
-            lane=lane,
-            cost_spec=cost_spec,
-            cancel_event=cancel_event,
-            offered_at=offered_at,
-            observe_cost=observe_cost,
-        )
+    def _run_bounded(self, fn: Callable[[], T], timeout_s: float | None = None, **kw: Any) -> T:
+        return run_bounded(self, fn, timeout_s=timeout_s, **kw)
 
     def queue_stats(self) -> dict[str, Any]:
         return self._scheduler.queue_stats()
@@ -258,15 +241,10 @@ class AIRuntime:
             images=images,
             evidence=evidence,
             qa_mode=qa_mode,
-            annotated_relevant_sources=kw.get("annotated_relevant_sources"),
-            timeout_s=kw.get("timeout_s"),
-            offered_at=kw.get("offered_at"),
-            total_pixel_budget=kw.get("total_pixel_budget"),
-            return_logprobs=bool(kw.get("return_logprobs", False)),
-            include_evidence_context=bool(kw.get("include_evidence_context", False)),
-            allocation_weights=kw.get("allocation_weights"),
-            use_selective_citations=bool(kw.get("use_selective_citations", False)),
-            allow_visual_fallback=bool(kw.get("allow_visual_fallback", False)),
+            annotated_relevant_sources=kw.pop("annotated_relevant_sources", None),
+            timeout_s=kw.pop("timeout_s", None),
+            offered_at=kw.pop("offered_at", None),
+            **kw,
         )
 
     def verify_evidence_labels(
@@ -282,11 +260,29 @@ class AIRuntime:
     def generate_auxiliary_text(self, **kw: Any) -> tuple[str, float, dict[str, Any]]:
         return dispatch_auxiliary_text(self, **kw)
 
+    def transcribe_audio(self, audio_path: Path, **kw: Any) -> dict[str, Any]:
+        from src.vietmedia.serving.endpoints.audio import transcribe_audio_with_residency
+
+        return transcribe_audio_with_residency(self, audio_path, **kw)
+
+    def encode_audio_windows(self, audio_path: Path, **kw: Any) -> dict[str, Any]:
+        from src.vietmedia.serving.endpoints.audio import embed_audio_with_residency
+
+        return embed_audio_with_residency(self, audio_path, **kw)
+
+    def encode_audio_query_text(self, query_en: str) -> np.ndarray:
+        from src.vietmedia.serving.endpoints.audio import encode_audio_text_with_residency
+
+        out: np.ndarray = np.asarray(
+            encode_audio_text_with_residency(self, [query_en])["embeddings"][0], dtype=np.float32
+        )
+        return out
+
     def shutdown(self) -> None:
         self._shutdown = True
         self._scheduler.shutdown()
-        for slot in ("reranker_vl_2b", "qa_qwen3_vl"):
+        for slot in ("reranker_vl_2b", "qa_qwen3_vl", "asr_whisper", "audio_clap"):
             self._residency.release(slot)
-        for attr in (self._retrieval, self._qa, self._reranker):
+        for attr in (self._retrieval, self._qa, self._reranker, self._asr, self._clap):
             if attr is not None:
                 attr.unload()

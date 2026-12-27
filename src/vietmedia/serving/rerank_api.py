@@ -74,4 +74,5 @@ def handle_internal_rerank(rt: Any, body: InternalRerankRequest, decode_b64_fn: 
         "ranked": [{"evidence_id": r[0].evidence_id, "fused_score": r[1], "rerank_score": r[2]} for r in rows],
         "fallback_reason": fb,
         "meta": meta,
+        "active_generation": getattr(rt, "active_generation", None),
     }

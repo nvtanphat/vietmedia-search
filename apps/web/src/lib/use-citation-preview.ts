@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import { api } from "@/lib/api";
 import type { PreviewModalTarget } from "@/components/MediaPreviewModal";
 import type { CitationItem, MediaKind } from "@/lib/types";
@@ -8,23 +8,32 @@ import type { CitationItem, MediaKind } from "@/lib/types";
 async function loadModalDetail(
   activeWs: string,
   assetId: string,
+  reqId: number,
+  reqIdRef: React.MutableRefObject<number>,
   setTarget: React.Dispatch<React.SetStateAction<PreviewModalTarget | null>>,
 ) {
   if (!activeWs) {
-    setTarget((prev) => (prev ? { ...prev, loading: false, error: "Chưa chọn Workspace." } : null));
+    if (reqIdRef.current === reqId) {
+      setTarget((prev) => (prev ? { ...prev, loading: false, error: "Chưa chọn Workspace." } : null));
+    }
     return;
   }
   try {
     const detail = await api.getAsset(activeWs, assetId);
-    setTarget((prev) => (prev ? { ...prev, loading: false, detail } : null));
+    if (reqIdRef.current === reqId) {
+      setTarget((prev) => (prev ? { ...prev, loading: false, detail } : null));
+    }
   } catch (err) {
-    const msg = err instanceof Error ? err.message : "Không tải được tài nguyên.";
-    setTarget((prev) => (prev ? { ...prev, loading: false, error: msg } : null));
+    if (reqIdRef.current === reqId) {
+      const msg = err instanceof Error ? err.message : "Không tải được tài nguyên.";
+      setTarget((prev) => (prev ? { ...prev, loading: false, error: msg } : null));
+    }
   }
 }
 
 export function useMediaPreviewModal(activeWs: string) {
   const [target, setTarget] = useState<PreviewModalTarget | null>(null);
+  const reqIdRef = useRef(0);
 
   const openAsset = useCallback((opts: {
     assetId: string;
@@ -35,11 +44,13 @@ export function useMediaPreviewModal(activeWs: string) {
     bbox?: number[] | null;
     evidenceId?: string;
   }) => {
+    const nextReq = reqIdRef.current + 1;
+    reqIdRef.current = nextReq;
     setTarget({
       title: opts.title, kind: opts.kind, detail: null, loading: true,
       startMs: opts.startMs, endMs: opts.endMs, bbox: opts.bbox, evidenceId: opts.evidenceId,
     });
-    void loadModalDetail(activeWs, opts.assetId, setTarget);
+    void loadModalDetail(activeWs, opts.assetId, nextReq, reqIdRef, setTarget);
   }, [activeWs]);
 
   const openCitation = useCallback((c: CitationItem) => {
@@ -49,6 +60,9 @@ export function useMediaPreviewModal(activeWs: string) {
     });
   }, [openAsset]);
 
-  const close = useCallback(() => setTarget(null), []);
+  const close = useCallback(() => {
+    reqIdRef.current += 1;
+    setTarget(null);
+  }, []);
   return { target, openAsset, openCitation, close };
 }

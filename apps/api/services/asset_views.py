@@ -6,13 +6,53 @@ import logging
 import mimetypes
 from typing import Any
 
-from sqlalchemy import select
+from fastapi import HTTPException, status
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from apps.api.db import Asset, AssetVersion, Segment
+from apps.api.config import Settings
+from apps.api.db import Asset, AssetVersion, Segment, Workspace
 from apps.api.storage import ObjectStore
 
 logger = logging.getLogger(__name__)
+
+
+def get_asset_latest_version(db: Session, asset_id: str) -> AssetVersion | None:
+    """Return latest AssetVersion row for an asset."""
+    ver: AssetVersion | None = db.scalar(
+        select(AssetVersion).where(AssetVersion.asset_id == asset_id).order_by(AssetVersion.created_at.desc())
+    )
+    return ver
+
+
+def build_intent_response(
+    store: ObjectStore, settings: Settings, asset: Asset, ver: AssetVersion, *, replay: bool
+) -> dict[str, Any]:
+    """Never reissue a writable PUT URL once an asset leaves UPLOADING."""
+    upload_url = store.presign_put(ver.blob_key, ver.mime) if asset.status == "UPLOADING" else ""
+    return {
+        "asset_id": asset.id,
+        "asset_version_id": ver.id,
+        "status": asset.status,
+        "blob_key": ver.blob_key,
+        "upload_url": upload_url,
+        "expires_in_s": settings.s3_presign_ttl_s if upload_url else 0,
+        "idempotent_replay": replay,
+    }
+
+
+def check_workspace_quota(db: Session, workspace_id: str, new_bytes: int) -> None:
+    """Fail closed with HTTP 413 when live workspace bytes + new_bytes exceeds quota."""
+    ws = db.get(Workspace, workspace_id)
+    if ws is None:
+        return
+    stmt = (
+        select(func.coalesce(func.sum(AssetVersion.bytes), 0))
+        .join(Asset, Asset.id == AssetVersion.asset_id)
+        .where(Asset.workspace_id == workspace_id, Asset.deleted_at.is_(None))
+    )
+    if int(db.scalar(stmt) or 0) + int(new_bytes) > int(ws.quota_bytes):
+        raise HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail="workspace_quota_exceeded")
 
 
 def _presign_optional(store: ObjectStore, key: str | None, asset_id: str) -> str | None:

@@ -80,6 +80,14 @@
     "anti_starvation_max_retrieval": 4,
     "inference_timeout_s": 60.0
   },
+  "feature_extraction": {
+    "region_tiling_enabled": true,
+    "video_hierarchical_enabled": true,
+    "asr_enabled": true,
+    "audio_clap_enabled": true,
+    "ocr_store_spans": true,
+    "feature_fingerprint": "unified_multimodal_r_v_asr_clap"
+  },
   "provenance": {
     "status": "candidate_with_explicit_gaps",
     "architecture_lock": "configs/releases/retrieval_architecture_lock.json",

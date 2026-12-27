@@ -15,7 +15,12 @@ from sqlalchemy.orm import Session
 from apps.api.config import Settings
 from apps.api.db import Asset, AssetVersion, Job, OutboxEvent
 from apps.api.schemas import ALLOWED_UPLOAD_MIMES
-from apps.api.services.asset_views import serialize_asset_detail
+from apps.api.services.asset_views import (
+    build_intent_response,
+    check_workspace_quota,
+    get_asset_latest_version,
+    serialize_asset_detail,
+)
 from apps.api.services.jobs import cancel_active_asset_jobs
 from apps.api.storage import ObjectStore, build_object_key
 
@@ -65,27 +70,6 @@ def _enqueue_job(
         payload.update(extra_payload)
     db.add(OutboxEvent(event_type=event_type, payload=payload))
     return job
-
-
-def _get_asset_latest_version(db: Session, asset_id: str) -> AssetVersion | None:
-    ver: AssetVersion | None = db.scalar(
-        select(AssetVersion).where(AssetVersion.asset_id == asset_id).order_by(AssetVersion.created_at.desc())
-    )
-    return ver
-
-
-def _intent_response(
-    store: ObjectStore, settings: Settings, asset: Asset, ver: AssetVersion, *, replay: bool
-) -> dict[str, Any]:
-    return {
-        "asset_id": asset.id,
-        "asset_version_id": ver.id,
-        "status": asset.status,
-        "blob_key": ver.blob_key,
-        "upload_url": store.presign_put(ver.blob_key, ver.mime),
-        "expires_in_s": settings.s3_presign_ttl_s,
-        "idempotent_replay": replay,
-    }
 
 
 def _validate_upload_request(mime: str, size_bytes: int, sha256: str, settings: Settings) -> tuple[str, str, str]:
@@ -158,11 +142,12 @@ def create_upload_intent(
         )
     )
     if existing is not None:
-        ver = db.scalar(
-            select(AssetVersion).where(AssetVersion.asset_id == existing.id).order_by(AssetVersion.created_at.desc())
-        )
+        ver = get_asset_latest_version(db, existing.id)
         if ver is not None:
-            return _intent_response(store, settings, existing, ver, replay=True)
+            if ver.sha256 != clean_sha or int(ver.bytes) != int(size_bytes) or ver.mime != mime:
+                raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="idempotency_key_conflict")
+            return build_intent_response(store, settings, existing, ver, replay=True)
+    check_workspace_quota(db, workspace_id, size_bytes)
     asset, ver = _persist_new_asset_and_version(
         db,
         workspace_id=workspace_id,
@@ -175,7 +160,7 @@ def create_upload_intent(
         mime=mime,
         size_bytes=size_bytes,
     )
-    return _intent_response(store, settings, asset, ver, replay=False)
+    return build_intent_response(store, settings, asset, ver, replay=False)
 
 
 def _get_live_asset_and_version(db: Session, workspace_id: str, asset_id: str) -> tuple[Asset, AssetVersion]:
@@ -184,7 +169,7 @@ def _get_live_asset_and_version(db: Session, workspace_id: str, asset_id: str) -
     )
     if asset is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="asset_not_found")
-    ver = _get_asset_latest_version(db, asset.id)
+    ver = get_asset_latest_version(db, asset.id)
     if ver is None:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="asset_version_missing")
     return asset, ver
@@ -272,7 +257,7 @@ def request_delete(db: Session, *, workspace_id: str, asset_id: str, generation:
     if asset.deleted_at is None:
         asset.deleted_at, asset.status = datetime.now(UTC), "DELETING"
     cancel_active_asset_jobs(db, asset.id, reason="asset_deleted")
-    ver = _get_asset_latest_version(db, asset.id)
+    ver = get_asset_latest_version(db, asset.id)
     existing: Job | None = db.scalar(select(Job).where(Job.asset_id == asset.id, Job.job_type == "delete"))
     if existing is not None:
         return existing

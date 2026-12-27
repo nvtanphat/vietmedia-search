@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Check, FileUp, RefreshCw, Trash2 } from "lucide-react";
 import { BrandHeader } from "@/components/BrandHeader";
 import { api, putBlobWithProgress } from "@/lib/api";
@@ -10,6 +10,8 @@ import { useSession } from "@/lib/session-context";
 import type { JobStatus } from "@/lib/types";
 
 interface UploadEntry {
+  id: string;
+  file?: File;
   filename: string;
   size: number;
   progress: number;
@@ -68,11 +70,12 @@ function Dropzone({ onFiles }: { onFiles: (f: FileList | null) => void }) {
 
 function QueueMetaError({ entry, onRetry }: { entry: UploadEntry; onRetry: () => void }) {
   const errMsg = entry.error ?? entry.job?.last_error;
-  const canRetry = Boolean(entry.job?.retryable && entry.job.state.startsWith("FAILED"));
+  const canRetryJob = Boolean(entry.job?.retryable && entry.job.state.startsWith("FAILED"));
+  const canRetryUpload = Boolean(entry.error && entry.file && !entry.job);
   return (
     <>
       {errMsg && <p className="font-body text-[12px] text-error">{errMsg}</p>}
-      {canRetry && (
+      {(canRetryJob || canRetryUpload) && (
         <button type="button" onClick={onRetry} className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded border border-outline-variant bg-surface-container-lowest font-label text-[12px] text-on-surface hover:bg-surface-container-low">
           <RefreshCw className="w-3 h-3" />Thử lại
         </button>
@@ -100,45 +103,77 @@ function QueueRow({ entry, onRetry }: { entry: UploadEntry; onRetry: () => void 
   );
 }
 
+function makeEntryId(): string {
+  return typeof crypto !== "undefined" && crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`;
+}
+
+async function pollUploadJob(
+  ws: string,
+  jobId: string,
+  isMounted: () => boolean,
+  update: (patch: Partial<UploadEntry>) => void,
+) {
+  for (let i = 0; i < 60; i += 1) {
+    await new Promise((r) => setTimeout(r, 2000));
+    if (!isMounted()) return;
+    try {
+      const job = await api.getJob(ws, jobId);
+      update({ job, phase: job.state, error: undefined });
+      if (job.state === "READY" || job.state.startsWith("FAILED") || job.state === "CANCELLED") return;
+    } catch (err) {
+      update({ error: err instanceof Error ? err.message : "Mất kết nối theo dõi tác vụ." });
+      return;
+    }
+  }
+  update({ error: "Hết thời gian chờ lập chỉ mục. Hãy kiểm tra Thư viện." });
+}
+
+async function runRetryAction(ws: string, entry: UploadEntry, isMounted: () => boolean, upd: (p: Partial<UploadEntry>) => void) {
+  if (!entry.job && entry.file) {
+    upd({ progress: 0, phase: "Đang thử lại…", error: undefined });
+    try { await uploadSingleFile(ws, entry.file, upd, (w, j) => pollUploadJob(w, j, isMounted, upd)); }
+    catch (err) { upd({ phase: "Lỗi", error: err instanceof Error ? err.message : "Upload thất bại." }); }
+    return;
+  }
+  if (!entry.job) return;
+  try {
+    const next = await api.retryJob(ws, entry.job.id);
+    upd({ job: next, phase: next.state, error: undefined });
+    void pollUploadJob(ws, next.id, isMounted, upd);
+  } catch (err) { upd({ error: err instanceof Error ? err.message : "Không thể thử lại tác vụ." }); }
+}
+
 function useUploadEntries() {
   const { activeWs, openAuth } = useSession();
   const [entries, setEntries] = useState<UploadEntry[]>([]);
-  const updateEntry = (idx: number, patch: Partial<UploadEntry>) =>
-    setEntries((prev) => prev.map((e, i) => (i === idx ? { ...e, ...patch } : e)));
-
-  const pollJob = async (ws: string, jobId: string, idx: number) => {
-    for (let i = 0; i < 60; i += 1) {
-      await new Promise((r) => setTimeout(r, 2000));
-      const job = await api.getJob(ws, jobId);
-      updateEntry(idx, { job, phase: job.state });
-      if (job.state === "READY" || job.state.startsWith("FAILED") || job.state === "CANCELLED") return;
-    }
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
+  const isMounted = () => mountedRef.current;
+  const updateById = (id: string, patch: Partial<UploadEntry>) => {
+    if (mountedRef.current) setEntries((prev) => prev.map((e) => (e.id === id ? { ...e, ...patch } : e)));
   };
-
   const handleFiles = async (fileList: FileList | null) => {
     if (!fileList || fileList.length === 0) return;
     if (!activeWs) { openAuth(); return; }
-    const files = Array.from(fileList);
-    const startIdx = entries.length;
-    setEntries((prev) => [...prev, ...files.map((f) => ({ filename: f.name, size: f.size, progress: 0, phase: "Đang tính SHA-256…" }))]);
-    for (let i = 0; i < files.length; i += 1) {
-      try { await uploadSingleFile(activeWs, files[i], (p) => updateEntry(startIdx + i, p), (w, j) => pollJob(w, j, startIdx + i)); }
-      catch (err) { updateEntry(startIdx + i, { phase: "Lỗi", error: err instanceof Error ? err.message : "Upload thất bại." }); }
+    const created = Array.from(fileList).map((f) => ({ id: makeEntryId(), file: f, filename: f.name, size: f.size, progress: 0, phase: "Đang tính SHA-256…" }));
+    setEntries((prev) => [...prev, ...created]);
+    for (const item of created) {
+      const upd = (p: Partial<UploadEntry>) => updateById(item.id, p);
+      try { await uploadSingleFile(activeWs, item.file, upd, (w, j) => pollUploadJob(w, j, isMounted, upd)); }
+      catch (err) { upd({ phase: "Lỗi", error: err instanceof Error ? err.message : "Upload thất bại." }); }
     }
   };
-
-  const retryEntry = async (idx: number) => {
-    const job = entries[idx]?.job;
-    if (!activeWs || !job) return;
-    const next = await api.retryJob(activeWs, job.id);
-    updateEntry(idx, { job: next, phase: next.state, error: undefined });
-    void pollJob(activeWs, next.id, idx);
+  const retryEntry = async (id: string) => {
+    const entry = entries.find((e) => e.id === id);
+    if (activeWs && entry) await runRetryAction(activeWs, entry, isMounted, (p) => updateById(id, p));
   };
-
   return { entries, handleFiles, retryEntry, clearEntries: () => setEntries([]) };
 }
 
-function UploadQueueSidebar({ entries, onRetry, onClear }: { entries: UploadEntry[]; onRetry: (idx: number) => void; onClear: () => void }) {
+function UploadQueueSidebar({ entries, onRetry, onClear }: { entries: UploadEntry[]; onRetry: (id: string) => void; onClear: () => void }) {
   const readyCount = entries.filter((e) => e.job?.state === "READY").length;
   return (
     <aside aria-label="Hàng đợi xử lý" className="border-t lg:border-t-0 lg:border-l border-outline-variant bg-background px-6 py-6 flex flex-col justify-between gap-6 lg:sticky lg:top-0 lg:h-screen">
@@ -154,7 +189,7 @@ function UploadQueueSidebar({ entries, onRetry, onClear }: { entries: UploadEntr
         </div>
         {entries.length > 0 && (
           <ul className="divide-y divide-outline-variant overflow-y-auto flex-1 pr-0.5">
-            {entries.map((e, idx) => <QueueRow key={`${e.filename}-${idx}`} entry={e} onRetry={() => onRetry(idx)} />)}
+            {entries.map((e) => <QueueRow key={e.id} entry={e} onRetry={() => onRetry(e.id)} />)}
           </ul>
         )}
       </div>
@@ -207,7 +242,7 @@ export default function UploadPage() {
           <Link href="/library" className="inline-flex items-center justify-center bg-primary text-on-primary rounded px-6 py-2.5 font-label text-[13px] font-medium hover:opacity-90 transition-opacity duration-state-change">Hoàn tất tải lên</Link>
         </footer>
       </div>
-      <UploadQueueSidebar entries={up.entries} onRetry={(i) => void up.retryEntry(i)} onClear={up.clearEntries} />
+      <UploadQueueSidebar entries={up.entries} onRetry={(id) => void up.retryEntry(id)} onClear={up.clearEntries} />
     </div>
   );
 }

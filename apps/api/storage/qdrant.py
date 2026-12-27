@@ -50,8 +50,10 @@ class QdrantStore:
             )
         return self._client
 
-    def collection_name(self, generation: str) -> str:
+    def collection_name(self, generation: str, vector_name: str | None = None) -> str:
         safe_gen = generation.replace("/", "_").replace(":", "_")
+        if vector_name and vector_name != self.VECTOR_NAME_VISUAL:
+            return f"{self.settings.qdrant_collection_prefix}_{safe_gen}_{vector_name}"
         return f"{self.settings.qdrant_collection_prefix}_{safe_gen}"
 
     def ensure_collection(
@@ -59,18 +61,21 @@ class QdrantStore:
         generation: str,
         embedding_dim: int,
         *,
+        vector_name: str | None = None,
         extra_vectors: dict[str, int] | None = None,
     ) -> str:
         from qdrant_client import models
 
-        name = self.collection_name(generation)
+        vname = vector_name or self.VECTOR_NAME_VISUAL
+        name = self.collection_name(generation, vname)
         existing = {c.name for c in self.client.get_collections().collections}
         if name not in existing:
             vectors_cfg: dict[str, Any] = {
-                self.VECTOR_NAME_VISUAL: models.VectorParams(size=embedding_dim, distance=models.Distance.COSINE)
+                vname: models.VectorParams(size=int(embedding_dim), distance=models.Distance.COSINE)
             }
             for vec_name, dim in (extra_vectors or {}).items():
-                vectors_cfg[vec_name] = models.VectorParams(size=int(dim), distance=models.Distance.COSINE)
+                if vec_name != vname:
+                    vectors_cfg[vec_name] = models.VectorParams(size=int(dim), distance=models.Distance.COSINE)
             self.client.create_collection(collection_name=name, vectors_config=vectors_cfg)
             for field in ("workspace_id", "asset_id", "generation", "kind", "segment_kind"):
                 self.client.create_payload_index(
@@ -99,14 +104,16 @@ class QdrantStore:
         embedding_dim: int,
         points: list[dict[str, Any]],
         extra_vectors: dict[str, int] | None = None,
+        vector_name: str | None = None,
     ) -> list[str]:
-        """Atomically batch-upsert multiple segment points with one or more named vectors."""
+        """Atomically batch-upsert multiple segment points in their isolated named-vector collection."""
         from qdrant_client import models
 
         if not points:
             return []
-        name = self.ensure_collection(generation, embedding_dim, extra_vectors=extra_vectors)
-        dim_map = {self.VECTOR_NAME_VISUAL: embedding_dim, **(extra_vectors or {})}
+        vname = vector_name or self.VECTOR_NAME_VISUAL
+        name = self.ensure_collection(generation, embedding_dim, vector_name=vname, extra_vectors=extra_vectors)
+        dim_map = {vname: embedding_dim, **(extra_vectors or {})}
         structs: list[Any] = []
         point_ids: list[str] = []
         for item in points:
@@ -138,11 +145,11 @@ class QdrantStore:
     ) -> str:
         """Upsert a single segment vector delegating directly to batch upsert."""
         vname = vector_name or self.VECTOR_NAME_VISUAL
-        extra = {vname: int(np.asarray(vector).size)} if vname != self.VECTOR_NAME_VISUAL else None
+        dim = int(np.asarray(vector).size) if vname != self.VECTOR_NAME_VISUAL else embedding_dim
         ids = self.upsert_segment_vectors(
             generation=generation,
-            embedding_dim=embedding_dim,
-            extra_vectors=extra,
+            embedding_dim=dim,
+            vector_name=vname,
             points=[
                 {
                     "segment_id": segment_id,
@@ -169,8 +176,8 @@ class QdrantStore:
     ) -> list[dict[str, Any]]:
         from qdrant_client import models
 
-        name = self.collection_name(generation)
         use_vec = vector_name or self.VECTOR_NAME_VISUAL
+        name = self.collection_name(generation, use_vec)
         normed = validate_and_normalize_embeddings(query_vector.reshape(1, -1), expected_dim=embedding_dim)[0]
         must: list[Any] = [
             models.FieldCondition(key="workspace_id", match=models.MatchValue(value=workspace_id)),
@@ -193,20 +200,20 @@ class QdrantStore:
         ]
 
     def delete_points_by_ids(self, *, generation: str, point_ids: list[str]) -> None:
-        """Delete exact isolated point IDs (never touches vectors owned by other attempts)."""
+        """Delete exact isolated point IDs across visual and audio collections."""
         from qdrant_client import models
 
         if not point_ids:
             return
-        name = self.collection_name(generation)
         existing = {c.name for c in self.client.get_collections().collections}
-        if name not in existing:
-            return
-        self.client.delete(
-            collection_name=name,
-            wait=True,
-            points_selector=models.PointIdsList(points=list(point_ids)),
-        )
+        for vname in (self.VECTOR_NAME_VISUAL, self.VECTOR_NAME_AUDIO):
+            name = self.collection_name(generation, vname)
+            if name in existing:
+                self.client.delete(
+                    collection_name=name,
+                    wait=True,
+                    points_selector=models.PointIdsList(points=list(point_ids)),
+                )
 
     def delete_point_by_id(self, *, generation: str, point_id: str) -> None:
         """Delete one exact isolated point ID."""
@@ -215,22 +222,17 @@ class QdrantStore:
     def delete_asset_points(self, *, generation: str, workspace_id: str, asset_id: str) -> None:
         from qdrant_client import models
 
-        name = self.collection_name(generation)
         existing = {c.name for c in self.client.get_collections().collections}
-        if name not in existing:
-            return
-        self.client.delete(
-            collection_name=name,
-            wait=True,
-            points_selector=models.FilterSelector(
-                filter=models.Filter(
-                    must=[
-                        models.FieldCondition(key="workspace_id", match=models.MatchValue(value=workspace_id)),
-                        models.FieldCondition(key="asset_id", match=models.MatchValue(value=asset_id)),
-                    ]
-                )
-            ),
+        flt = models.Filter(
+            must=[
+                models.FieldCondition(key="workspace_id", match=models.MatchValue(value=workspace_id)),
+                models.FieldCondition(key="asset_id", match=models.MatchValue(value=asset_id)),
+            ]
         )
+        for vname in (self.VECTOR_NAME_VISUAL, self.VECTOR_NAME_AUDIO):
+            name = self.collection_name(generation, vname)
+            if name in existing:
+                self.client.delete(collection_name=name, wait=True, points_selector=models.FilterSelector(filter=flt))
 
     def healthcheck(self) -> bool:
         self.client.get_collections()

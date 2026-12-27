@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ChevronDown, Film, Image as ImageIcon, Layers, Search as SearchIcon, Volume2, X } from "lucide-react";
 import { AiAssistantPanel } from "@/components/AiAssistantPanel";
 import { BrandHeader } from "@/components/BrandHeader";
@@ -165,6 +165,40 @@ async function runExploreQuery(activeWs: string, query: string, imgQuery: ImageQ
   });
 }
 
+function useInitialAssetList(activeWs: string, targetKind: KindFilter, setError: (m: string | null) => void, onReset: () => void) {
+  const [initialAssets, setInitialAssets] = useState<AssetDetail[]>([]);
+  const listSeqRef = useRef(0);
+  useEffect(() => {
+    onReset();
+    const seq = listSeqRef.current + 1;
+    listSeqRef.current = seq;
+    if (!activeWs) { setInitialAssets([]); return; }
+    api.listAssets(activeWs, targetKind || undefined)
+      .then((r) => { if (listSeqRef.current === seq) setInitialAssets(r.items.slice(0, 12)); })
+      .catch(() => { if (listSeqRef.current === seq) setError("Không tải được danh sách media."); });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeWs, targetKind]);
+  return { initialAssets, setInitialAssets };
+}
+
+function useDeleteAssetAction(
+  activeWs: string,
+  removeSelectedMedia: (id: string) => void,
+  setInitialAssets: React.Dispatch<React.SetStateAction<AssetDetail[]>>,
+  setResp: React.Dispatch<React.SetStateAction<SearchResponse | null>>,
+  setError: (m: string | null) => void,
+) {
+  return async (id: string) => {
+    if (!activeWs) return;
+    try {
+      await api.deleteAsset(activeWs, id);
+      removeSelectedMedia(id);
+      setInitialAssets((p) => p.filter((a) => a.id !== id));
+      setResp((p) => (p ? { ...p, results: p.results.filter((r) => r.asset_id !== id) } : null));
+    } catch (err) { setError(err instanceof Error ? err.message : "Xóa media thất bại."); }
+  };
+}
+
 function useExploreSearch(activeWs: string, openAuth: () => void, removeSelectedMedia: (id: string) => void) {
   const [query, setQuery] = useState("");
   const [imgQuery, setImgQuery] = useState<ImageQueryState | null>(null);
@@ -173,34 +207,25 @@ function useExploreSearch(activeWs: string, openAuth: () => void, removeSelected
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [resp, setResp] = useState<SearchResponse | null>(null);
-  const [initialAssets, setInitialAssets] = useState<AssetDetail[]>([]);
-
-  useEffect(() => {
-    if (!activeWs) { setInitialAssets([]); return; }
-    api.listAssets(activeWs, targetKind || undefined).then((r) => setInitialAssets(r.items.slice(0, 12))).catch(() => undefined);
-  }, [activeWs, targetKind]);
-
+  const searchSeqRef = useRef(0);
+  const { initialAssets, setInitialAssets } = useInitialAssetList(activeWs, targetKind, setError, () => {
+    searchSeqRef.current += 1; setResp(null); setError(null);
+  });
+  const deleteAsset = useDeleteAssetAction(activeWs, removeSelectedMedia, setInitialAssets, setResp, setError);
   const runSearch = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeWs) { openAuth(); return; }
-    if (!query.trim() && !imgQuery) { setResp(null); return; }
+    if (!query.trim() && !imgQuery) { searchSeqRef.current += 1; setResp(null); return; }
+    const seq = ++searchSeqRef.current;
     setLoading(true); setError(null);
-    try { setResp(await runExploreQuery(activeWs, query, imgQuery, targetKind, mode)); }
-    catch (err) { setError(err instanceof Error ? err.message : "Tìm kiếm thất bại."); }
-    finally { setLoading(false); }
-  };
-
-  const deleteAsset = async (id: string) => {
-    if (!activeWs) return;
     try {
-      await api.deleteAsset(activeWs, id);
-      removeSelectedMedia(id);
-      setInitialAssets((prev) => prev.filter((a) => a.id !== id));
-      setResp((prev) => (prev ? { ...prev, results: prev.results.filter((r) => r.asset_id !== id) } : null));
-    } catch (err) { setError(err instanceof Error ? err.message : "Xóa media thất bại."); }
+      const next = await runExploreQuery(activeWs, query, imgQuery, targetKind, mode);
+      if (searchSeqRef.current === seq) setResp(next);
+    } catch (err) { if (searchSeqRef.current === seq) setError(err instanceof Error ? err.message : "Tìm kiếm thất bại."); }
+    finally { if (searchSeqRef.current === seq) setLoading(false); }
   };
-
-  return { query, setQuery, imgQuery, setImgQuery, targetKind, setTargetKind, mode, setMode, loading, error, setError, resp, initialAssets, runSearch, deleteAsset };
+  const changeMode = (m: SearchMode) => { searchSeqRef.current += 1; setMode(m); setResp(null); };
+  return { query, setQuery, imgQuery, setImgQuery, targetKind, setTargetKind, mode, setMode: changeMode, loading, error, setError, resp, initialAssets, runSearch, deleteAsset };
 }
 
 function PrimaryShowcase(p: { loading: boolean; hasResp: boolean; items: UnifiedItem[]; selectedIds: Set<string>; onOpen: (i: UnifiedItem) => void; onToggle: (i: UnifiedItem) => void; onDelete: (id: string) => void }) {

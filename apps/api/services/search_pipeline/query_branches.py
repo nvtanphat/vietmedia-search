@@ -107,7 +107,7 @@ def run_search_branches(
 ) -> BranchOutput:
     """Run dense (Qdrant) and/or lexical (BM25) retrieval branches according to search mode."""
     dense: tuple[list[dict[str, Any]], bool, bool, str | None] = ([], False, False, None)
-    if sq.mode in ("dense", "hybrid") or sq.query_image_b64:
+    if (sq.mode in ("dense", "hybrid") and sq.target_kind != "audio") or sq.query_image_b64:
         dense = dense_fn(db, qdrant, rt, sq, limit=min(100, sq.top_k * 5))
     lex: tuple[list[tuple[str, float]], dict[str, str], dict[str, dict[str, str]], set[str]] = ([], {}, {}, set())
     if sq.query_vi.strip() and sq.mode in ("bm25", "hybrid"):

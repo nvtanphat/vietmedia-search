@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy.orm import Session
 
@@ -14,6 +16,23 @@ from src.vietmedia.serving.runtime import InferenceQueueFullError, InferenceTime
 router = APIRouter(prefix="/v1/search", tags=["search"])
 
 
+def _dispatch_search(body: SearchRequest, request: Request, db: Session) -> dict[str, Any]:
+    return execute_search(
+        db,
+        request.app.state.store,
+        request.app.state.qdrant,
+        request.app.state.runtime,
+        workspace_id=body.workspace_id,
+        query_vi=body.query or "",
+        query_image_b64=body.query_image_b64,
+        query_bbox=body.query_bbox,
+        image_weight=body.image_weight,
+        target_kind=body.target_kind,
+        top_k=body.top_k,
+        mode=body.mode,
+    )
+
+
 @router.post("", response_model=SearchResponse)
 def search_media(
     body: SearchRequest,
@@ -22,36 +41,18 @@ def search_media(
     principal: Principal = Depends(get_current_principal),
 ) -> SearchResponse:
     require_workspace_role(db, principal, body.workspace_id, min_role="viewer")
-    runtime = request.app.state.runtime
-    if runtime is None:
+    if request.app.state.runtime is None:
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="ai_runtime_unavailable")
     try:
-        res = execute_search(
-            db,
-            request.app.state.store,
-            request.app.state.qdrant,
-            runtime,
-            workspace_id=body.workspace_id,
-            query_vi=body.query or "",
-            query_image_b64=body.query_image_b64,
-            query_bbox=body.query_bbox,
-            image_weight=body.image_weight,
-            target_kind=body.target_kind,
-            top_k=body.top_k,
-            mode=body.mode,
-        )
+        res = _dispatch_search(body, request, db)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     except InferenceQueueFullError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-            detail=str(exc),
-            headers={"Retry-After": "2"},
-        ) from exc
+        raise HTTPException(status_code=429, detail=str(exc), headers={"Retry-After": "2"}) from exc
     except InferenceTimeoutError as exc:
         raise HTTPException(status_code=status.HTTP_504_GATEWAY_TIMEOUT, detail=str(exc)) from exc
     except RuntimeError as exc:
         if "ai-service unavailable" in str(exc):
-            raise HTTPException(
-                status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="ai_service_unreachable"
-            ) from exc
+            raise HTTPException(status_code=503, detail="ai_service_unreachable") from exc
         raise
     return SearchResponse(**res)

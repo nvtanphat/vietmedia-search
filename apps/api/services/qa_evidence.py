@@ -13,6 +13,7 @@ from apps.api.db import Asset, AssetVersion, Segment
 from apps.api.services.qa_pipeline.media_loaders import (
     crop_region_if_present,
     load_segment_multimodal_texts,
+    resolve_hit_or_seg_bounds,
     sample_video_segment_frames,
 )
 from apps.api.services.qa_pipeline.payloads import (
@@ -34,6 +35,7 @@ __all__ = [
     "build_qa_payload",
     "filter_valid_citations",
     "finalize_qa_payload",
+    "load_evidence_entries",
     "load_evidence_items",
     "resolve_qa_policy_and_model",
 ]
@@ -92,7 +94,7 @@ def _pack_evidence_entry(
         audio_events=texts[2],
         bbox=bbox_tuple,
         segment_id=seg_id,
-        unit_key=seg.unit_key if seg is not None else None,
+        unit_key=seg.unit_key if seg else None,
         asset_version_id=ver.id,
     )
     meta = {
@@ -122,19 +124,6 @@ def _load_audio_asset_evidence(
     return [(None, ev, meta)]
 
 
-def _resolve_hit_or_seg_bounds(
-    seg: Segment | None, hit_meta: dict[str, Any] | None
-) -> tuple[int | None, int | None, list[float] | None]:
-    hm = hit_meta or {}
-    seg_s = seg.start_ms if seg is not None else None
-    seg_e = seg.end_ms if seg is not None else None
-    seg_b = list(seg.bbox_json) if (seg is not None and seg.bbox_json) else None
-    start_ms = int(hm["start_ms"]) if hm.get("start_ms") is not None else seg_s
-    end_ms = int(hm["end_ms"]) if hm.get("end_ms") is not None else seg_e
-    bbox = list(hm["bbox"]) if hm.get("bbox") else seg_b
-    return start_ms, end_ms, bbox
-
-
 def _load_video_asset_evidence(
     db: Session,
     asset: Asset,
@@ -145,17 +134,14 @@ def _load_video_asset_evidence(
     num_video_frames: int,
     hit_meta: dict[str, Any] | None = None,
 ) -> list[tuple[Any, EvidenceItem, dict[str, Any]]]:
-    start_ms, end_ms, bbox = _resolve_hit_or_seg_bounds(seg, hit_meta)
+    start_ms, end_ms, bbox = resolve_hit_or_seg_bounds(seg, hit_meta)
     texts = load_segment_multimodal_texts(db, seg)
     sampled = sample_video_segment_frames(local_path, start_ms, end_ms, num_frames=num_video_frames)
-    media_type = "video_shot" if (seg is not None and seg.kind == "shot") else "video_keyframe"
-    out: list[tuple[Any, EvidenceItem, dict[str, Any]]] = []
-    for f_off, (pil_frame, frame_ms) in enumerate(sampled):
-        ev, meta = _pack_evidence_entry(
-            asset, ver, seg, f"ev_{start_idx + f_off}", media_type, frame_ms, end_ms, bbox, texts
-        )
-        out.append((pil_frame, ev, meta))
-    return out
+    m_type = "video_shot" if (seg is not None and seg.kind == "shot") else "video_keyframe"
+    return [
+        (pf, *_pack_evidence_entry(asset, ver, seg, f"ev_{start_idx + i}", m_type, fm, end_ms, bbox, texts))
+        for i, (pf, fm) in enumerate(sampled)
+    ]
 
 
 def _load_image_asset_evidence(
@@ -173,8 +159,7 @@ def _load_image_asset_evidence(
     bbox = list(hm_bbox) if hm_bbox else (list(seg.bbox_json) if (seg is not None and seg.bbox_json) else None)
     pil_img = crop_region_if_present(Image.open(local_path).convert("RGB"), bbox)
     texts = load_segment_multimodal_texts(db, seg)
-    ts_ms = seg.start_ms if seg is not None else None
-    end_ts_ms = seg.end_ms if seg is not None else None
+    ts_ms, end_ts_ms = (seg.start_ms, seg.end_ms) if seg is not None else (None, None)
     ev, meta = _pack_evidence_entry(
         asset, ver, seg, f"ev_{start_idx}", "image_region" if bbox else "image", ts_ms, end_ts_ms, bbox, texts
     )
@@ -214,6 +199,38 @@ def _frames_per_video(assets: list[Asset], requested: int, max_total_visual: int
     return max(1, min(int(requested), 4 if n_vid == 1 else avail // n_vid, avail // n_vid))
 
 
+def load_evidence_entries(
+    db: Session,
+    store: ObjectStore,
+    entries: list[tuple[Asset, dict[str, Any] | None]],
+    generation: str,
+    tmp_dir: Path,
+    *,
+    num_video_frames: int = 4,
+    max_total_visual: int = 8,
+) -> tuple[list[Any], list[EvidenceItem], dict[str, dict[str, Any]]]:
+    """Load distinct segment-level evidence entries without collapsing same-asset segments."""
+    images: list[Any] = []
+    evidence: list[EvidenceItem] = []
+    citation_meta: dict[str, dict[str, Any]] = {}
+    vid_cap = _frames_per_video([a for a, _ in entries], num_video_frames, max_total_visual=max_total_visual)
+    for asset, hm in entries:
+        if len(images) >= max_total_visual and asset.kind != "audio":
+            continue
+        per_vid = min(vid_cap, max(1, max_total_visual - len(images))) if asset.kind == "video" else 1
+        loaded = _load_single_evidence_asset(
+            db, store, asset, generation, len(evidence), tmp_dir, hit_meta=hm, num_video_frames=per_vid
+        )
+        for pil_img, ev, meta in loaded:
+            if len(evidence) >= max_total_visual:
+                break
+            if pil_img is not None:
+                images.append(pil_img)
+            evidence.append(ev)
+            citation_meta[ev.evidence_id] = meta
+    return images, evidence, citation_meta
+
+
 def load_evidence_items(
     db: Session,
     store: ObjectStore,
@@ -225,27 +242,11 @@ def load_evidence_items(
     num_video_frames: int = 4,
     max_total_visual: int = 8,
 ) -> tuple[list[Any], list[EvidenceItem], dict[str, dict[str, Any]]]:
-    """Download media bytes pinned to exact retrieved segment/version/generation (capped <= max_total_visual)."""
-    images: list[Any] = []
-    evidence: list[EvidenceItem] = []
-    citation_meta: dict[str, dict[str, Any]] = {}
-    vid_cap = _frames_per_video(assets, num_video_frames, max_total_visual=max_total_visual)
-    for asset in assets:
-        if len(images) >= max_total_visual and asset.kind != "audio":
-            continue
-        hm = hit_meta_by_asset.get(asset.id) if hit_meta_by_asset else None
-        per_vid = min(vid_cap, max(1, max_total_visual - len(images))) if asset.kind == "video" else 1
-        entries = _load_single_evidence_asset(
-            db, store, asset, generation, len(evidence), tmp_dir, hit_meta=hm, num_video_frames=per_vid
-        )
-        for pil_img, ev, meta in entries:
-            if len(evidence) >= max_total_visual:
-                break
-            if pil_img is not None:
-                images.append(pil_img)
-            evidence.append(ev)
-            citation_meta[ev.evidence_id] = meta
-    return images, evidence, citation_meta
+    """Backwards-compatible asset-list wrapper delegating to load_evidence_entries."""
+    entries = [(a, (hit_meta_by_asset or {}).get(a.id)) for a in assets]
+    return load_evidence_entries(
+        db, store, entries, generation, tmp_dir, num_video_frames=num_video_frames, max_total_visual=max_total_visual
+    )
 
 
 def resolve_qa_policy_and_model(

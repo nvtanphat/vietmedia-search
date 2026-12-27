@@ -10,17 +10,21 @@ from dataclasses import dataclass
 from typing import Any
 
 import numpy as np
-from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from apps.api.db import EmbeddingRef
 from apps.api.services.search_lexical import build_search_response, fuse_rankings
 from apps.api.services.search_pipeline.hydration import hydrate_search_results, record_search_run
+from apps.api.services.search_pipeline.multimodal import (
+    filter_authorized_hits_by_vector,
+    localize_video_moments,
+    run_asr_lexical_branch,
+    run_clap_audio_branch,
+)
 from apps.api.services.search_pipeline.query_branches import run_search_branches, run_union_candidate_branches
 from apps.api.storage import ObjectStore, QdrantStore
 from src.vietmedia.config import RetrievalPolicyConfig
 from src.vietmedia.perception import crop_normalized_bbox
-from src.vietmedia.retrieval import compose_multimodal_query_vector, route_query
+from src.vietmedia.retrieval import compose_multimodal_query_vector, route_multimodal_query
 from src.vietmedia.serving.runtime import RuntimeProtocol
 
 logger = logging.getLogger(__name__)
@@ -40,32 +44,29 @@ class _SearchQuery:
 
 
 def _filter_authorized_dense_hits(db: Session, dense_hits: list[dict[str, Any]], gen: str) -> list[dict[str, Any]]:
-    hit_seg_ids = {h["payload"]["segment_id"] for h in dense_hits if h.get("payload", {}).get("segment_id")}
-    if not hit_seg_ids:
-        return []
-    rows = db.execute(
-        select(EmbeddingRef.segment_id, EmbeddingRef.point_id).where(
-            EmbeddingRef.segment_id.in_(hit_seg_ids),
-            EmbeddingRef.generation == gen,
-            EmbeddingRef.vector_name == QdrantStore.VECTOR_NAME,
-        )
-    ).all()
-    auth = {sid: pid for sid, pid in rows}
-    return [
-        h
-        for h in dense_hits
-        if (sid := h.get("payload", {}).get("segment_id")) in auth and h.get("point_id") == auth[sid]
-    ]
+    return filter_authorized_hits_by_vector(db, dense_hits, gen, QdrantStore.VECTOR_NAME)
+
+
+def _decode_and_crop_query_image(sq: _SearchQuery) -> Any:
+    from PIL import Image
+
+    try:
+        raw = base64.b64decode((sq.query_image_b64 or "").encode("ascii"), validate=True)
+        pil_img = Image.open(io.BytesIO(raw)).convert("RGB")
+    except Exception as exc:
+        raise ValueError("invalid_query_image") from exc
+    bbox = sq.query_bbox
+    if bbox is not None and len(bbox) == 4:
+        if any(v < 0.0 or v > 1.0 for v in bbox) or bbox[2] <= bbox[0] or bbox[3] <= bbox[1]:
+            raise ValueError("invalid_query_bbox")
+        pil_img = crop_normalized_bbox(pil_img, bbox)
+    return pil_img
 
 
 def _encode_query_vector(rt: RuntimeProtocol, sq: _SearchQuery) -> tuple[np.ndarray, bool]:
     if not sq.query_image_b64:
         return rt.encode_query_text(sq.query_vi)
-    from PIL import Image
-
-    pil_img = Image.open(io.BytesIO(base64.b64decode(sq.query_image_b64.encode("ascii")))).convert("RGB")
-    if sq.query_bbox is not None and len(sq.query_bbox) == 4:
-        pil_img = crop_normalized_bbox(pil_img, sq.query_bbox)
+    pil_img = _decode_and_crop_query_image(sq)
     img_vec = np.asarray(rt.encode_pil_images([pil_img])[0], dtype=np.float32)  # type: ignore[attr-defined]
     if not sq.query_vi.strip():
         return compose_multimodal_query_vector(img_vec, None), False
@@ -118,33 +119,124 @@ def compute_visual_retrieval_signals(
     }
 
 
+def _run_multimodal_extras(
+    db: Session, qdrant: QdrantStore, rt: RuntimeProtocol, sq: _SearchQuery, plan: Any, gen: str
+) -> tuple[list[dict[str, Any]], bool, str | None, list[tuple[str, float]], dict[str, str], dict[str, dict[str, str]]]:
+    clap_h, clap_deg, clap_r, _qe = (
+        run_clap_audio_branch(
+            db,
+            qdrant,
+            rt,
+            workspace_id=sq.workspace_id,
+            query_vi=sq.query_vi,
+            target_kind=sq.target_kind,
+            limit=min(100, sq.top_k * 5),
+        )
+        if ("audio_clap" in plan.branches and sq.mode in ("dense", "hybrid"))
+        else ([], False, None, "")
+    )
+    asr_r, asr_s2a, asr_m = (
+        run_asr_lexical_branch(
+            db,
+            workspace_id=sq.workspace_id,
+            generation=gen,
+            query_vi=sq.query_vi,
+            target_kind=sq.target_kind,
+            top_k=sq.top_k,
+        )
+        if ("asr_bm25" in plan.branches and sq.mode in ("bm25", "hybrid"))
+        else ([], {}, {})
+    )
+    return clap_h, clap_deg, clap_r, asr_r, asr_s2a, asr_m
+
+
+def _maybe_localize_moments(
+    db: Session,
+    gen: str,
+    plan: Any,
+    sq: _SearchQuery,
+    dense_hits: list[dict[str, Any]],
+    bm25_ranked: list[tuple[str, float]],
+    asr_r: list[tuple[str, float]],
+    clap_h: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    if plan.intent != "video_moment" and sq.target_kind != "video":
+        return []
+    clap_ids = [str(h["payload"].get("segment_id")) for h in clap_h if h.get("payload", {}).get("segment_id")] or None
+    return localize_video_moments(
+        db,
+        generation=gen,
+        dense_hits=dense_hits,
+        ocr_ranked_ids=[s for s, _ in bm25_ranked] or None,
+        asr_ranked_ids=[s for s, _ in asr_r] or None,
+        clap_ranked_ids=clap_ids,
+        top_k=min(5, sq.top_k),
+    )
+
+
+def _resolve_search_cfg_and_plan(rt: RuntimeProtocol, sq: _SearchQuery) -> tuple[RetrievalPolicyConfig, int, Any]:
+    ret_cfg = rt.runtime_policy.retrieval if rt.runtime_policy is not None else RetrievalPolicyConfig()
+    bm25_cap = max(ret_cfg.bm25_top_k, sq.top_k * 5) if rt.runtime_policy is None else ret_cfg.bm25_top_k
+    plan = route_multimodal_query(sq.query_vi, has_query_image=bool(sq.query_image_b64), target_kind=sq.target_kind)
+    return ret_cfg, bm25_cap, plan
+
+
+def _run_fusion_and_moments(
+    db: Session,
+    gen: str,
+    plan: Any,
+    sq: _SearchQuery,
+    ret_cfg: RetrievalPolicyConfig,
+    b: Any,
+    clap_h: list[dict[str, Any]],
+    asr_r: list[tuple[str, float]],
+    asr_s2a: dict[str, str],
+    asr_m: dict[str, dict[str, str]],
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    fused = fuse_rankings(
+        b.dense_hits,
+        b.bm25_ranked,
+        {**b.seg_to_asset, **asr_s2a},
+        {**b.lex_meta, **asr_m},
+        rrf_k=ret_cfg.rrf_k,
+        top_k=sq.top_k,
+        clap_hits=clap_h,
+        asr_ranked=asr_r,
+        branch_weights=plan.branch_weights,
+    )
+    return fused, _maybe_localize_moments(db, gen, plan, sq, b.dense_hits, b.bm25_ranked, asr_r, clap_h)
+
+
 def _execute_query_obj(
     db: Session, store: ObjectStore, qdrant: QdrantStore, rt: RuntimeProtocol, sq: _SearchQuery
 ) -> dict[str, Any]:
     t0, gen = time.perf_counter(), rt.active_generation
-    ret_cfg = rt.runtime_policy.retrieval if rt.runtime_policy is not None else RetrievalPolicyConfig()
-    bm25_cap = max(ret_cfg.bm25_top_k, sq.top_k * 5) if rt.runtime_policy is None else ret_cfg.bm25_top_k
-    routed, t_ret0 = route_query(sq.query_vi, has_query_image=bool(sq.query_image_b64)), time.perf_counter()
+    ret_cfg, bm25_cap, plan = _resolve_search_cfg_and_plan(rt, sq)
+    t_ret0 = time.perf_counter()
     b = run_search_branches(db, qdrant, rt, sq, gen, bm25_cap, _search_dense_authorized)
-    fused = fuse_rankings(b.dense_hits, b.bm25_ranked, b.seg_to_asset, b.lex_meta, rrf_k=ret_cfg.rrf_k, top_k=sq.top_k)
+    clap_h, clap_deg, clap_r, asr_r, asr_s2a, asr_m = _run_multimodal_extras(db, qdrant, rt, sq, plan, gen)
+    fused, moments = _run_fusion_and_moments(db, gen, plan, sq, ret_cfg, b, clap_h, asr_r, asr_s2a, asr_m)
+    merged_src = set(b.lexical_sources) | ({"asr"} if asr_r else set())
     res = hydrate_search_results(db, store, fused, workspace_id=sq.workspace_id, generation=gen)
     ret_ms, tot_ms = (time.perf_counter() - t_ret0) * 1000.0, (time.perf_counter() - t0) * 1000.0
     run = record_search_run(
         db, sq.workspace_id, gen, sq.query_vi or "image_query", rt.lock_spec.config_hash(), res, tot_ms, b.cache_hit
     )
-    return build_search_response(
+    out = build_search_response(
         run.id,
         gen,
-        routed,
-        b.degraded,
-        b.degraded_reason,
-        b.lexical_sources,
+        plan.intent,
+        b.degraded or clap_deg,
+        b.degraded_reason or clap_r,
+        merged_src,
         res,
         b.dense_hits,
         b.bm25_ranked,
         tot_ms,
         ret_ms,
     )
+    out["moments"] = moments
+    return out
 
 
 def execute_union_search(
@@ -171,7 +263,7 @@ def execute_union_search(
     return build_search_response(
         run.id,
         gen,
-        route_query(query_vi),
+        route_multimodal_query(query_vi).intent,
         b.degraded,
         b.degraded_reason,
         b.lexical_sources,

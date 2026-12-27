@@ -86,6 +86,8 @@ class RuntimeProtocol(Protocol):
         offered_at: float | None = None,
         total_pixel_budget: int | None = None,
         return_logprobs: bool = False,
+        use_selective_citations: bool = False,
+        allow_visual_fallback: bool = False,
     ) -> QAResponse: ...
 
     def evaluate_selective_gate(

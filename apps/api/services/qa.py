@@ -18,10 +18,10 @@ from apps.api.services.qa_evidence import (
     apply_selective_gate,
     build_insufficient_qa_payload,
     finalize_qa_payload,
-    load_evidence_items,
+    load_evidence_entries,
     resolve_qa_policy_and_model,
 )
-from apps.api.services.qa_pipeline.retrieval import retrieve_workspace_assets
+from apps.api.services.qa_pipeline.retrieval import retrieve_workspace_entries, score_selected_for_selective
 from apps.api.storage import ObjectStore, QdrantStore
 from src.vietmedia.config import RetrievalPolicyConfig, SelectivePolicyConfig
 from src.vietmedia.serving.runtime import RuntimeProtocol
@@ -63,6 +63,8 @@ def _infer_and_finalize(
         qa_mode=kw["qa_mode"],
         annotated_relevant_sources=None,
         return_logprobs=need_sel,
+        use_selective_citations=True,
+        allow_visual_fallback=False,
     )
     timings.qa_inference_ms = max((time.perf_counter() - t_qa0) * 1000.0, float(resp.latency_ms or 0.0))
     out_status, out_answer = resp.status, resp.answer_vi
@@ -95,7 +97,7 @@ def _run_qa_inference_stage(
     db: Session,
     store: ObjectStore,
     runtime: RuntimeProtocol,
-    resolved_assets: list[Asset],
+    entries: list[tuple[Asset, dict[str, Any] | None]],
     ctx: dict[str, Any],
     timings: QATimings,
 ) -> dict[str, Any]:
@@ -103,14 +105,8 @@ def _run_qa_inference_stage(
         t_media0 = time.perf_counter()
         ret_obj = getattr(runtime, "effective_retrieval_config", None) or getattr(runtime.lock_spec, "retrieval", None)
         n_vframes = int(getattr(ret_obj, "num_video_frames", 4))
-        images, evidence, citation_meta = load_evidence_items(
-            db,
-            store,
-            resolved_assets,
-            runtime.active_generation,
-            Path(td),
-            hit_meta_by_asset=ctx["hit_meta"],
-            num_video_frames=n_vframes,
+        images, evidence, citation_meta = load_evidence_entries(
+            db, store, entries, runtime.active_generation, Path(td), num_video_frames=n_vframes
         )
         timings.media_load_ms = (time.perf_counter() - t_media0) * 1000.0
         if not _has_usable_evidence(images, evidence):
@@ -125,23 +121,39 @@ def _run_qa_inference_stage(
         return _infer_and_finalize(runtime, images, evidence, citation_meta, timings=timings, **ctx)
 
 
+def _score_if_selective(
+    db: Session,
+    store: ObjectStore,
+    runtime: RuntimeProtocol,
+    kw: dict[str, Any],
+    entries: list[tuple[Asset, dict[str, Any] | None]],
+) -> dict[str, float]:
+    if not kw.get("need_selective_cfg"):
+        return {}
+    return score_selected_for_selective(db, store, runtime, kw["workspace_id"], kw["question_vi"], entries)
+
+
 def _resolve_qa_candidates(
     db: Session, store: ObjectStore, qdrant: QdrantStore, runtime: RuntimeProtocol, **kw: Any
-) -> tuple[list[Asset], str, dict[str, float], dict[str, dict[str, Any]]]:
+) -> tuple[list[tuple[Asset, dict[str, Any] | None]], str, dict[str, float]]:
     ws = kw["workspace_id"]
     if refs := kw.get("evidence_refs"):
-        assets = _resolve_explicit_assets(db, ws, [str(r["asset_id"]) for r in refs if r.get("asset_id")])
-        hit_meta: dict[str, dict[str, Any]] = {}
-        for ref in refs:
-            if (aid := str(ref.get("asset_id") or "")) and aid not in hit_meta:
-                hit_meta[aid] = dict(ref)
-        return assets, "QA-S", {}, hit_meta
+        a_map = {
+            a.id: a for a in _resolve_explicit_assets(db, ws, [str(r["asset_id"]) for r in refs if r.get("asset_id")])
+        }
+        entries: list[tuple[Asset, dict[str, Any] | None]] = [
+            (a_map[str(r["asset_id"])], dict(r)) for r in refs if str(r.get("asset_id") or "") in a_map
+        ]
+        return entries, "QA-S", _score_if_selective(db, store, runtime, kw, entries)
     if asset_ids := kw.get("asset_ids"):
-        return _resolve_explicit_assets(db, ws, asset_ids), "QA-S", {}, {}
+        sel_entries: list[tuple[Asset, dict[str, Any] | None]] = [
+            (a, None) for a in _resolve_explicit_assets(db, ws, asset_ids)
+        ]
+        return sel_entries, "QA-S", _score_if_selective(db, store, runtime, kw, sel_entries)
     t_ret0 = time.perf_counter()
-    resolved_assets, signals, hit_meta = retrieve_workspace_assets(db, store, qdrant, runtime, **kw)
+    ret_entries, signals = retrieve_workspace_entries(db, store, qdrant, runtime, **kw)
     kw["timings"].retrieval_ms = (time.perf_counter() - t_ret0) * 1000.0
-    return resolved_assets, "QA-C0", signals, hit_meta
+    return ret_entries, "QA-C0", signals
 
 
 def _make_qa_ctx(
@@ -150,7 +162,6 @@ def _make_qa_ctx(
     question_vi: str,
     need_selective: bool,
     signals: dict[str, float],
-    hit_meta: dict[str, dict[str, Any]],
     model_ver: str,
     adapter_sha: str | None,
 ) -> dict[str, Any]:
@@ -160,7 +171,6 @@ def _make_qa_ctx(
         "question_vi": question_vi,
         "need_selective": need_selective,
         "retrieval_signals": signals,
-        "hit_meta": hit_meta,
         "model_version": model_ver,
         "adapter_sha": adapter_sha,
     }
@@ -182,12 +192,13 @@ def _resolve_and_run_qa(
     cand_kw.update(
         {"ret_cfg": ret_cfg, "eff_top_k": eff_top_k, "need_selective_cfg": sel_cfg.enabled, "timings": timings}
     )
-    resolved_assets, qa_mode, signals, hit_meta = _resolve_qa_candidates(db, store, qdrant, runtime, **cand_kw)
-    if not resolved_assets:
+    entries, qa_mode, signals = _resolve_qa_candidates(db, store, qdrant, runtime, **cand_kw)
+    if not entries:
         return build_insufficient_qa_payload(request_id, qa_mode, _MSG_NO_MEDIA, model_ver, adapter_sha, timings)
-    need_sel = sel_cfg.enabled and qa_mode == "QA-C0"
-    ctx = _make_qa_ctx(request_id, qa_mode, cand_kw["question_vi"], need_sel, signals, hit_meta, model_ver, adapter_sha)
-    return _run_qa_inference_stage(db, store, runtime, resolved_assets, ctx, timings)
+    ctx = _make_qa_ctx(
+        request_id, qa_mode, cand_kw["question_vi"], bool(sel_cfg.enabled), signals, model_ver, adapter_sha
+    )
+    return _run_qa_inference_stage(db, store, runtime, entries, ctx, timings)
 
 
 def execute_grounded_qa(

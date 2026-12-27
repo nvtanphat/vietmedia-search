@@ -13,7 +13,7 @@ from src.vietmedia.qa import build_ocr_bm25_index
 from src.vietmedia.retrieval import (
     VietnameseBM25Index,
     deduplicate_hits_by_parent_asset,
-    rrf_fuse_rankings,
+    fuse_multimodal_rankings,
 )
 
 LEXICAL_MODALITIES = ("ocr", "asr", "transcript", "caption")
@@ -118,21 +118,24 @@ def run_lexical_branch(
     return ranked, seg_to_asset, seg_meta, sources_used
 
 
+def _resolve_mod_and_snippet(has_dense: bool, has_clap: bool, lm: dict[str, str] | None) -> tuple[str, str]:
+    if lm is not None:
+        prefix = "hybrid:" if has_dense else ("hybrid:audio_clap+" if has_clap else "")
+        return f"{prefix}{lm['matched_modality']}", lm.get("snippet") or ""
+    if has_clap:
+        return "audio_clap", ""
+    return ("visual_vi", "") if has_dense else ("bm25", "")
+
+
 def _hit_entry(
     seg_id: str,
     score: float,
     seg_to_asset: dict[str, str],
     dense_by_seg: dict[str, dict[str, Any]],
     lex_meta: dict[str, dict[str, str]],
+    clap_by_seg: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    d = dense_by_seg.get(seg_id)
-    lm = lex_meta.get(seg_id)
-    if d is not None and lm is not None:
-        mod, snippet = f"hybrid:{lm['matched_modality']}", lm.get("snippet") or ""
-    elif d is not None:
-        mod, snippet = "visual_vi", ""
-    else:
-        mod, snippet = (lm["matched_modality"] if lm else "bm25"), (lm.get("snippet", "") if lm else "")
+    mod, snippet = _resolve_mod_and_snippet(seg_id in dense_by_seg, seg_id in (clap_by_seg or {}), lex_meta.get(seg_id))
     return {
         "asset_id": seg_to_asset.get(seg_id, ""),
         "segment_id": seg_id,
@@ -157,6 +160,36 @@ def _collect_dense_index(
     return dense_seg_ids, dense_by_seg
 
 
+def _single_branch_hits(
+    dense_ids: list[str],
+    dense_map: dict[str, dict[str, Any]],
+    clap_ids: list[str],
+    clap_map: dict[str, dict[str, Any]],
+    ranked_lex: list[tuple[str, float]],
+    seg_to_asset: dict[str, str],
+    lex_meta: dict[str, dict[str, str]],
+) -> list[dict[str, Any]]:
+    if dense_ids:
+        return [_hit_entry(sid, float(dense_map[sid]["score"]), seg_to_asset, dense_map, {}) for sid in dense_ids]
+    if clap_ids:
+        return [
+            _hit_entry(sid, float(clap_map[sid]["score"]), seg_to_asset, {}, lex_meta, clap_map) for sid in clap_ids
+        ]
+    return [_hit_entry(sid, sc, seg_to_asset, {}, lex_meta) for sid, sc in ranked_lex]
+
+
+def _collect_branches(
+    d_ids: list[str], c_ids: list[str], bm25: list[tuple[str, float]], asr: list[tuple[str, float]]
+) -> dict[str, list[str]]:
+    pairs = (
+        ("visual_vi", d_ids),
+        ("audio_clap", c_ids),
+        ("ocr_bm25", [s for s, _ in bm25]),
+        ("asr_bm25", [s for s, _ in asr]),
+    )
+    return {k: v for k, v in pairs if v}
+
+
 def fuse_rankings(
     dense_hits: list[dict[str, Any]],
     bm25_ranked: list[tuple[str, float]],
@@ -165,18 +198,23 @@ def fuse_rankings(
     *,
     rrf_k: int,
     top_k: int,
+    clap_hits: list[dict[str, Any]] | None = None,
+    asr_ranked: list[tuple[str, float]] | None = None,
+    branch_weights: dict[str, float] | None = None,
 ) -> list[dict[str, Any]]:
-    """Fuse dense and lexical rankings via RRF while preserving the exact winning segment."""
-    dense_seg_ids, dense_by_seg = _collect_dense_index(dense_hits, seg_to_asset)
-    if dense_seg_ids and bm25_ranked:
-        fused = rrf_fuse_rankings([dense_seg_ids, [sid for sid, _ in bm25_ranked]], k=rrf_k, top_n=min(100, top_k * 5))
-        hits = [_hit_entry(sid, sc, seg_to_asset, dense_by_seg, lex_meta) for sid, sc in fused]
-    elif dense_seg_ids:
-        hits = [
-            _hit_entry(sid, float(dense_by_seg[sid]["score"]), seg_to_asset, dense_by_seg, {}) for sid in dense_seg_ids
-        ]
+    """Fuse visual, CLAP (512-d), OCR, and ASR rankings strictly in rank space preserving winning segment."""
+    d_ids, d_map = _collect_dense_index(dense_hits, seg_to_asset)
+    c_ids, c_map = _collect_dense_index(clap_hits or [], seg_to_asset)
+    asr_list = asr_ranked or []
+    branches = _collect_branches(d_ids, c_ids, bm25_ranked, asr_list)
+    if len(branches) >= 2:
+        method = "weighted_rrf" if branch_weights else "rrf"
+        fused = fuse_multimodal_rankings(
+            branches, method=method, branch_weights=branch_weights, rrf_k=rrf_k, top_k=min(100, top_k * 5)
+        )
+        hits = [_hit_entry(sid, sc, seg_to_asset, d_map, lex_meta, c_map) for sid, sc in fused]
     else:
-        hits = [_hit_entry(sid, sc, seg_to_asset, {}, lex_meta) for sid, sc in bm25_ranked]
+        hits = _single_branch_hits(d_ids, d_map, c_ids, c_map, bm25_ranked or asr_list, seg_to_asset, lex_meta)
     return deduplicate_hits_by_parent_asset(hits, top_k=top_k)
 
 

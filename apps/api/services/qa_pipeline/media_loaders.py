@@ -102,6 +102,41 @@ def _sample_span_frames(local_path: Path, start_ms: int, span_end: int, count: i
         cap.release()
 
 
+def _check_bound(seg_val: int | None, req_val: int | None, *, is_start: bool) -> int | None:
+    if req_val is None:
+        return seg_val
+    if seg_val is not None and ((is_start and req_val < seg_val) or (not is_start and req_val > seg_val)):
+        raise ValueError("segment_bounds_out_of_range")
+    return req_val
+
+
+def _as_opt_int(val: Any) -> int | None:
+    return int(val) if val is not None else None
+
+
+def _resolve_bbox(seg: Segment | None, hm: dict[str, Any]) -> list[float] | None:
+    if seg is not None and seg.bbox_json:
+        return list(seg.bbox_json)
+    raw = hm.get("bbox")
+    return list(raw) if raw else None
+
+
+def resolve_hit_or_seg_bounds(
+    seg: Segment | None, hit_meta: dict[str, Any] | None
+) -> tuple[int | None, int | None, list[float] | None]:
+    """Validate client-supplied temporal overrides against authoritative segment bounds and protect bbox."""
+    hm = hit_meta or {}
+    req_s, req_e = _as_opt_int(hm.get("start_ms")), _as_opt_int(hm.get("end_ms"))
+    bbox = _resolve_bbox(seg, hm)
+    if seg is None:
+        return req_s, req_e, bbox
+    out_s = _check_bound(seg.start_ms, req_s, is_start=True)
+    out_e = _check_bound(seg.end_ms, req_e, is_start=False)
+    if out_s is not None and out_e is not None and out_e < out_s:
+        raise ValueError("segment_bounds_out_of_range")
+    return out_s, out_e, bbox
+
+
 def sample_video_segment_frames(
     local_path: Path,
     start_ms: int | None,

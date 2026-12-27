@@ -137,12 +137,13 @@ def estimate_tokens(
 
 
 def build_image_labels(images: list[Any], evidence: list[Any]) -> list[str] | None:
-    """Emit timestamp or region labels interleaved before frames when temporal/region metadata exists."""
-    if not images or len(images) != len(evidence):
+    """Emit timestamp or region labels aligned strictly to visual items in mixed-modality evidence."""
+    visual_ev = [e for e in evidence if getattr(e, "media_type", "") != "audio_chunk"]
+    if not images or len(images) != len(visual_ev):
         return None
     labels: list[str] = []
     has_meta = False
-    for item in evidence:
+    for item in visual_ev:
         if item.timestamp_ms is not None:
             has_meta = True
             labels.append(f"[{item.evidence_id} @ {item.timestamp_ms / 1000.0:.1f}s]")
