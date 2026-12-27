@@ -155,15 +155,16 @@ async function runAskRequest(p: {
   activeWs: string; q: string; turnId: string; userId: string; wsName: string;
   selectedMedia: { asset_id: string; segment_id?: string | null; start_ms?: number | null; end_ms?: number | null; bbox?: number[] | null }[];
   isCurrent: () => boolean;
+  signal: AbortSignal;
   setTurns: React.Dispatch<React.SetStateAction<QaTurn[]>>;
 }) {
   try {
-    const resp = await api.askQA(buildAskPayload(p.activeWs, p.q, p.selectedMedia));
+    const resp = await api.askQA(buildAskPayload(p.activeWs, p.q, p.selectedMedia), p.signal);
     if (!p.isCurrent()) return;
     p.setTurns((prev) => prev.map((t) => (t.id === p.turnId ? { ...t, loading: false, response: resp } : t)));
     persistCompletedTurn(p.userId, p.activeWs, p.wsName, p.turnId, p.q, resp);
   } catch (err) {
-    if (!p.isCurrent()) return;
+    if (!p.isCurrent() || (err instanceof DOMException && err.name === "AbortError")) return;
     const msg = err instanceof Error ? err.message : "Truy vấn QA thất bại.";
     p.setTurns((prev) => prev.map((t) => (t.id === p.turnId ? { ...t, loading: false, error: msg } : t)));
   }
@@ -175,27 +176,27 @@ function useAiChat() {
   const [turns, setTurns] = useState<QaTurn[]>([]);
   const [busy, setBusy] = useState(false);
   const wsSeqRef = useRef(0);
+  const abortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     wsSeqRef.current += 1;
+    abortRef.current?.abort();
+    abortRef.current = null;
     setTurns([]);
     setBusy(false);
+    return () => { abortRef.current?.abort(); };
   }, [activeWs]);
 
   const ask = async (e: React.FormEvent) => {
     e.preventDefault();
     const q = question.trim();
-    if (!q || busy) return;
-    if (!activeWs) { openAuth(); return; }
-    const turnId = `${Date.now()}`;
-    const seq = wsSeqRef.current;
+    if (!q || busy || (!activeWs && (openAuth(), true))) return;
+    const turnId = `${Date.now()}`, seq = wsSeqRef.current, ctrl = new AbortController();
+    abortRef.current = ctrl;
     const isCurrent = () => wsSeqRef.current === seq;
     setQuestion(""); setBusy(true);
     setTurns((prev) => [...prev, { id: turnId, question: q, loading: true }]);
-    await runAskRequest({
-      activeWs, q, turnId, userId: user?.id ?? "", wsName: resolveWorkspaceName(workspaces, activeWs),
-      selectedMedia, isCurrent, setTurns,
-    });
+    await runAskRequest({ activeWs, q, turnId, userId: user?.id ?? "", wsName: resolveWorkspaceName(workspaces, activeWs), selectedMedia, isCurrent, signal: ctrl.signal, setTurns });
     if (isCurrent()) setBusy(false);
   };
 

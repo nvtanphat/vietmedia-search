@@ -162,6 +162,7 @@ class UnifiedASRAdapter:
         self,
         model_id: str = "large-v3-turbo",
         *,
+        revision: str | None = None,
         backend: str = "faster_whisper",
         device: str = "cuda",
         compute_type: str = "float16",
@@ -172,6 +173,7 @@ class UnifiedASRAdapter:
         if backend not in ("faster_whisper", "transformers"):
             raise ValueError(f"Unsupported ASR backend: {backend!r}")
         self.model_id = model_id
+        self.revision = revision
         self.backend = backend
         self.device = device
         self.compute_type = compute_type
@@ -191,11 +193,13 @@ class UnifiedASRAdapter:
 
         dev_idx = 0 if self.device == "cuda" else -1
         torch_dtype = torch.float16 if self.device == "cuda" else torch.float32
+        kw: dict[str, Any] = {"revision": self.revision} if self.revision else {}
         self._engine = pipeline(
             "automatic-speech-recognition",
             model=self.model_id,
             device=dev_idx,
-            model_kwargs={"torch_dtype": torch_dtype},
+            dtype=torch_dtype,
+            **kw,
         )
 
     def unload(self) -> None:
@@ -227,15 +231,17 @@ class UnifiedASRAdapter:
     def _run_faster_whisper(self, audio_path: Path) -> tuple[list[ASRChunk], int]:
         inp = self._load_wav_array_16k(audio_path)
         segs, info = self._engine.transcribe(inp, language=self.language, vad_filter=True, beam_size=5)
-        chunks: list[ASRChunk] = []
-        for s in segs:
-            txt = str(getattr(s, "text", "") or "").strip()
-            logp = float(getattr(s, "avg_logprob", -1.0) or -1.0)
-            conf = round(max(0.0, min(1.0, math.exp(logp))), 4)
-            nsp = round(float(getattr(s, "no_speech_prob", 0.0) or 0.0), 4)
-            chunks.append(ASRChunk(int(round(s.start * 1000.0)), int(round(s.end * 1000.0)), txt, conf, nsp))
-        dur_ms = int(round(float(getattr(info, "duration", 0.0) or 0.0) * 1000.0))
-        return chunks, dur_ms
+        chunks = [
+            ASRChunk(
+                int(round(s.start * 1000.0)),
+                int(round(s.end * 1000.0)),
+                str(getattr(s, "text", "") or "").strip(),
+                round(max(0.0, min(1.0, math.exp(float(getattr(s, "avg_logprob", -1.0) or -1.0)))), 4),
+                round(float(getattr(s, "no_speech_prob", 0.0) or 0.0), 4),
+            )
+            for s in segs
+        ]
+        return chunks, int(round(float(getattr(info, "duration", 0.0) or 0.0) * 1000.0))
 
     def _parse_hf_chunk(self, ch: dict[str, Any]) -> tuple[ASRChunk, int]:
         ts = ch.get("timestamp") or (0.0, 0.0)
@@ -263,24 +269,9 @@ class UnifiedASRAdapter:
     def transcribe(
         self, audio_path: Path, *, has_audio_stream: bool | None = None, duration_ms: int = 0
     ) -> dict[str, Any]:
-        if has_audio_stream is False:
-            return {
-                "status": "no_audio_stream",
-                "text": "",
-                "chunks": [],
-                "avg_confidence": 0.0,
-                "duration_ms": 0,
-                "rtf": 0.0,
-            }
-        if not audio_path.is_file():
-            return {
-                "status": "decode_error",
-                "text": "",
-                "chunks": [],
-                "avg_confidence": 0.0,
-                "duration_ms": 0,
-                "rtf": 0.0,
-            }
+        if has_audio_stream is False or not audio_path.is_file():
+            st = "no_audio_stream" if has_audio_stream is False else "decode_error"
+            return {"status": st, "text": "", "chunks": [], "avg_confidence": 0.0, "duration_ms": 0, "rtf": 0.0}
         if self._engine is None:
             raise RuntimeError("Call load() before transcribe()")
         t0 = time.perf_counter()

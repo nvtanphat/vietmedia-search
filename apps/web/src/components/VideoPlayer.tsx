@@ -59,8 +59,12 @@ export function VideoPlayer({ src, startMs, endMs, durationMs }: VideoPlayerProp
     const el = ref.current;
     if (!el || startMs === null || startMs === undefined) return;
     const seek = () => { el.currentTime = startMs / 1000; };
-    if (el.readyState >= 1) seek();
-    else el.addEventListener("loadedmetadata", seek, { once: true });
+    if (el.readyState >= 1) {
+      seek();
+      return;
+    }
+    el.addEventListener("loadedmetadata", seek, { once: true });
+    return () => el.removeEventListener("loadedmetadata", seek);
   }, [src, startMs]);
 
   const seekMs = (ms: number) => {

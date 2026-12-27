@@ -12,35 +12,63 @@ import numpy as np
 from src.vietmedia.retrieval.engine import validate_and_normalize_embeddings
 
 CLAP_MODEL_ID = "laion/clap-htsat-unfused"
+CLAP_MODEL_REVISION = "8fa0f1c6d0433df6e97c127f64b2a1d6c0dcda8a"
 CLAP_EMBEDDING_DIM = 512
 CLAP_SAMPLE_RATE = 48000
 
 _VI_EN_ACOUSTIC_TERMS: tuple[tuple[str, str], ...] = (
     ("tiếng chó sủa", "dog barking"),
     ("chó sủa", "dog barking"),
+    ("chó đang sủa", "dog barking"),
+    ("cún sủa", "dog barking"),
     ("tiếng mèo kêu", "cat meowing"),
+    ("mèo kêu", "cat meowing"),
     ("tiếng mưa", "rain falling"),
+    ("mưa rơi", "rain falling"),
+    ("trời mưa", "rain falling"),
     ("tiếng sấm", "thunder"),
+    ("sấm sét", "thunder"),
     ("tiếng gió", "wind blowing"),
+    ("gió thổi", "wind blowing"),
     ("tiếng còi xe", "car horn"),
+    ("còi xe", "car horn"),
+    ("bấm còi", "car horn"),
     ("tiếng vỗ tay", "clapping hands"),
+    ("vỗ tay", "clapping hands"),
     ("tiếng cười", "laughter"),
+    ("cười lớn", "laughter"),
+    ("em bé khóc", "crying baby"),
     ("tiếng khóc", "crying baby"),
+    ("trẻ khóc", "crying baby"),
     ("tiếng nước chảy", "water flowing"),
+    ("nước chảy", "water flowing"),
     ("tiếng sóng biển", "ocean waves"),
+    ("sóng biển", "ocean waves"),
     ("tiếng chim hót", "chirping birds"),
+    ("chim hót", "chirping birds"),
     ("tiếng đồng hồ", "clock tick"),
     ("tiếng bước chân", "footsteps"),
+    ("bước chân", "footsteps"),
     ("tiếng gõ cửa", "door wood knock"),
+    ("gõ cửa", "door wood knock"),
     ("tiếng còi báo động", "siren"),
-    ("tiếng xe cứu thương", "siren"),
+    ("còi báo động", "siren"),
+    ("xe cứu thương", "siren"),
+    ("xe cảnh sát", "siren"),
     ("tiếng máy bay", "airplane"),
+    ("máy bay", "airplane"),
     ("tiếng tàu hỏa", "train"),
+    ("tàu hỏa", "train"),
     ("tiếng nhạc", "music"),
     ("tiếng ho", "coughing"),
     ("tiếng hắt hơi", "sneezing"),
     ("tiếng pháo hoa", "fireworks"),
 )
+
+
+def _strip_vi_diacritics(text: str) -> str:
+    decomposed = unicodedata.normalize("NFD", text.replace("đ", "d").replace("Đ", "D"))
+    return "".join(ch for ch in decomposed if unicodedata.category(ch) != "Mn")
 
 
 @dataclass(frozen=True)
@@ -85,12 +113,16 @@ def slice_audio_windows(
 
 
 def translate_acoustic_query_vi_to_en(query_vi: str, *, translator: Any = None) -> str:
-    """Map Vietnamese sound-event queries to English for CLAP using offline lookup or local NMT."""
+    """Map accented or unaccented Vietnamese sound-event queries to English for CLAP."""
     norm = " ".join(unicodedata.normalize("NFC", query_vi).lower().split())
     if translator is not None:
         return str(translator(norm)).strip() or norm
     for vi_phrase, en_phrase in _VI_EN_ACOUSTIC_TERMS:
         if vi_phrase in norm:
+            return en_phrase
+    folded = _strip_vi_diacritics(norm)
+    for vi_phrase, en_phrase in _VI_EN_ACOUSTIC_TERMS:
+        if _strip_vi_diacritics(vi_phrase) in folded:
             return en_phrase
     return norm
 
@@ -127,10 +159,12 @@ class ClapAudioEncoder:
         self,
         model_id: str = CLAP_MODEL_ID,
         *,
+        revision: str | None = CLAP_MODEL_REVISION,
         device: str = "cuda",
         embedding_dim: int = CLAP_EMBEDDING_DIM,
     ) -> None:
         self.model_id = model_id
+        self.revision = revision if model_id == CLAP_MODEL_ID else None
         self.device = device
         self.embedding_dim = embedding_dim
         self.model: Any = None
@@ -139,8 +173,9 @@ class ClapAudioEncoder:
     def load(self) -> None:
         from transformers import ClapModel, ClapProcessor
 
-        self.processor = ClapProcessor.from_pretrained(self.model_id)
-        self.model = ClapModel.from_pretrained(self.model_id).to(self.device)
+        kw = {"revision": self.revision} if self.revision else {}
+        self.processor = ClapProcessor.from_pretrained(self.model_id, **kw)
+        self.model = ClapModel.from_pretrained(self.model_id, **kw).to(self.device)
         self.model.eval()
 
     def unload(self) -> None:

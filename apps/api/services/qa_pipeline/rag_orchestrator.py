@@ -42,13 +42,16 @@ def _seg_attrs(seg: Segment | None, hit: dict[str, Any]) -> dict[str, Any]:
             "end_ms": hit.get("end_ms"),
             "bbox": _as_bbox4(hit.get("bbox")),
         }
+    h_s, h_e = hit.get("start_ms"), hit.get("end_ms")
+    s_ms = int(h_s) if (h_s is not None and (seg.start_ms is None or int(h_s) >= seg.start_ms)) else seg.start_ms
+    e_ms = int(h_e) if (h_e is not None and (seg.end_ms is None or int(h_e) <= seg.end_ms)) else seg.end_ms
     return {
         "asset_version_id": seg.asset_version_id,
         "parent_evidence_id": seg.parent_segment_id,
         "unit_key": seg.unit_key,
-        "start_ms": seg.start_ms,
-        "end_ms": seg.end_ms,
-        "bbox": _as_bbox4(seg.bbox_json),
+        "start_ms": s_ms,
+        "end_ms": e_ms,
+        "bbox": _as_bbox4(seg.bbox_json) or _as_bbox4(hit.get("bbox")),
     }
 
 

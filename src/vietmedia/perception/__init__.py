@@ -33,7 +33,9 @@ from .video_moments import (
     compute_temporal_coverage,
     decode_video_frames_with_coverage,
     decode_video_frames_with_pts,
+    iter_selected_keyframes,
     iter_video_chunks_with_pts,
+    plan_video_hierarchy,
 )
 
 __all__ = [
@@ -65,7 +67,9 @@ __all__ = [
     "extract_audio_wav_16k",
     "format_ocr_context",
     "generate_multiscale_regions",
+    "iter_selected_keyframes",
     "iter_video_chunks_with_pts",
+    "plan_video_hierarchy",
     "probe_media_metadata",
     "select_adaptive_keyframes",
     "slice_audio_windows",

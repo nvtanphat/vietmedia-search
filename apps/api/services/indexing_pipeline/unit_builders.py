@@ -13,7 +13,7 @@ from apps.api.services.indexing_batch import PreparedSegmentUnit
 from apps.api.services.indexing_pipeline.audio_units import attach_audio_artifacts_to_root, build_audio_track_units
 from apps.api.services.indexing_store import sha256_bytes
 from apps.api.storage import ObjectStore, QdrantStore, build_object_key
-from src.vietmedia.perception import build_video_hierarchy, generate_multiscale_regions
+from src.vietmedia.perception import generate_multiscale_regions, iter_selected_keyframes, plan_video_hierarchy
 from src.vietmedia.retrieval import aggregate_frame_embeddings, sample_uniform_frames_with_timestamps
 
 EMBED_IMAGE_BATCH_SIZE = 12
@@ -43,23 +43,18 @@ def _save_and_upload_thumb(
     return key
 
 
-def _shot_units(
+def _shot_units_from_vecs(
     shots: list[Any],
-    keyframes: list[Any],
-    kf_vecs: np.ndarray,
-    kf_thumbs: dict[str, str],
+    shot_vecs: dict[str, list[np.ndarray]],
+    shot_mid_thumb: dict[str, str],
     fallback_thumb: str,
     global_vec: np.ndarray,
 ) -> list[PreparedSegmentUnit]:
-    kf_pos = {kf.unit_key: idx for idx, kf in enumerate(keyframes)}
     out: list[PreparedSegmentUnit] = []
     for s_idx, shot in enumerate(shots):
         s_key = f"shot_{s_idx}"
-        child_kfs = [kf for kf in keyframes if kf.shot_unit_key == s_key]
-        child_idxs = [kf_pos[kf.unit_key] for kf in child_kfs]
-        s_vec = aggregate_frame_embeddings(kf_vecs[child_idxs], method="mean") if child_idxs else global_vec
-        mid_key = child_kfs[len(child_kfs) // 2].unit_key if child_kfs else ""
-        s_thumb = kf_thumbs.get(mid_key, fallback_thumb)
+        vecs = shot_vecs.get(s_key) or []
+        s_vec = aggregate_frame_embeddings(np.stack(vecs, axis=0), method="mean") if vecs else global_vec
         out.append(
             PreparedSegmentUnit(
                 unit_key=s_key,
@@ -67,18 +62,61 @@ def _shot_units(
                 start_ms=shot.start_ms,
                 end_ms=max(shot.start_ms + 1, shot.end_ms),
                 parent_unit_key="global",
-                thumbnail_key=s_thumb,
+                thumbnail_key=shot_mid_thumb.get(s_key, fallback_thumb),
                 vectors={QdrantStore.VECTOR_NAME_VISUAL: s_vec},
             )
         )
     return out
 
 
-def _keyframe_end_ms(idx: int, keyframes: list[Any], duration_ms: int) -> int:
-    cur_ms = int(keyframes[idx].timestamp_ms)
-    if idx + 1 < len(keyframes):
-        return max(cur_ms + 1, int(keyframes[idx + 1].timestamp_ms))
-    return max(cur_ms + 1, int(duration_ms))
+def _keyframe_end_map(kf_meta: list[Any], final_dur: int) -> dict[str, int]:
+    return {
+        kf.unit_key: (
+            max(int(kf.timestamp_ms) + 1, int(kf_meta[i + 1].timestamp_ms))
+            if i + 1 < len(kf_meta)
+            else max(int(kf.timestamp_ms) + 1, int(final_dur))
+        )
+        for i, kf in enumerate(kf_meta)
+    }
+
+
+def _mid_key_by_shot(kf_meta: list[Any]) -> dict[str, str]:
+    grouped: dict[str, list[str]] = {}
+    for kf in kf_meta:
+        grouped.setdefault(kf.shot_unit_key, []).append(kf.unit_key)
+    return {sk: ks[len(ks) // 2] for sk, ks in grouped.items()}
+
+
+def _stream_keyframe_batches(
+    runtime: Any, raw_path: Path, asset_id: str, hier: Any, thumb_key: str, final_dur: int, pub: dict[str, Any]
+) -> tuple[list[PreparedSegmentUnit], dict[str, list[np.ndarray]], dict[str, str]]:
+    end_map, mid_keys = _keyframe_end_map(hier.keyframes, final_dur), _mid_key_by_shot(hier.keyframes)
+    kf_units: list[PreparedSegmentUnit] = []
+    shot_vecs: dict[str, list[np.ndarray]] = {}
+    shot_thumbs: dict[str, str] = {}
+    for batch in iter_selected_keyframes(
+        raw_path, hier.keyframes, max_scan_frames=None, batch_size=EMBED_IMAGE_BATCH_SIZE
+    ):
+        vecs = encode_images_batched(runtime, [kf.image for kf in batch])
+        thumbs = _upload_keyframe_thumbs(batch, asset_id, pub)
+        for idx, kf in enumerate(batch):
+            v = np.asarray(vecs[idx], dtype=np.float32)
+            tkey = thumbs.get(kf.unit_key, thumb_key)
+            shot_vecs.setdefault(kf.shot_unit_key, []).append(v)
+            if mid_keys.get(kf.shot_unit_key) == kf.unit_key:
+                shot_thumbs[kf.shot_unit_key] = tkey
+            kf_units.append(
+                PreparedSegmentUnit(
+                    unit_key=kf.unit_key,
+                    kind="keyframe",
+                    start_ms=kf.timestamp_ms,
+                    end_ms=end_map[kf.unit_key],
+                    parent_unit_key=kf.shot_unit_key,
+                    thumbnail_key=tkey,
+                    vectors={QdrantStore.VECTOR_NAME_VISUAL: v},
+                )
+            )
+    return kf_units, shot_vecs, shot_thumbs
 
 
 def _coverage_metadata(hier: Any) -> dict[str, Any]:
@@ -92,27 +130,6 @@ def _coverage_metadata(hier: Any) -> dict[str, Any]:
         "unprocessed_ranges_ms": cov.unprocessed_ranges_ms,
         "sampling_strategy": cov.sampling_strategy,
     }
-
-
-def _build_keyframe_units(
-    keyframes: list[Any],
-    kf_vecs: np.ndarray,
-    kf_thumbs: dict[str, str],
-    fallback_thumb: str,
-    final_dur: int,
-) -> list[PreparedSegmentUnit]:
-    return [
-        PreparedSegmentUnit(
-            unit_key=kf.unit_key,
-            kind="keyframe",
-            start_ms=kf.timestamp_ms,
-            end_ms=_keyframe_end_ms(idx, keyframes, final_dur),
-            parent_unit_key=kf.shot_unit_key,
-            thumbnail_key=kf_thumbs.get(kf.unit_key, fallback_thumb),
-            vectors={QdrantStore.VECTOR_NAME_VISUAL: np.asarray(kf_vecs[idx], dtype=np.float32)},
-        )
-        for idx, kf in enumerate(keyframes)
-    ]
 
 
 def _upload_keyframe_thumbs(valid_kfs: list[Any], asset_id: str, pub: dict[str, Any]) -> dict[str, str]:
@@ -136,8 +153,8 @@ def build_hierarchical_video_units(
     dur_ms: int,
     **pub: Any,
 ) -> list[PreparedSegmentUnit]:
-    """Emit full-coverage global clip + shot + batched keyframe units with per-segment thumbnails."""
-    hier = build_video_hierarchy(
+    """Emit full-coverage global clip + shot + bounded-streamed keyframe units (O(batch_size) PIL RAM)."""
+    hier = plan_video_hierarchy(
         raw_path,
         asset_id,
         max_scan_frames=None,
@@ -145,10 +162,10 @@ def build_hierarchical_video_units(
         uniform_stride_s=2.0,
         global_num_frames=runtime.lock_spec.retrieval.num_video_frames,
     )
-    valid_kfs = [kf for kf in hier.keyframes if kf.image is not None]
-    kf_vecs = encode_images_batched(runtime, [kf.image for kf in valid_kfs])
-    kf_thumbs = _upload_keyframe_thumbs(valid_kfs, asset_id, pub)
     final_dur = max(1, dur_ms or hier.duration_ms)
+    kf_units, shot_vecs, shot_thumbs = _stream_keyframe_batches(
+        runtime, raw_path, asset_id, hier, thumb_key, final_dur, pub
+    )
     root = PreparedSegmentUnit(
         unit_key="global",
         kind="clip",
@@ -158,8 +175,8 @@ def build_hierarchical_video_units(
         metadata={"frame_pts_ms": global_pts, **_coverage_metadata(hier)},
         vectors={QdrantStore.VECTOR_NAME_VISUAL: global_vec},
     )
-    shots = _shot_units(hier.shots, valid_kfs, kf_vecs, kf_thumbs, thumb_key, global_vec)
-    return [root, *shots, *_build_keyframe_units(valid_kfs, kf_vecs, kf_thumbs, thumb_key, final_dur)]
+    shots = _shot_units_from_vecs(hier.shots, shot_vecs, shot_thumbs, thumb_key, global_vec)
+    return [root, *shots, *kf_units]
 
 
 def _encode_global_video_thumb(

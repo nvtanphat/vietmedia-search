@@ -93,3 +93,43 @@ def verify_response_identity(data: dict[str, Any], expected_gen: str) -> None:
     got = data.get("active_generation") or data.get("generation")
     if got and expected_gen and str(got) != expected_gen:
         raise RuntimeError(f"ai_service_generation_mismatch:expected={expected_gen},got={got}")
+
+
+def serialize_evidence_item(e: Any) -> dict[str, Any]:
+    """Serialize an EvidenceItem into JSON payload matching InternalQARequest."""
+    return {
+        "evidence_id": e.evidence_id,
+        "source_image_id": e.source_image_id,
+        "media_type": e.media_type,
+        "timestamp_ms": e.timestamp_ms,
+        "end_timestamp_ms": e.end_timestamp_ms,
+        "ocr_text": e.ocr_text,
+        "asr_text": e.asr_text,
+        "audio_events": list(e.audio_events),
+        "bbox": list(e.bbox) if e.bbox is not None else None,
+        "segment_id": e.segment_id,
+        "unit_key": e.unit_key,
+        "asset_version_id": e.asset_version_id,
+    }
+
+
+def serialize_rerank_candidate(c: Any) -> dict[str, Any]:
+    """Serialize a RerankerCandidate with bounded PNG frames for /internal/rerank."""
+    return {
+        "evidence_id": c.evidence_id,
+        "asset_id": c.asset_id,
+        "modality": c.modality,
+        "ocr_text": c.ocr_text,
+        "asr_text": c.asr_text,
+        "audio_events": list(c.audio_events),
+        "caption": c.caption,
+        "metadata_text": c.metadata_text,
+        "timestamp_ms": c.timestamp_ms,
+        "end_timestamp_ms": c.end_timestamp_ms,
+        "bbox": list(c.bbox) if c.bbox is not None else None,
+        "base_score": float(c.base_score),
+        "base_rank": int(c.base_rank),
+        "image_b64": encode_pil_png_bounded(c.image, max_side=512) if c.image is not None else None,
+        "video_frames_b64": [encode_pil_png_bounded(f, max_side=512) for f in c.video_frames],
+        "frame_timestamps_ms": list(c.frame_timestamps_ms),
+    }

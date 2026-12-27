@@ -17,6 +17,7 @@ from src.vietmedia.perception.audio_clap import CLAP_SAMPLE_RATE, ClapAudioEncod
 from src.vietmedia.serving.residency import ModelSlotSpec
 
 DEFAULT_ASR_MODEL_ID = "openai/whisper-large-v3-turbo"
+DEFAULT_ASR_MODEL_REVISION = "41f01f3fe87f28c78e2fbf8b568835947dd65ed9"
 ASR_SLOT_VRAM_MB = 2200
 CLAP_SLOT_VRAM_MB = 1400
 
@@ -70,7 +71,12 @@ def _ensure_asr_slot(runtime: Any) -> UnifiedASRAdapter:
 
     runtime._residency.acquire(spec, _evict)
     if getattr(runtime, "_asr", None) is None:
-        ad = UnifiedASRAdapter(DEFAULT_ASR_MODEL_ID, backend="transformers", device=runtime.settings.ai_device)
+        ad = UnifiedASRAdapter(
+            DEFAULT_ASR_MODEL_ID,
+            revision=DEFAULT_ASR_MODEL_REVISION,
+            backend="transformers",
+            device=runtime.settings.ai_device,
+        )
         ad.load()
         runtime._asr = ad
     return runtime._asr  # type: ignore[no-any-return]

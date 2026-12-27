@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import gc
 import time
 from typing import Any
@@ -24,8 +25,17 @@ RERANK_HIGH_VRAM_MB = 10500
 RESIDENCY_BUDGET_MB = 14500
 
 
+def _trim_linux_heap() -> None:
+    import ctypes
+    import sys
+
+    if sys.platform.startswith("linux"):
+        with contextlib.suppress(Exception):
+            ctypes.CDLL("libc.so.6").malloc_trim(0)
+
+
 def release_cuda_cache() -> None:
-    """Best-effort GC + CUDA cache release after evicting an auxiliary model slot."""
+    """Release CUDA cache and return freed glibc arena pages on Linux after model eviction."""
     gc.collect()
     try:
         import torch
@@ -34,6 +44,7 @@ def release_cuda_cache() -> None:
             torch.cuda.empty_cache()
     except Exception:
         pass
+    _trim_linux_heap()
 
 
 def reranker_slot_vram_mb(runtime_policy: RuntimePolicy | None) -> int:

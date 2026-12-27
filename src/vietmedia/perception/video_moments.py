@@ -26,7 +26,9 @@ __all__ = [
     "compute_temporal_coverage",
     "decode_video_frames_with_coverage",
     "decode_video_frames_with_pts",
+    "iter_selected_keyframes",
     "iter_video_chunks_with_pts",
+    "plan_video_hierarchy",
 ]
 
 
@@ -150,24 +152,37 @@ def _stream_histograms_and_pts(
     return hists, pts_ms, cov
 
 
-def _fetch_selected_frames(
-    video_path: Path, wanted_indices: set[int], sample_fps: float, max_scan_frames: int | None, chunk_size: int = 32
-) -> dict[int, Any]:
-    picked: dict[int, Any] = {}
-    if not wanted_indices:
-        return picked
-    max_needed = max(wanted_indices)
-    cur_idx = 0
+def iter_selected_keyframes(
+    video_path: Path,
+    kf_meta: list[KeyframeSample],
+    *,
+    sample_fps: float = 1.0,
+    max_scan_frames: int | None = None,
+    batch_size: int = 12,
+    chunk_size: int = 32,
+) -> Any:
+    """Yield selected keyframes in bounded <= batch_size chunks without retaining whole-video PIL RAM."""
+    if not kf_meta:
+        return
+    by_idx: dict[int, list[KeyframeSample]] = {}
+    for kf in kf_meta:
+        by_idx.setdefault(kf.frame_idx, []).append(kf)
+    max_needed, cur_idx, step = max(by_idx), 0, max(1, int(batch_size))
+    buf: list[KeyframeSample] = []
     for c_frames, _c_pts in iter_video_chunks_with_pts(
         video_path, sample_fps=sample_fps, chunk_size=chunk_size, max_frames=max_scan_frames
     ):
         for im in c_frames:
-            if cur_idx in wanted_indices:
-                picked[cur_idx] = im
+            for meta in by_idx.get(cur_idx, ()):
+                buf.append(KeyframeSample(meta.unit_key, meta.shot_unit_key, meta.frame_idx, meta.timestamp_ms, im))
+                if len(buf) >= step:
+                    yield buf
+                    buf = []
             cur_idx += 1
         if cur_idx > max_needed:
             break
-    return picked
+    if buf:
+        yield buf
 
 
 def _assemble_shots_and_keyframes(
@@ -211,7 +226,7 @@ def _assemble_shots_and_keyframes(
     return shots, keyframes
 
 
-def build_video_hierarchy(
+def plan_video_hierarchy(
     video_path: Path,
     clip_id: str,
     *,
@@ -224,7 +239,7 @@ def build_video_hierarchy(
     motion_threshold: float = 0.15,
     global_num_frames: int = 8,
 ) -> VideoHierarchy:
-    """Build full-coverage shot + uniform + motion-peak keyframe hierarchy with bounded RAM streaming."""
+    """Plan shot and keyframe hierarchy using only lightweight RGB histograms (no whole-video PIL RAM)."""
     global_frames, global_pts = sample_uniform_frames_with_timestamps(video_path, num_frames=global_num_frames)
     hists, scan_pts, cov = _stream_histograms_and_pts(video_path, sample_fps, max_scan_frames)
     deltas = [round(float(np.abs(hists[i] - hists[i - 1]).sum()), 6) for i in range(1, len(hists))]
@@ -240,9 +255,45 @@ def build_video_hierarchy(
         uniform_stride_s,
         motion_threshold,
     )
-    img_map = _fetch_selected_frames(video_path, {kf.frame_idx for kf in kf_meta}, sample_fps, max_scan_frames)
+    return VideoHierarchy(clip_id, cov.duration_ms, global_frames, global_pts, shots, kf_meta, coverage=cov)
+
+
+def build_video_hierarchy(
+    video_path: Path,
+    clip_id: str,
+    *,
+    sample_fps: float = 1.0,
+    max_scan_frames: int | None = None,
+    shot_threshold: float = 0.65,
+    max_keyframes_per_shot: int | None = None,
+    dedup_delta: float = 0.0,
+    uniform_stride_s: float | None = 2.0,
+    motion_threshold: float = 0.15,
+    global_num_frames: int = 8,
+) -> VideoHierarchy:
+    """Materialize full-coverage video hierarchy for offline callers; production streams via iter_selected_keyframes."""
+    hier = plan_video_hierarchy(
+        video_path,
+        clip_id,
+        sample_fps=sample_fps,
+        max_scan_frames=max_scan_frames,
+        shot_threshold=shot_threshold,
+        max_keyframes_per_shot=max_keyframes_per_shot,
+        dedup_delta=dedup_delta,
+        uniform_stride_s=uniform_stride_s,
+        motion_threshold=motion_threshold,
+        global_num_frames=global_num_frames,
+    )
+    img_map: dict[str, Any] = {}
+    for batch in iter_selected_keyframes(
+        video_path, hier.keyframes, sample_fps=sample_fps, max_scan_frames=max_scan_frames, batch_size=32
+    ):
+        for kf in batch:
+            img_map[kf.unit_key] = kf.image
     keyframes = [
-        KeyframeSample(k.unit_key, k.shot_unit_key, k.frame_idx, k.timestamp_ms, img_map.get(k.frame_idx))
-        for k in kf_meta
+        KeyframeSample(k.unit_key, k.shot_unit_key, k.frame_idx, k.timestamp_ms, img_map.get(k.unit_key))
+        for k in hier.keyframes
     ]
-    return VideoHierarchy(clip_id, cov.duration_ms, global_frames, global_pts, shots, keyframes, coverage=cov)
+    return VideoHierarchy(
+        clip_id, hier.duration_ms, hier.global_frames, hier.global_pts_ms, hier.shots, keyframes, coverage=hier.coverage
+    )

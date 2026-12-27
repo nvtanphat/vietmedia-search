@@ -249,6 +249,7 @@ class RuntimePolicyParityTests(unittest.TestCase):
             runtime_policy_path=rp_path,
             release_base_dir=REPO_ROOT,
             ai_service_url="http://testserver",
+            ai_service_token="test-internal-token",
             ai_verify_adapter_files=False,
             ai_enable_local_load=False,
         )
@@ -614,6 +615,7 @@ class RuntimePolicyParityTests(unittest.TestCase):
             runtime_policy_path=rp_path,
             release_base_dir=REPO_ROOT,
             ai_service_url="http://testserver",
+            ai_service_token="test-internal-token",
             ai_verify_adapter_files=False,
             ai_enable_local_load=False,
         )

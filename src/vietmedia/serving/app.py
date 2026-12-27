@@ -9,6 +9,9 @@ from __future__ import annotations
 import base64
 import hmac
 import io
+import logging
+import time
+import uuid
 from contextlib import asynccontextmanager
 from typing import Any
 
@@ -24,6 +27,8 @@ from src.vietmedia.serving.runtime import (
     InferenceTimeoutError,
     ServingSettings,
 )
+
+logger = logging.getLogger("vietmedia.serving")
 
 
 class EmbedTextRequest(BaseModel):
@@ -85,7 +90,12 @@ def _require_internal_token(
 ) -> None:
     expected: str = request.app.state.settings.ai_service_token
     if not expected:
-        return
+        env = str(getattr(request.app.state.settings, "environment", "production")).lower()
+        if env in ("dev", "development", "test"):
+            return
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="internal_service_token_not_configured"
+        )
     if not x_internal_token or not hmac.compare_digest(x_internal_token, expected):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="invalid_internal_token")
 
@@ -235,6 +245,30 @@ def _register_inference_routes(app: FastAPI) -> None:
         return out
 
 
+def _attach_trace_middleware(app: FastAPI) -> None:
+    @app.middleware("http")
+    async def _trace_mw(request: Request, call_next: Any) -> Any:
+        rid, t0 = request.headers.get("X-Request-ID") or str(uuid.uuid4()), time.perf_counter()
+        resp = await call_next(request)
+        resp.headers["X-Request-ID"] = rid
+        rt = app.state.runtime
+        tm = rt.last_call_timing() if (rt is not None and hasattr(rt, "last_call_timing")) else {}
+        gen = getattr(rt, "active_generation", "") if rt is not None else ""
+        logger.info(
+            "srv_req id=%s path=%s st=%s gen=%s ms=%.1f q=%.1f load=%.1f exec=%.1f out=%s",
+            rid,
+            request.url.path,
+            resp.status_code,
+            gen,
+            (time.perf_counter() - t0) * 1000.0,
+            float(tm.get("queue_wait_ms", 0.0)),
+            float(tm.get("model_load_ms", 0.0)),
+            float(tm.get("exec_ms", 0.0)),
+            tm.get("outcome", "none"),
+        )
+        return resp
+
+
 def create_serving_app(settings: Any = None, *, runtime: Any = None) -> FastAPI:
     cfg = settings if settings is not None else ServingSettings.from_env()
 
@@ -252,6 +286,7 @@ def create_serving_app(settings: Any = None, *, runtime: Any = None) -> FastAPI:
     app = FastAPI(title="VietMedia Internal AI Serving", version="2.1.0", lifespan=lifespan)
     app.state.settings = cfg
     app.state.runtime = runtime if runtime is not None else AIRuntime(cfg)
+    _attach_trace_middleware(app)
     _register_health_routes(app)
     _register_inference_routes(app)
     register_audio_routes(app, _require_internal_token, _call_bounded_endpoint)

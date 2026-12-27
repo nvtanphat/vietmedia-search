@@ -199,6 +199,51 @@ class QdrantStore:
             {"point_id": str(pt.id), "score": float(pt.score), "payload": dict(pt.payload or {})} for pt in res.points
         ]
 
+    def _asset_segment_filter(self, generation: str, workspace_id: str, asset_id: str, segment_kind: str) -> Any:
+        from qdrant_client import models
+
+        return models.Filter(
+            must=[
+                models.FieldCondition(key="workspace_id", match=models.MatchValue(value=workspace_id)),
+                models.FieldCondition(key="generation", match=models.MatchValue(value=generation)),
+                models.FieldCondition(key="asset_id", match=models.MatchValue(value=asset_id)),
+                models.FieldCondition(key="segment_kind", match=models.MatchValue(value=segment_kind)),
+            ]
+        )
+
+    def fetch_segment_vectors(
+        self,
+        *,
+        generation: str,
+        workspace_id: str,
+        asset_id: str,
+        segment_kind: str = "keyframe",
+        vector_name: str | None = None,
+        limit: int = 2000,
+    ) -> list[dict[str, Any]]:
+        """Scroll all authorized segment vectors of one asset for full-timeline temporal scoring."""
+        use_vec = vector_name or self.VECTOR_NAME_VISUAL
+        name = self.collection_name(generation, use_vec)
+        flt = self._asset_segment_filter(generation, workspace_id, asset_id, segment_kind)
+        out: list[dict[str, Any]] = []
+        offset: Any = None
+        while len(out) < limit:
+            pts, offset = self.client.scroll(
+                collection_name=name,
+                scroll_filter=flt,
+                limit=min(256, limit - len(out)),
+                offset=offset,
+                with_payload=True,
+                with_vectors=[use_vec],
+            )
+            for pt in pts:
+                vec = pt.vector.get(use_vec) if isinstance(pt.vector, dict) else pt.vector
+                if vec is not None:
+                    out.append({"point_id": str(pt.id), "payload": dict(pt.payload or {}), "vector": vec})
+            if offset is None or not pts:
+                break
+        return out
+
     def delete_points_by_ids(self, *, generation: str, point_ids: list[str]) -> None:
         """Delete exact isolated point IDs across visual and audio collections."""
         from qdrant_client import models

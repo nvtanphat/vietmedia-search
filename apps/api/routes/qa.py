@@ -55,4 +55,8 @@ def ask_visual_qa(
         if "reranker_unavailable" in msg:
             raise HTTPException(status_code=503, detail=msg) from exc
         raise
+    metrics = getattr(request.app.state, "metrics", None)
+    if isinstance(metrics, dict):
+        key = "qa_answered_total" if res.get("status") == "answered" else "qa_refusals_total"
+        metrics[key] = metrics.get(key, 0) + 1
     return QAResponseOut(**res)

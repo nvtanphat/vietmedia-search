@@ -10,6 +10,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from apps.api.db import Asset, AssetVersion, SearchRun, Segment
+from apps.api.services.search_lexical import build_search_response
 from apps.api.storage import ObjectStore
 
 logger = logging.getLogger(__name__)
@@ -44,23 +45,34 @@ def _presign_thumb(store: ObjectStore, seg: Segment | None) -> str | None:
         return None
 
 
+def _clamp_bound(req: Any, seg_val: int | None, *, is_start: bool) -> int | None:
+    if req is None:
+        return seg_val
+    if seg_val is not None and ((is_start and int(req) < seg_val) or (not is_start and int(req) > seg_val)):
+        return seg_val
+    return int(req)
+
+
+def _resolve_hit_span(hit: dict[str, Any], seg: Segment | None) -> tuple[int | None, int | None]:
+    return (
+        _clamp_bound(hit.get("start_ms"), seg.start_ms if seg else None, is_start=True),
+        _clamp_bound(hit.get("end_ms"), seg.end_ms if seg else None, is_start=False),
+    )
+
+
 def _build_hit_item(
     store: ObjectStore, asset: Asset, seg: Segment | None, hit: dict[str, Any], rank: int
 ) -> dict[str, Any]:
     mode = "whole_clip" if asset.kind == "video" else ("audio" if asset.kind == "audio" else "image")
     mod = hit.get("matched_modality")
+    s_ms, e_ms = _resolve_hit_span(hit, seg)
+    base = dict.fromkeys(("segment_id", "segment_kind", "unit_key", "bbox"))
     s_attrs = (
-        {
-            "segment_id": seg.id,
-            "segment_kind": seg.kind,
-            "unit_key": seg.unit_key,
-            "start_ms": seg.start_ms,
-            "end_ms": seg.end_ms,
-            "bbox": seg.bbox_json,
-        }
+        {"segment_id": seg.id, "segment_kind": seg.kind, "unit_key": seg.unit_key, "bbox": seg.bbox_json}
         if seg
-        else dict.fromkeys(("segment_id", "segment_kind", "unit_key", "start_ms", "end_ms", "bbox"))
+        else base
     )
+    s_attrs["start_ms"], s_attrs["end_ms"] = s_ms, e_ms
     ev = (
         [{"type": mod or "visual", "segment_id": seg.id, "segment_kind": seg.kind, "indexing_mode": mode}]
         if seg
@@ -124,4 +136,38 @@ def hydrate_search_results(
             continue
         seg = segs_by_id.get(win.get(asset.id, "")) or fallback.get(asset.id)
         out.append(_build_hit_item(store, asset, seg, hit, len(out) + 1))
+    return out
+
+
+def finalize_search_run(
+    db: Session,
+    store: ObjectStore,
+    rt: Any,
+    sq: Any,
+    gen: str,
+    plan: Any,
+    b: Any,
+    fused: list[dict[str, Any]],
+    moments: list[dict[str, Any]],
+    deg: tuple[bool, str | None, set[str]],
+    timings: tuple[float, float],
+) -> dict[str, Any]:
+    """Hydrate authorized hits, persist SearchRun audit record, and log summary."""
+    res = hydrate_search_results(db, store, fused, workspace_id=sq.workspace_id, generation=gen)
+    run = record_search_run(
+        db, sq.workspace_id, gen, sq.query_vi or "image_query", rt.lock_spec.config_hash(), res, timings[1], b.cache_hit
+    )
+    out = build_search_response(
+        run.id, gen, plan.intent, deg[0], deg[1], deg[2], res, b.dense_hits, b.bm25_ranked, timings[1], timings[0]
+    )
+    out["moments"] = moments
+    logger.info(
+        "search_done gen=%s intent=%s cands=%d moments=%d deg=%s ms=%.1f",
+        gen,
+        plan.intent,
+        len(res),
+        len(moments),
+        out["degraded"],
+        timings[1],
+    )
     return out

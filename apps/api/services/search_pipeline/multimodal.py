@@ -11,16 +11,22 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from apps.api.db import Artifact, Asset, AssetVersion, EmbeddingRef, Segment
-from apps.api.storage import QdrantStore
+from apps.api.services.search_pipeline.moment_localization import (
+    fetch_candidate_video_frames,
+    format_canonical_moment,
+    maybe_rerank_moments,
+)
+from apps.api.storage import ObjectStore, QdrantStore
 from src.vietmedia.perception.audio_clap import CLAP_EMBEDDING_DIM, translate_acoustic_query_vi_to_en
 from src.vietmedia.retrieval import (
+    CANONICAL_MOMENT_CONFIG,
     VietnameseBM25Index,
     retrieve_multiscale_moments,
 )
 from src.vietmedia.serving.runtime import RuntimeProtocol
 
 logger = logging.getLogger(__name__)
-WINNING_MOMENT_SCALES_MS: tuple[int, ...] = (16000, 32000, 48000)
+MAX_CANDIDATE_VIDEOS = 5
 
 
 def filter_authorized_hits_by_vector(
@@ -143,69 +149,60 @@ def _collect_video_keyframe_scores(
     return by_vid
 
 
-def _pick_closest_seg_id(pts_rows: list[tuple[int, float, str]], center_ms: int) -> str:
-    return min(pts_rows, key=lambda r: abs(r[0] - center_ms))[2]
-
-
-def _video_shot_rows(db: Session, asset_id: str, generation: str) -> tuple[int, list[tuple[int, int]], dict[str, int]]:
-    ver = db.scalar(
-        select(AssetVersion).where(AssetVersion.asset_id == asset_id).order_by(AssetVersion.created_at.desc())
-    )
-    dur_ms = int(ver.duration_ms or 0) if ver is not None else 0
-    if ver is None:
-        return dur_ms, [], {}
-    shots = list(
-        db.scalars(
-            select(Segment)
-            .where(Segment.asset_version_id == ver.id, Segment.generation == generation, Segment.kind == "shot")
-            .order_by(Segment.start_ms.asc().nulls_first())
-        )
-    )
-    spans = [(int(s.start_ms or 0), int(s.end_ms or dur_ms or 1)) for s in shots]
-    id_map = {s.id: i for i, s in enumerate(shots)}
-    return dur_ms, spans, id_map
-
-
-def _format_moment(asset_id: str, rows: list[tuple[int, float, str]], prop: Any) -> dict[str, Any]:
-    return {
-        "asset_id": asset_id,
-        "segment_id": _pick_closest_seg_id(rows, (prop.start_ms + prop.end_ms) // 2),
-        "start_ms": int(prop.start_ms),
-        "end_ms": int(prop.end_ms),
-        "score": round(float(prop.score), 6),
-        "modality": prop.modality,
-    }
+def _candidate_video_ids(dense_hits: list[dict[str, Any]], cap: int = MAX_CANDIDATE_VIDEOS) -> list[str]:
+    ordered: list[str] = []
+    seen: set[str] = set()
+    for h in dense_hits:
+        pl = h.get("payload") or {}
+        aid = str(pl.get("asset_id") or "")
+        if pl.get("kind") == "video" and aid and aid not in seen:
+            ordered.append(aid)
+            seen.add(aid)
+            if len(ordered) >= cap:
+                break
+    return ordered
 
 
 def _moments_for_video(
     db: Session,
     asset_id: str,
     rows: list[tuple[int, float, str]],
-    gen: str,
+    meta: tuple[str | None, str | None, int, str],
     aux: tuple[list[str] | None, list[str] | None, list[str] | None],
     per_video_k: int,
+    rk_ctx: tuple[ObjectStore | None, Any, str, bool] = (None, None, "", False),
 ) -> list[dict[str, Any]]:
+    ver_id, glob_seg_id, dur_ms, gen = meta
     rows.sort(key=lambda r: r[0])
     pts, sc_arr = [r[0] for r in rows], np.array([r[1] for r in rows], dtype=np.float32)
-    dur_ms, shot_spans, _id_map = _video_shot_rows(db, asset_id, gen)
+    real_dur, cfg = max(dur_ms, pts[-1] + 1), CANONICAL_MOMENT_CONFIG
     props, _raw, _h = retrieve_multiscale_moments(
         video_id=asset_id,
-        duration_ms=max(dur_ms, pts[-1] + 1000),
+        duration_ms=real_dur,
         global_score=float(sc_arr.mean()),
         frame_scores=sc_arr,
         frame_pts_ms=pts,
         mode="V2",
-        top_k=per_video_k,
-        scales_ms=WINNING_MOMENT_SCALES_MS,
-        pool_method="max",
-        contrast_beta=0.5,
-        shot_spans_ms=shot_spans or None,
+        top_k=max(per_video_k, cfg.rerank_top_n if rk_ctx[3] else per_video_k),
+        scales_ms=cfg.scales_ms,
+        pool_method=cfg.pool_method,
+        contrast_beta=cfg.contrast_beta,
+        smooth_kernel=cfg.smooth_kernel,
+        shot_spans_ms=None,
         shot_scores=None,
         ocr_ranked_ids=aux[0],
         asr_ranked_ids=aux[1],
         clap_ranked_ids=aux[2],
     )
-    return [_format_moment(asset_id, rows, p) for p in props]
+    props, reranked = (
+        maybe_rerank_moments(db, rk_ctx[0], rk_ctx[1], rk_ctx[2], asset_id, ver_id, props)
+        if rk_ctx[3]
+        else (props, False)
+    )
+    return [
+        format_canonical_moment(asset_id, ver_id, glob_seg_id, rows, gen, real_dur, p, reranked=reranked)
+        for p in props[:per_video_k]
+    ]
 
 
 def localize_video_moments(
@@ -213,16 +210,30 @@ def localize_video_moments(
     *,
     generation: str,
     dense_hits: list[dict[str, Any]],
+    qdrant: QdrantStore | None = None,
+    workspace_id: str | None = None,
+    query_vector: np.ndarray | None = None,
     ocr_ranked_ids: list[str] | None = None,
     asr_ranked_ids: list[str] | None = None,
     clap_ranked_ids: list[str] | None = None,
     top_k: int = 5,
+    store: ObjectStore | None = None,
+    runtime: Any = None,
+    query_vi: str = "",
+    rerank_moments: bool = False,
 ) -> list[dict[str, Any]]:
-    """Run canonical multi-scale temporal moment retrieval (16/32/48s, max, beta=0.5, Soft-NMS)."""
-    grouped = _collect_video_keyframe_scores(db, dense_hits, generation)
-    aux = (ocr_ranked_ids, asr_ranked_ids, clap_ranked_ids)
-    moments = [
-        m for aid, rows in grouped.items() for m in _moments_for_video(db, aid, rows, generation, aux, min(3, top_k))
-    ]
+    """Canonical coarse-to-fine temporal moment retrieval (full PTS, noshot 16/32/48s, max, b=0.5, sm=5)."""
+    fallback = _collect_video_keyframe_scores(db, dense_hits, generation)
+    cand_vids = _candidate_video_ids(dense_hits) or list(fallback.keys())[:MAX_CANDIDATE_VIDEOS]
+    aux, rk_ctx = (ocr_ranked_ids, asr_ranked_ids, clap_ranked_ids), (store, runtime, query_vi, rerank_moments)
+    moments: list[dict[str, Any]] = []
+    for aid in cand_vids:
+        rows, ver_id, glob_id, dur_ms = fetch_candidate_video_frames(
+            db, qdrant, workspace_id=workspace_id, generation=generation, asset_id=aid, query_vector=query_vector
+        )
+        if use_rows := (rows or fallback.get(aid, [])):
+            moments.extend(
+                _moments_for_video(db, aid, use_rows, (ver_id, glob_id, dur_ms, generation), aux, min(3, top_k), rk_ctx)
+            )
     moments.sort(key=lambda m: -float(m["score"]))
     return moments[:top_k]

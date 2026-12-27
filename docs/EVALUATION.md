@@ -183,3 +183,28 @@ Fresh paired bootstrap `95% CI` (`n_boot=5,000, seed=42`, `BAL - FC`):
 - Live T4 sequential `2B ↔ 8B` swap (`14,912.7 MB`):
   - **Component serving (`final_t4_e2e.json`):** warm `/internal/embed/text` P95 **`5.15 ms`** (cold `40,725.16 ms`), `/internal/rerank` cold `21,863.27 ms` / swapback `20,364.91 ms` / **warm `209.72 ms`** (gold `c1: 0.8071` vs `c2: 0.3074`), `/internal/qa` cold swap `80,799.42 ms` / **warm P95 `1,226.77 ms`** (`mean_logprob=-0.020933`), peak reserved VRAM **`8,908.0 MB (59.73%)`**, shutdown freed **`99.75%` (`22.0 MB` left)**.
   - **Full API→RemoteAIRuntime→`ai-service` E2E (`final_audit_e2e.json`, `vms-unified-joint-bal-rerank2b-candidate`, `gen=g_f2fe4cf1b370d4e1`):** Alembic `0001→0003` SQLite head, candidate fail-closed gate, `build_video_hierarchy` (`global=8, shots=4, kfs=8, cov=1.0`), honest audio rejection, auth/tenant isolation, text/I2I/video search, `QA_RAG_ANSWERABLE` (`status=answered`, `66,5 triệu đồng`, `cites=1`, cold `wall_ms=104,499.41`), `QA_RAG_UNANSWERABLE` (`status=insufficient_evidence`, `cites=0`), `QA_VIDEO_8F` (`status=answered`, `4` colors / `4` citations), `QA_INVALID_SEG_FAILCLOSED`, `FAIL_CLOSED_503_UNAVAILABLE` all **`PASS`**. Warm embed P95 **`40.97 ms`**, warm QA `P50/P95` **`1,504.03 / 1,514.22 ms`**, 2-cycle `2B↔8B` swap VRAM **`[8,846.0, 8,846.0] MB`** (zero drift), peak **`9,072.0 MB (60.83%)`**, shutdown freed **`99.76%` (`22.0 MB` left)**. Total Colab Pro T4 spend including this audit: **`12.56 CU`** (`194.10 → 181.54 CU`, `Active assignments: 0`).
+
+### 5. Final Audit T4 Stress & In-VM Browser E2E (`S20`)
+
+All runs below executed on **Colab Pro Tesla T4 (`14,912.7 MB` VRAM, `12,975 MB` CPU RAM, `0B` swap)** (`1.52 CU`, `180.21 → 178.69 CU`, `Active assignments: 0`; cumulative project spend `15.41 CU`).
+
+- **Live GPU component validation (`audit_gpu_validation.json`):**
+  - Streaming `45s` 4fps MP4: `planned=25, yielded=25, max_batch_len=12, coverage_ratio=1.0, tracemalloc_peak_mb=2.95, all_plan_images_none=true`.
+  - Video rerank (`Qwen3-VL-Reranker-2B`): `score=[0.501465], load_ms=19,781.7, latency_ms=2,990.82` (non-fatal `transformers 5.24.1` `video_metadata` fps warning).
+  - Coarse-to-fine moments (`FULL_J2` embeddings, only `kf_0` in `dense_hits`): localized `[27500, 36500] ms`, `segment_id="clip_g"`, `anchor_segment_id="kf_8"`, `qa_bounds_accepted=[27500, 36500, null]`.
+  - Diacritic-normalized CLAP VI→EN mapping (`dim=512, norm=1.0`): `"tiếng chó sủa" → "dog barking"`, `"cho dang sua ngoai san" → "dog barking"`, `"tieng mua roi" → "rain falling"`, `"em be khoc" → "crying baby"`, OOV `"tiếng đàn bầu cổ"` preserved.
+- **10-cycle multi-residency stress test (`audit_stress_900s.json`, after `device_map` + `malloc_trim(0)` fix):**
+  - **`duration_s=1,390.86`**, **`cycles=10/10`**, **`100/100` requests OK (`0` failed, `0` timeout)**, **overload burst (`12` concurrent, `c=1, q=4`): `5` OK, `7` rejected `429`, `0` other**. *(Note: audio residency cycle used a synthetic 5 s 440 Hz WAV; real `FLEURS vi_vn` & `ESC-50` benchmarks remain `S07–S09`/`S13–S14`.)*
+  - **`VmRSS`:** `3,013.9` (C1) → `3,053.6` (C2 warmup) → `3,119.4 MB` (C10) (**`+2.15%`**, peak HWM `8,490.6 MB`, `9,146.2 MB` host RAM free) vs pre-fix OOM kill in cycle 3 (`7,798.7 → 9,258.1 MB`).
+  - **VRAM reserved:** flat **`9,256.0 / 14,912.7 MB` (`62.07%`, `0.0%` drift)**, post-shutdown **`22.0 MB` (`99.76%` freed)**.
+  - **Latency P95 (ms):** `search_warm=99.36` (`n=19`), `rerank_cold_swap=11,994.46`, `rerank_warm=539.74`, `qa_img_cold_swap=91,324.14`, `qa_img_warm=8,118.62`, `qa_vid_warm=4,732.79`, `qa_aud_warm=7,346.45`, `asr=9,625.96`, `clap=4,114.26` (`10/10` `qa_img_cold_swap` exceeded `60 s` total deadline and succeeded via `ai_model_load_timeout_s=180`).
+- **S20 In-VM Live GPU Browser E2E (`s20_browser_e2e.json`, strictly `127.0.0.1`, zero public tunnel):**
+  - Stack: Next.js `15.5.12` + FastAPI + `RemoteAIRuntime` + `ai-service` (mandatory `VMS_AI_SERVICE_TOKEN`, `VMS_ENVIRONMENT=production`) + **SQLite + local-path Qdrant + local disk blob store (`enable_ocr=false`)** — explicitly distinct from **Live Docker Compose GPU E2E (`NOT_EVALUATED`)**.
+  - Results (`console_errors=[]`): `login=ok`, `search("giá vàng") → 39.jpg top-1`, `POST /v1/qa` (`QA-C0`, `"Giá vàng lúc 9h30 ngày 15/9/2023 là bao nhiêu?"`) → **`status="answered"`, `"68,6 triệu đồng/lượng"`, `108,567.22 ms` cold swap**, `citation[0]` (`segment_id`, `asset_version_id`, `media_type="image_region"`, `bbox=[0.15, 0.15, 0.85, 0.85]`), `/qa` history persisted under `S20 Demo`, `/upload` & `/library` HTTP `200`. (`latency_breakdown` field returned `null` in JSON; minor discrepancy noted.)
+- **SHA-256 of Final Audit Artifacts:**
+  - `audit_stress_900s.json`: `98ee449c4b8166fe609ce468bd8309817535b9e45f3e5fb1db6d1338abe28063`
+  - `audit_gpu_validation.json`: `926afc7f0f03099c48e9257f3bd5f068c9c821937f29949752e9f30e98f0fa73`
+  - `s20_browser_e2e.json`: `75b67ec59312abe11f91dc41704ece145b967c46ad1ad6cc2c8f5af4f9bda73a`
+  - `s20_search.png`: `08c03d19e2ccf1d34b51e4def151c0bfbba70b1c805f626c4cbf08330db298a5`
+  - `s20_qa_citation.png`: `b4f812539270abd1056e3f9571ea51ae007baf89a8f96e3d57c822520a6ddcda`
+  - `s20_history.png`: `0f03320c44ef75129abe31d8ebef298c7239d67e2c19d4714fcf0c45509eef35`

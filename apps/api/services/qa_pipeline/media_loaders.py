@@ -137,6 +137,21 @@ def resolve_hit_or_seg_bounds(
     return out_s, out_e, bbox
 
 
+def validate_entry_bounds_before_gpu(
+    db: Session, generation: str, entries: list[tuple[Any, dict[str, Any] | None]], resolve_fn: Any
+) -> None:
+    """Validate client-supplied QA-S segment IDs and temporal bounds before invoking any GPU reranker."""
+    for asset, hm in entries:
+        if not hm:
+            continue
+        pref_seg_id = str(hm["segment_id"]) if hm.get("segment_id") else None
+        ver, seg = resolve_fn(db, asset, generation, pref_seg_id)
+        if pref_seg_id and (ver is None or seg is None):
+            raise ValueError(f"invalid_segment_id:{pref_seg_id}")
+        if seg is not None:
+            resolve_hit_or_seg_bounds(seg, hm)
+
+
 def sample_video_segment_frames(
     local_path: Path,
     start_ms: int | None,

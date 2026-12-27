@@ -6,7 +6,7 @@ VietMedia Search exposes a public multi-tenant REST API (`apps/api`, default `:8
 
 - **Public routes:** Bearer JWT returned by `/v1/auth/register` or `/v1/auth/login` (`Authorization: Bearer <token>`).
 - **Workspace isolation:** All workspace-scoped routes verify membership; unauthorized cross-workspace asset access returns `404` (non-enumeration) or `403`.
-- **Internal routes (`/internal/*`):** Require `X-Internal-Token` matching `VMS_AI_SERVICE_TOKEN` (constant-time comparison; returns `401` when missing or invalid).
+- **Internal routes (`/internal/*`):** Require `X-Internal-Token` matching `VMS_AI_SERVICE_TOKEN` (constant-time comparison; returns `401` when missing or invalid, and fails closed with `503 internal_service_token_not_configured` when unset outside `dev`/`development`/`test`). Echoes `X-Request-ID` across API and `ai-service` with structured timing fields (`queue_wait_ms`, `model_load_ms`, `exec_ms`).
 - **Backpressure & fail-closed errors:** Full GPU queues return `429` (`Retry-After: 2`), deadlines return `504`, and unavailable `ai-service` or disabled/failing reranker (`reranker.enabled=true, fallback_on_error=false`) returns `503` without silent fallback.
 
 ## Public REST API (`apps/api`)
@@ -17,7 +17,7 @@ VietMedia Search exposes a public multi-tenant REST API (`apps/api`, default `:8
 |---|---|---|---|
 | `GET` | `/health/live` | None | Liveness probe (`200 OK`) |
 | `GET` | `/health/ready` | None | Readiness probe verifying DB, Redis, Qdrant, MinIO, and `ai-service` policy parity (`503` if degraded) |
-| `GET` | `/metrics` | None | Prometheus-compatible runtime metrics |
+| `GET` | `/metrics` | None | Prometheus-compatible runtime metrics (`rate_limited_total`, `timeouts_total`, `search_degraded_total`, `qa_answered_total`, `qa_refusals_total`, latency counters) |
 
 ### Authentication & Workspaces
 
@@ -46,8 +46,8 @@ VietMedia Search exposes a public multi-tenant REST API (`apps/api`, default `:8
 
 | Method | Path | Status | Description |
 |---|---|---|---|
-| `POST` | `/v1/search` | `200` | Multimodal semantic/hybrid search (`workspace_id`, optional `query`, `query_image_b64`/`query_bbox`/`image_weight`, `target_kind` in `image`/`video`/`audio`, `top_k`, `mode`). Routes visual queries to `SigLIP-2`, acoustic queries to separate `512`-d `audio_clap` (offline VI→EN map), speech queries to `ASR-BM25`, and skips `visual_vi` for audio-only searches. Returns winning segment metadata (`segment_id`, `segment_kind`, `unit_key`, `start_ms`, `end_ms`, `bbox`, `matched_modality`, `snippet`), optional `moments` (`16/32/48s` multi-scale + Soft-NMS), `degraded`/`degraded_reason`, and `index_generation`. Invalid `query_image_b64`/`query_bbox` returns `400`. |
-| `POST` | `/v1/qa` | `200` | Grounded QA (`workspace_id`, `question`, optional `evidence_refs` items `{asset_id, segment_id?, start_ms?, end_ms?, bbox?}`, backwards-compatible `asset_ids`, `top_k`). Preserves distinct same-asset segments, validates client bounds (`422` on out-of-range overrides, protects authoritative `bbox_json`), fails closed on invalid `segment_id`, applies cross-modal ASR/CLAP context without raw OCR injection on pure image infographics, and executes selective gating on both `QA-C0` and `QA-S`. |
+| `POST` | `/v1/search` | `200` | Multimodal semantic/hybrid search (`workspace_id`, optional `query`, `query_image_b64`/`query_bbox`/`image_weight`, `target_kind` in `image`/`video`/`audio`, `top_k`, `mode`, `rerank_moments: bool = false`). Routes visual queries to `SigLIP-2`, acoustic queries to separate `512`-d `audio_clap` (diacritic-normalized VI→EN map), speech queries to `ASR-BM25`, and skips `visual_vi` for audio-only searches. Returns winning segment metadata (`segment_id`, `segment_kind`, `unit_key`, `start_ms`, `end_ms`, `bbox`, `matched_modality`, `snippet`), coarse-to-fine `moments` (shot-free `16/32/48s` `max`, `beta=0.5`, `smooth=5`, Soft-NMS, opt-in `2B` rerank, `segment_id` = global `clip` segment, `anchor_segment_id`, `reranked`), `degraded`/`degraded_reason`, and `index_generation`. Invalid `query_image_b64`/`query_bbox` returns `400`. |
+| `POST` | `/v1/qa` | `200` | Grounded QA (`workspace_id`, `question`, optional `evidence_refs` items `{asset_id, segment_id?, start_ms?, end_ms?, bbox?}`, backwards-compatible `asset_ids`, `top_k`). Preserves distinct same-asset segments, validates client bounds *before* GPU execution (`422` on out-of-range overrides, protects authoritative `bbox_json`), fails closed on invalid `segment_id`, preserves `BM25(15) ∪ SigLIP-2(5)` for visual/infographic RAG while adding ASR/CLAP/moments for multimodal RAG, applies cross-modal ASR/CLAP context without raw OCR injection on pure image infographics, and executes selective gating on both `QA-C0` and `QA-S`. |
 
 ## Internal AI Service API (`src/vietmedia/serving/app.py`)
 

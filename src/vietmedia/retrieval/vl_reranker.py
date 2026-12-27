@@ -130,8 +130,12 @@ def build_vl_rerank_messages(
 def _hash_pil_bytes(img: Any) -> str:
     if img is None:
         return "none"
-    raw = img.resize((16, 16)).convert("RGB").tobytes() if hasattr(img, "resize") else repr(img).encode("utf-8")
-    return hashlib.sha256(raw).hexdigest()[:16]
+    if not hasattr(img, "tobytes"):
+        return hashlib.sha256(repr(img).encode("utf-8")).hexdigest()[:16]
+    rgb = img.convert("RGB") if hasattr(img, "convert") and img.mode != "RGB" else img
+    h = hashlib.blake2b(f"{rgb.size[0]}x{rgb.size[1]}:".encode("ascii"), digest_size=16)
+    h.update(rgb.tobytes())
+    return h.hexdigest()
 
 
 def _candidate_cache_key(revision: str, inst: str, query: str, cand: RerankerCandidate) -> str:
@@ -176,12 +180,10 @@ class Qwen3VLRerankerAdapter:
         self._model: Any = None
         self._score_linear: Any = None
         self._processor: Any = None
-        self._cache = RerankScoreCache(self.config.cache_size)
-        self._lock = threading.Lock()
+        self._cache, self._lock = RerankScoreCache(self.config.cache_size), threading.Lock()
         self.loaded_revision: str | None = None
         self.loaded_dtype: str | None = None
-        self.yes_id: int = -1
-        self.no_id: int = -1
+        self.yes_id = self.no_id = -1
 
     @property
     def is_loaded(self) -> bool:
@@ -204,12 +206,16 @@ class Qwen3VLRerankerAdapter:
                 self.config.model_id, revision=self.config.model_revision, padding_side="left"
             )
             lm = Qwen3VLForConditionalGeneration.from_pretrained(
-                self.config.model_id, revision=self.config.model_revision, dtype=dtype, attn_implementation="sdpa"
+                self.config.model_id,
+                revision=self.config.model_revision,
+                dtype=dtype,
+                attn_implementation="sdpa",
+                device_map={"": target_dev} if str(target_dev).startswith("cuda") else None,
             )
             vocab = proc.tokenizer.get_vocab()
             self.yes_id, self.no_id = int(vocab["yes"]), int(vocab["no"])
             self._score_linear = _extract_binary_linear(torch, lm, self.yes_id, self.no_id, dtype).to(target_dev)
-            self._model = lm.model.to(target_dev).eval()
+            self._model = lm.model.eval() if str(target_dev).startswith("cuda") else lm.model.to(target_dev).eval()
             del lm
             self._processor = proc
             self.loaded_revision = self.config.model_revision
@@ -219,9 +225,7 @@ class Qwen3VLRerankerAdapter:
         import gc
 
         with self._lock:
-            self._model = None
-            self._score_linear = None
-            self._processor = None
+            self._model = self._score_linear = self._processor = None
             gc.collect()
             try:
                 import torch
@@ -234,12 +238,13 @@ class Qwen3VLRerankerAdapter:
     def _score_single_candidate(self, query: str, cand: RerankerCandidate, inst: str) -> float:
         import torch
 
+        min_px, max_px = self.config.min_pixels, self.config.max_pixels
         msgs, images, videos = build_vl_rerank_messages(
             query,
             cand,
             instruction=inst,
-            min_pixels=self.config.min_pixels,
-            max_pixels=self.config.max_pixels,
+            min_pixels=min_px,
+            max_pixels=max_px,
             frame_max_pixels=self.config.frame_max_pixels,
             max_frames=self.config.max_frames,
         )
@@ -249,6 +254,8 @@ class Qwen3VLRerankerAdapter:
             proc_kw["images"] = images
         if videos:
             proc_kw["videos"] = videos
+            proc_kw["do_sample_frames"] = False
+            proc_kw["cap_pixels_per_frame"] = True
         inputs = self._processor(**proc_kw)
         dev = next(self._model.parameters()).device
         inputs = {k: v.to(dev) for k, v in inputs.items()}
@@ -287,9 +294,5 @@ class Qwen3VLRerankerAdapter:
             self._cache.put(ck, sc)
             scores.append(sc)
             scored += 1
-        meta = {
-            "cache_hits": hits,
-            "scored_count": scored,
-            "latency_ms": round((time.perf_counter() - t0) * 1000.0, 2),
-        }
-        return scores, meta
+        ms = round((time.perf_counter() - t0) * 1000.0, 2)
+        return scores, {"cache_hits": hits, "scored_count": scored, "latency_ms": ms}

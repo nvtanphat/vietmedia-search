@@ -108,6 +108,7 @@ class SearchRequest(BaseModel):
     target_kind: str | None = Field(default=None, pattern="^(image|video|audio)$")
     top_k: int = Field(default=10, ge=1, le=100)
     mode: str = Field(default="hybrid", pattern="^(hybrid|dense|bm25)$")
+    rerank_moments: bool = False
 
     @model_validator(mode="after")
     def _require_text_or_image(self) -> SearchRequest:

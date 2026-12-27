@@ -18,6 +18,8 @@ class QATimings:
     media_load_ms: float = 0.0
     qa_inference_ms: float = 0.0
     selective_verify_ms: float = 0.0
+    queue_wait_ms: float = 0.0
+    model_load_ms: float = 0.0
 
     def as_breakdown(self) -> tuple[float, dict[str, float]]:
         wall_ms = (time.perf_counter() - self.started_at) * 1000.0
@@ -28,6 +30,8 @@ class QATimings:
             "media_load_ms": round(self.media_load_ms, 2),
             "qa_inference_ms": round(self.qa_inference_ms, 2),
             "selective_verify_ms": round(self.selective_verify_ms, 2),
+            "queue_wait_ms": round(self.queue_wait_ms, 2),
+            "model_load_ms": round(self.model_load_ms, 2),
             "total_ms": total_ms,
         }
 

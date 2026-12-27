@@ -1,6 +1,9 @@
 {
   "schema_version": 1,
   "lock_id": "vms-retrieval-arch-lock-v3.1-frozen",
+  "role": "historical_reference_superseded_by_unified_candidate",
+  "active_candidate_contract": "configs/releases/release_lock_unified_candidate.json",
+  "active_candidate_policy": "configs/releases/runtime_policy_unified_candidate.json",
   "base_commit": "9ccba80dedf933d905e2da60577bacf4ca2bf090",
   "base_release_lock": "configs/releases/release_lock.json",
   "base_runtime_policy": "configs/releases/runtime_policy.json",

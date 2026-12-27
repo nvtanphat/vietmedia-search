@@ -70,6 +70,84 @@ def _merge_union_pool(b: BranchOutput, bm25_k: int, siglip_k: int) -> list[dict[
     return pool
 
 
+def _append_seg_entry(
+    pool: list[dict[str, Any]],
+    seen: set[tuple[str, str]],
+    per_asset: dict[str, int],
+    entry: dict[str, Any],
+    cap_per_asset: int = 2,
+) -> None:
+    aid, sid = str(entry.get("asset_id") or ""), str(entry.get("segment_id") or "")
+    if not aid or (aid, sid) in seen or per_asset.get(aid, 0) >= cap_per_asset:
+        return
+    seen.add((aid, sid))
+    per_asset[aid] = per_asset.get(aid, 0) + 1
+    pool.append(entry)
+
+
+def _format_extra_candidates(
+    clap_hits: list[dict[str, Any]],
+    asr_ranked: list[tuple[str, float]],
+    asr_s2a: dict[str, str],
+    asr_meta: dict[str, dict[str, str]],
+    moments: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    clap = [
+        {
+            "asset_id": str((h.get("payload") or {}).get("asset_id") or ""),
+            "segment_id": str((h.get("payload") or {}).get("segment_id") or ""),
+            "score": float(h["score"]),
+            "matched_modality": "audio_clap",
+            "snippet": None,
+        }
+        for h in clap_hits[:4]
+    ]
+    asr = [
+        {
+            "asset_id": asr_s2a.get(sid, ""),
+            "segment_id": sid,
+            "score": float(sc),
+            "matched_modality": "asr",
+            "snippet": asr_meta.get(sid, {}).get("snippet"),
+        }
+        for sid, sc in asr_ranked[:4]
+    ]
+    moms = [
+        {
+            "asset_id": m["asset_id"],
+            "segment_id": m["segment_id"],
+            "start_ms": m["start_ms"],
+            "end_ms": m["end_ms"],
+            "score": float(m["score"]),
+            "matched_modality": m["modality"],
+            "snippet": None,
+        }
+        for m in moments[:4]
+    ]
+    return clap + asr + moms
+
+
+def merge_multimodal_union_pool(
+    base_pool: list[dict[str, Any]],
+    clap_hits: list[dict[str, Any]],
+    asr_ranked: list[tuple[str, float]],
+    asr_s2a: dict[str, str],
+    asr_meta: dict[str, dict[str, str]],
+    moments: list[dict[str, Any]],
+    *,
+    extra_cap: int = 8,
+) -> list[dict[str, Any]]:
+    """Append CLAP, ASR, and video-moment candidates preserving distinct (asset_id, segment_id) units."""
+    seen = {(str(p["asset_id"]), str(p.get("segment_id") or "")) for p in base_pool}
+    per_asset: dict[str, int] = {}
+    for p in base_pool:
+        per_asset[str(p["asset_id"])] = per_asset.get(str(p["asset_id"]), 0) + 1
+    extras: list[dict[str, Any]] = []
+    for cand in _format_extra_candidates(clap_hits, asr_ranked, asr_s2a, asr_meta, moments):
+        _append_seg_entry(extras, seen, per_asset, cand)
+    return base_pool + extras[:extra_cap]
+
+
 def run_union_candidate_branches(
     db: Session,
     qdrant: QdrantStore,

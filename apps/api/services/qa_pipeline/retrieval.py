@@ -167,6 +167,7 @@ def _run_qa_search(
             bm25_top_k=ret_cfg.bm25_top_k,
             siglip_top_k=sig_k,
             lexical_only_ocr=lex_ocr_only,
+            include_multimodal=not lex_ocr_only,
         )
     return execute_search(
         db,

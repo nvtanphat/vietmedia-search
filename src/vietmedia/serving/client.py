@@ -12,6 +12,7 @@ from src.vietmedia.config import ReleaseLock, RuntimePolicy, compute_active_gene
 from src.vietmedia.grounding import EvidenceItem
 from src.vietmedia.qa import QAResponse
 from src.vietmedia.retrieval import normalize_query_vi
+from src.vietmedia.serving.contracts import REQUEST_ID_VAR
 from src.vietmedia.serving.endpoints.audio_client import (
     encode_pil_images_batched_http,
     encode_pil_png_bounded,
@@ -19,6 +20,12 @@ from src.vietmedia.serving.endpoints.audio_client import (
     post_audio_embed_text,
     post_audio_transcribe,
     verify_response_identity,
+)
+from src.vietmedia.serving.endpoints.audio_client import (
+    serialize_evidence_item as _serialize_evidence_item,
+)
+from src.vietmedia.serving.endpoints.audio_client import (
+    serialize_rerank_candidate as _serialize_rerank_candidate,
 )
 from src.vietmedia.serving.runtime import (
     AIRuntime,
@@ -46,44 +53,6 @@ def _raise_for_ai_status(resp: httpx.Response) -> None:
     resp.raise_for_status()
 
 
-def _serialize_evidence_item(e: EvidenceItem) -> dict[str, Any]:
-    return {
-        "evidence_id": e.evidence_id,
-        "source_image_id": e.source_image_id,
-        "media_type": e.media_type,
-        "timestamp_ms": e.timestamp_ms,
-        "end_timestamp_ms": e.end_timestamp_ms,
-        "ocr_text": e.ocr_text,
-        "asr_text": e.asr_text,
-        "audio_events": list(e.audio_events),
-        "bbox": list(e.bbox) if e.bbox is not None else None,
-        "segment_id": e.segment_id,
-        "unit_key": e.unit_key,
-        "asset_version_id": e.asset_version_id,
-    }
-
-
-def _serialize_rerank_candidate(c: Any) -> dict[str, Any]:
-    return {
-        "evidence_id": c.evidence_id,
-        "asset_id": c.asset_id,
-        "modality": c.modality,
-        "ocr_text": c.ocr_text,
-        "asr_text": c.asr_text,
-        "audio_events": list(c.audio_events),
-        "caption": c.caption,
-        "metadata_text": c.metadata_text,
-        "timestamp_ms": c.timestamp_ms,
-        "end_timestamp_ms": c.end_timestamp_ms,
-        "bbox": list(c.bbox) if c.bbox is not None else None,
-        "base_score": float(c.base_score),
-        "base_rank": int(c.base_rank),
-        "image_b64": encode_pil_png_bounded(c.image, max_side=512) if c.image is not None else None,
-        "video_frames_b64": [encode_pil_png_bounded(f, max_side=512) for f in c.video_frames],
-        "frame_timestamps_ms": list(c.frame_timestamps_ms),
-    }
-
-
 class RemoteAIRuntime:
     """Drop-in client matching AIRuntime's interface without loading any model weights locally."""
 
@@ -103,9 +72,8 @@ class RemoteAIRuntime:
         self.effective_retrieval_config, self.effective_qa_config = resolve_effective_configs(
             self.lock_spec, self.runtime_policy
         )
-        headers: dict[str, str] = {}
-        if settings.ai_service_token:
-            headers["X-Internal-Token"] = settings.ai_service_token
+        headers: dict[str, str] = {"X-Internal-Token": settings.ai_service_token} if settings.ai_service_token else {}
+        self._internal_token = settings.ai_service_token
         self._owns_client = http_client is None
         load_cap = float(getattr(settings, "ai_model_load_timeout_s", 180.0))
         self._client = http_client or httpx.Client(
@@ -128,10 +96,13 @@ class RemoteAIRuntime:
         return self.lock_spec.release_id
 
     def _post(self, path: str, payload: dict[str, Any], *, timeout_s: float | None = None) -> dict[str, Any]:
+        req_kw: dict[str, Any] = {"json": payload, **({"timeout": float(timeout_s)} if timeout_s is not None else {})}
+        hdrs = {
+            k: v for k, v in (("X-Internal-Token", self._internal_token), ("X-Request-ID", REQUEST_ID_VAR.get())) if v
+        }
+        if hdrs:
+            req_kw["headers"] = hdrs
         try:
-            req_kw: dict[str, Any] = {"json": payload}
-            if timeout_s is not None:
-                req_kw["timeout"] = float(timeout_s)
             resp = self._client.post(path, **req_kw)
         except httpx.TimeoutException as exc:
             raise InferenceTimeoutError(f"ai-service request timed out: {path}") from exc

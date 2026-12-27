@@ -6,9 +6,12 @@ import hashlib
 import os
 import threading
 from collections import OrderedDict
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
+
+REQUEST_ID_VAR: ContextVar[str] = ContextVar("vms_request_id", default="")
 
 import numpy as np
 
@@ -133,6 +136,7 @@ class ServingSettings:
     release_lock_path: Path = Path("configs/releases/release_lock.json")
     runtime_policy_path: Path | None = Path("configs/releases/runtime_policy.json")
     release_base_dir: Path = Path(".")
+    environment: str = "production"
     ai_service_url: str = ""
     ai_service_token: str = ""
     ai_device: str = "cuda"
@@ -154,6 +158,7 @@ class ServingSettings:
             release_lock_path=Path(os.environ.get("VMS_RELEASE_LOCK_PATH", "configs/releases/release_lock.json")),
             runtime_policy_path=Path(rp_env) if rp_env else None,
             release_base_dir=Path(os.environ.get("VMS_RELEASE_BASE_DIR", ".")),
+            environment=os.environ.get("VMS_ENVIRONMENT", "production").strip() or "production",
             ai_service_url=os.environ.get("VMS_AI_SERVICE_URL", ""),
             ai_service_token=os.environ.get("VMS_AI_SERVICE_TOKEN", ""),
             ai_device=os.environ.get("VMS_AI_DEVICE", "cuda"),

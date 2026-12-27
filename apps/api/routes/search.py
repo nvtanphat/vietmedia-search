@@ -30,6 +30,7 @@ def _dispatch_search(body: SearchRequest, request: Request, db: Session) -> dict
         target_kind=body.target_kind,
         top_k=body.top_k,
         mode=body.mode,
+        rerank_moments=body.rerank_moments,
     )
 
 
@@ -55,4 +56,7 @@ def search_media(
         if "ai-service unavailable" in str(exc):
             raise HTTPException(status_code=503, detail="ai_service_unreachable") from exc
         raise
+    metrics = getattr(request.app.state, "metrics", None)
+    if isinstance(metrics, dict) and res.get("degraded"):
+        metrics["search_degraded_total"] = metrics.get("search_degraded_total", 0) + 1
     return SearchResponse(**res)

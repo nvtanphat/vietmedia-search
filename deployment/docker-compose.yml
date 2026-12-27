@@ -25,7 +25,7 @@ x-common-env: &common-env
   VMS_AI_ALLOW_CANDIDATE_RELEASE: ${VMS_AI_ALLOW_CANDIDATE_RELEASE:-false}
   VMS_AI_MODEL_LOAD_TIMEOUT_S: ${VMS_AI_MODEL_LOAD_TIMEOUT_S:-180}
   VMS_AI_SERVICE_URL: ${VMS_AI_SERVICE_URL:-http://ai-service:8100}
-  VMS_AI_SERVICE_TOKEN: ${VMS_AI_SERVICE_TOKEN:-}
+  VMS_AI_SERVICE_TOKEN: ${VMS_AI_SERVICE_TOKEN:?Set VMS_AI_SERVICE_TOKEN in .env}
   VMS_AI_INFERENCE_TIMEOUT_S: ${VMS_AI_INFERENCE_TIMEOUT_S:-60}
   VMS_AI_GPU_CONCURRENCY: ${VMS_AI_GPU_CONCURRENCY:-1}
   VMS_AI_QUEUE_MAX_SIZE: ${VMS_AI_QUEUE_MAX_SIZE:-8}
@@ -65,7 +65,7 @@ services:
       retries: 5
 
   minio:
-    image: cgr.dev/chainguard/minio:latest
+    image: cgr.dev/chainguard/minio@sha256:c993248207127cc1e7d551822093bfc1c23b11b23fa27dea9b97544de95571b7
     restart: unless-stopped
     mem_limit: 512m
     cpus: 1.0
@@ -145,6 +145,7 @@ services:
     cpus: 4.0
     command: ["uvicorn", "src.vietmedia.serving.app:get_serving_app", "--factory", "--host", "0.0.0.0", "--port", "8100"]
     environment:
+      VMS_ENVIRONMENT: ${VMS_ENVIRONMENT:-production}
       VMS_RELEASE_LOCK_PATH: /release/release_lock.json
       VMS_RELEASE_BASE_DIR: /release
       VMS_RUNTIME_POLICY_PATH: ${VMS_RUNTIME_POLICY_PATH:-/config/runtime_policy.json}
@@ -154,7 +155,7 @@ services:
       VMS_AI_ENABLE_LOCAL_LOAD: "true"
       VMS_AI_VERIFY_ADAPTER_FILES: "true"
       VMS_AI_PRELOAD_MODELS: ${VMS_AI_PRELOAD_MODELS:-false}
-      VMS_AI_SERVICE_TOKEN: ${VMS_AI_SERVICE_TOKEN:-}
+      VMS_AI_SERVICE_TOKEN: ${VMS_AI_SERVICE_TOKEN:?Set VMS_AI_SERVICE_TOKEN in .env}
       VMS_AI_INFERENCE_TIMEOUT_S: ${VMS_AI_INFERENCE_TIMEOUT_S:-60}
       VMS_AI_GPU_CONCURRENCY: ${VMS_AI_GPU_CONCURRENCY:-1}
       VMS_AI_QUEUE_MAX_SIZE: ${VMS_AI_QUEUE_MAX_SIZE:-8}

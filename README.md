@@ -26,8 +26,8 @@ Journalists, analysts, and researchers working with Vietnamese visual and multim
 |---|---|---|
 | **Image Retrieval (T2I / I2T)** | `SigLIP-2 SO400M Dual-LoRA` (`1152`-d `visual_vi`) | Region/crop `I2` fusion (`0.6` global + `0.4` best region) & crop I2I |
 | **Infographic Text Search** | Clean `EasyOCR` (`lang=vi`) + Vietnamese Okapi BM25 | Polygon span provenance (`spans_json`) |
-| **Video Retrieval** | `SigLIP-2` 4-frame uniform mean pooling | Full-video PTS streaming + multi-scale `8/16/32/64s` windows + Top-m + Soft-NMS |
-| **Audio Intelligence** | Upload/playback schema ready | **`Whisper Large V3 Turbo`** (`/internal/audio/transcribe`, FP16) + **`LAION-CLAP`** (`/internal/audio/embed`, `/internal/audio/embed-text`, separate `512`-d `audio_clap` collection + offline VI→EN map) |
+| **Video Retrieval** | `SigLIP-2` 4-frame uniform mean pooling | Streaming `plan_video_hierarchy` + `8f` clip + coarse-to-fine shot-free `16/32/48s` `max` (`beta=0.5`, `smooth=5`, Soft-NMS, opt-in `rerank_moments`) |
+| **Audio Intelligence** | Upload/playback schema ready | **`Whisper Large V3 Turbo`** (`41f01f3f...`, FP16) + **`LAION-CLAP`** (`8fa0f1c6...`, separate `512`-d `audio_clap` collection + diacritic-normalized VI→EN map) |
 | **RAG Reranking** | Disabled by default | **`Qwen/Qwen3-VL-Reranker-2B`** (inference-only binary head, `/internal/rerank`, fail-closed `HTTP 503`) |
 | **Grounded QA** | `Qwen3-VL-8B-Instruct` NF4 (`FullCorpus_final`, `1.2M`, `32px` grid) | **`Balanced_warm_pilot`** (`800` rows `50/50`) + `strict_m3_s_prune` + calibrated `rerank_top1` selective gate (`QA-C0` & `QA-S`, cross-modal ASR/CLAP prompt) |
 
@@ -58,9 +58,11 @@ All numbers come from SHA-256-verified runs on Tesla T4 (`runs/final_opt/sha256_
 | `frozen_50` E2E RAG `ANLS` | `0.5704` (`M=0.4458`) | **`0.6769`** (`paper=0.6818`, **`M=0.6093`**) | `Multi ≥ 0.60` pass; `ANLS -0.31 pp` vs `0.68` | **`PARTIAL_PASS`** |
 | `val300_hold` (`120`) E2E RAG `ANLS` | `0.4561` | **`0.5467`** (`S=0.5352, M=0.5564`) | `+9.06 pp` vs V3.1; `+1.36 pp` vs `FC` | **`IMPROVED`** |
 | Selective gate (real logprobs, `thr=0.35`) | `cov=0.7333` *(V3.2)* | `hold`: **`cov=0.858, ref=1.000`**; `f50`: `0.940 / 0.800` | `cov ≥ 0.85, ref ≥ 0.90` | **`PARTIAL_PASS`** |
-| Single-T4 live E2E (**S01–S19**, unified candidate `g_df68af39992aaa4d`) | Search `24.74 ms`, `69.7%` VRAM | **19/19 `PASS`**: audio `ESC-50` + `FLEURS vi_vn` top-1, multi-shot video+audio (`4` shots/`11` kfs/`4` thumbs/`2` audio), multi-image `'66,5 triệu đồng/lượng; 128,43 tỷ kWh'`, 4-shot video QA, audio-only & cross-modal QA, `QA-C0`+`QA-S` refusal, `404`/`422`/`503` fail-closed | Cold `2B↔8B` swap `~21s / ~81s`; Colab `12 GiB` host RAM restarted after 3+ consecutive swaps | **`PASS`** *(19/19 T4)* |
-| Live Browser E2E (CPU Docker Compose, Edge Playwright) | — | `/`, `/library`, `/upload`, `/qa` `200`, auth, upload, mobile `390×844` ok, AI `503` fail-closed | `apps/web/src/app/icon.svg` added for favicon; live-GPU browser E2E (**S20**) not executed | **`PASS`** *(CPU UI)* |
-| `S20` live-GPU browser E2E / `semantic_claim_support` / Dynamic Video-RAG / Full Audio-RAG / Live Docker GPU E2E | — | — | Unannotated / not executed on Docker GPU host | **`NOT_EVALUATED`** |
+| Single-T4 live E2E (**S01–S19**, unified candidate `g_df68af39992aaa4d`) | Search `24.74 ms`, `69.7%` VRAM | **19/19 `PASS`**: audio `ESC-50` + `FLEURS vi_vn`, multi-shot video+audio, multi-image QA, audio-only & cross-modal QA, `QA-C0`/`QA-S` refusal, `404`/`422`/`503` fail-closed | Cold `2B↔8B` swap `~12s / ~91s` (`model_load_timeout_s=180`) | **`PASS`** *(19/19 T4)* |
+| Single-T4 10-cycle stress (`audit_stress_900s.json`) | — | **`1,390.86 s`, `100/100` OK (`0` err)**: `VmRSS` `3,053.6 → 3,119.4 MB` (`+2.15%`, `device_map` + `malloc_trim(0)`), VRAM `9,256.0 / 14,912.7 MB` (`62.07%`, `0.0%` drift, `99.76%` freed), overload `7/12` `429` | Warm P95: search `99.4 ms`, rerank `539.7 ms`, QA img/vid/aud `8.1/4.7/7.3 s`; `10/10` cold swaps `> 60 s` | **`PASS`** *(warm/residency)* |
+| **S20** Live GPU Browser E2E (Playwright Chromium, `127.0.0.1` in-VM, SQLite + local-path Qdrant, `enable_ocr=false`) | — | Login, search (`39.jpg` top-1), live `QA-C0` **`"68,6 triệu đồng/lượng"`** (`108.6 s` cold swap, `bbox=[0.15,0.15,0.85,0.85]`), `/qa` history, `/upload` & `/library` `200`, `console_errors=[]` | Zero public tunnel; distinct from Docker Compose GPU E2E | **`PASS`** *(in-VM T4)* |
+| Live Browser E2E (CPU Docker Compose, Edge Playwright) | — | `/`, `/library`, `/upload`, `/qa` `200`, auth, upload, mobile `390×844` ok, AI `503` fail-closed | `apps/web/src/app/icon.svg` added for favicon | **`PASS`** *(CPU UI)* |
+| `semantic_claim_support` / Dynamic Video-RAG / Full Audio-RAG / Live Docker Compose GPU E2E | — | — | Unannotated / not executed on Docker GPU host | **`NOT_EVALUATED`** |
 
 ## Quickstart & Local Checks
 

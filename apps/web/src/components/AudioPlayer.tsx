@@ -34,8 +34,12 @@ export function AudioPlayer({ src, startMs, endMs }: AudioPlayerProps) {
     const el = ref.current;
     if (!el || !hasRange) return;
     const seek = () => { el.currentTime = startMs! / 1000; };
-    if (el.readyState >= 1) seek();
-    else el.addEventListener("loadedmetadata", seek, { once: true });
+    if (el.readyState >= 1) {
+      seek();
+      return;
+    }
+    el.addEventListener("loadedmetadata", seek, { once: true });
+    return () => el.removeEventListener("loadedmetadata", seek);
   }, [src, startMs, hasRange]);
 
   const replay = () => {

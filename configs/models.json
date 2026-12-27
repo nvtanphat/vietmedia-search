@@ -26,7 +26,8 @@
     "lowercase": true,
     "precision": "float16",
     "embedding_dim": 1152,
-    "video_num_frames": 4,
-    "video_pooling": "mean"
+    "video_num_frames": 8,
+    "video_pooling": "mean",
+    "note": "Historical v2.1 release_lock.json remains 4 frames; unified candidate uses 8 frames."
   }
 }

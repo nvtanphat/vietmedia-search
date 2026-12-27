@@ -58,12 +58,18 @@ def health_ready(request: Request, response: Response) -> dict:
 @router.get("/metrics")
 def metrics(request: Request) -> Response:
     counters = request.app.state.metrics
+    specs = (
+        ("vms_requests_total", "Total HTTP requests handled by FastAPI.", "requests_total"),
+        ("vms_errors_total", "Total HTTP 5xx errors.", "errors_total"),
+        ("vms_rate_limited_total", "Total HTTP 429 overload rejections.", "rate_limited_total"),
+        ("vms_timeouts_total", "Total HTTP 504 inference timeouts.", "timeouts_total"),
+        ("vms_search_degraded_total", "Total degraded search responses.", "search_degraded_total"),
+        ("vms_qa_answered_total", "Total grounded QA answered responses.", "qa_answered_total"),
+        ("vms_qa_refusals_total", "Total QA insufficient/refused responses.", "qa_refusals_total"),
+    )
     lines = [
-        "# HELP vms_requests_total Total HTTP requests handled by FastAPI.",
-        "# TYPE vms_requests_total counter",
-        f"vms_requests_total {counters['requests_total']}",
-        "# HELP vms_errors_total Total HTTP 5xx errors.",
-        "# TYPE vms_errors_total counter",
-        f"vms_errors_total {counters['errors_total']}",
+        line
+        for mname, mhelp, key in specs
+        for line in (f"# HELP {mname} {mhelp}", f"# TYPE {mname} counter", f"{mname} {counters.get(key, 0)}")
     ]
     return Response(content="\n".join(lines) + "\n", media_type="text/plain; version=0.0.4")

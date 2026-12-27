@@ -7,6 +7,7 @@ import { BrandHeader } from "@/components/BrandHeader";
 import { getRegionBbox, ImageQueryAttachment, ImageQueryButton, type ImageQueryState } from "@/components/ImageQueryControls";
 import { MediaCard } from "@/components/MediaCard";
 import { MediaPreviewModal } from "@/components/MediaPreviewModal";
+import { MomentStrip } from "@/components/MomentStrip";
 import { api } from "@/lib/api";
 import { useSession } from "@/lib/session-context";
 import { useMediaPreviewModal } from "@/lib/use-citation-preview";
@@ -77,16 +78,7 @@ function FilterStrip(p: { targetKind: KindFilter; mode: SearchMode; onKind: (k: 
 }
 
 function LoadingShowcase() {
-  return (
-    <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-      {[0, 1].map((i) => (
-        <div key={i} className="space-y-2 animate-pulse">
-          <div className="aspect-[4/3] rounded-lg bg-surface-container-high border border-outline-variant" />
-          <div className="h-3.5 w-1/2 rounded-sm bg-surface-container-high" />
-        </div>
-      ))}
-    </div>
-  );
+  return <div className="grid grid-cols-1 md:grid-cols-2 gap-6">{[0, 1].map((i) => <div key={i} className="space-y-2 animate-pulse"><div className="aspect-[4/3] rounded-lg bg-surface-container-high border border-outline-variant" /><div className="h-3.5 w-1/2 rounded-sm bg-surface-container-high" /></div>)}</div>;
 }
 
 function WorkspaceFooterPill() {
@@ -158,11 +150,11 @@ function toUnifiedFromAssets(assets: AssetDetail[]): UnifiedItem[] {
   }));
 }
 
-async function runExploreQuery(activeWs: string, query: string, imgQuery: ImageQueryState | null, targetKind: KindFilter, mode: SearchMode) {
+async function runExploreQuery(activeWs: string, query: string, imgQuery: ImageQueryState | null, targetKind: KindFilter, mode: SearchMode, signal: AbortSignal) {
   return api.search({
     workspace_id: activeWs, query: query.trim() || undefined, query_image_b64: imgQuery?.b64,
     query_bbox: imgQuery ? getRegionBbox(imgQuery.regionId) : undefined, target_kind: targetKind || null, top_k: 12, mode,
-  });
+  }, signal);
 }
 
 function useInitialAssetList(activeWs: string, targetKind: KindFilter, setError: (m: string | null) => void, onReset: () => void) {
@@ -199,6 +191,20 @@ function useDeleteAssetAction(
   };
 }
 
+async function runAbortableSearch(
+  activeWs: string, query: string, imgQuery: ImageQueryState | null, targetKind: KindFilter, mode: SearchMode,
+  ctrl: AbortController, isCurrent: () => boolean,
+  setResp: (r: SearchResponse | null) => void, setError: (m: string | null) => void, setLoading: (v: boolean) => void,
+) {
+  setLoading(true); setError(null);
+  try {
+    const next = await runExploreQuery(activeWs, query, imgQuery, targetKind, mode, ctrl.signal);
+    if (isCurrent()) setResp(next);
+  } catch (err) {
+    if (isCurrent() && !(err instanceof DOMException && err.name === "AbortError")) setError(err instanceof Error ? err.message : "Tìm kiếm thất bại.");
+  } finally { if (isCurrent()) setLoading(false); }
+}
+
 function useExploreSearch(activeWs: string, openAuth: () => void, removeSelectedMedia: (id: string) => void) {
   const [query, setQuery] = useState("");
   const [imgQuery, setImgQuery] = useState<ImageQueryState | null>(null);
@@ -208,42 +214,26 @@ function useExploreSearch(activeWs: string, openAuth: () => void, removeSelected
   const [error, setError] = useState<string | null>(null);
   const [resp, setResp] = useState<SearchResponse | null>(null);
   const searchSeqRef = useRef(0);
-  const { initialAssets, setInitialAssets } = useInitialAssetList(activeWs, targetKind, setError, () => {
-    searchSeqRef.current += 1; setResp(null); setError(null);
-  });
+  const abortRef = useRef<AbortController | null>(null);
+  const { initialAssets, setInitialAssets } = useInitialAssetList(activeWs, targetKind, setError, () => { searchSeqRef.current += 1; abortRef.current?.abort(); setResp(null); setError(null); });
+  useEffect(() => () => { abortRef.current?.abort(); }, []);
   const deleteAsset = useDeleteAssetAction(activeWs, removeSelectedMedia, setInitialAssets, setResp, setError);
   const runSearch = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeWs) { openAuth(); return; }
+    abortRef.current?.abort();
     if (!query.trim() && !imgQuery) { searchSeqRef.current += 1; setResp(null); return; }
-    const seq = ++searchSeqRef.current;
-    setLoading(true); setError(null);
-    try {
-      const next = await runExploreQuery(activeWs, query, imgQuery, targetKind, mode);
-      if (searchSeqRef.current === seq) setResp(next);
-    } catch (err) { if (searchSeqRef.current === seq) setError(err instanceof Error ? err.message : "Tìm kiếm thất bại."); }
-    finally { if (searchSeqRef.current === seq) setLoading(false); }
+    const ctrl = new AbortController(), seq = ++searchSeqRef.current;
+    abortRef.current = ctrl;
+    await runAbortableSearch(activeWs, query, imgQuery, targetKind, mode, ctrl, () => searchSeqRef.current === seq, setResp, setError, setLoading);
   };
-  const changeMode = (m: SearchMode) => { searchSeqRef.current += 1; setMode(m); setResp(null); };
-  return { query, setQuery, imgQuery, setImgQuery, targetKind, setTargetKind, mode, setMode: changeMode, loading, error, setError, resp, initialAssets, runSearch, deleteAsset };
+  return { query, setQuery, imgQuery, setImgQuery, targetKind, setTargetKind, mode, setMode: (m: SearchMode) => { searchSeqRef.current += 1; abortRef.current?.abort(); setMode(m); setResp(null); }, loading, error, setError, resp, initialAssets, runSearch, deleteAsset };
 }
 
 function PrimaryShowcase(p: { loading: boolean; hasResp: boolean; items: UnifiedItem[]; selectedIds: Set<string>; onOpen: (i: UnifiedItem) => void; onToggle: (i: UnifiedItem) => void; onDelete: (id: string) => void }) {
   if (p.loading) return <LoadingShowcase />;
-  if (p.items.length === 0) {
-    return (
-      <div className="border border-outline-variant rounded-lg p-12 text-center bg-surface-container font-body text-[14px] text-on-surface-variant">
-        {p.hasResp ? "Không tìm thấy media phù hợp với truy vấn hiện tại." : "Đăng nhập và tải lên ảnh, video hoặc âm thanh để bắt đầu tìm kiếm."}
-      </div>
-    );
-  }
-  return (
-    <div className="grid grid-cols-1 md:grid-cols-2 gap-6 items-stretch">
-      {p.items.map((it) => (
-        <MediaCard key={it.key} title={it.title} kind={it.kind} thumbnailUrl={it.thumbnailUrl} startMs={it.startMs} endMs={it.endMs} durationMs={it.durationMs} snippet={it.snippet} matchedModality={it.matchedModality} selected={p.selectedIds.has(it.assetId)} onClick={() => p.onOpen(it)} onToggleSelect={() => p.onToggle(it)} onDelete={() => p.onDelete(it.assetId)} />
-      ))}
-    </div>
-  );
+  if (p.items.length === 0) return <div className="border border-outline-variant rounded-lg p-12 text-center bg-surface-container font-body text-[14px] text-on-surface-variant">{p.hasResp ? "Không tìm thấy media phù hợp với truy vấn hiện tại." : "Đăng nhập và tải lên ảnh, video hoặc âm thanh để bắt đầu tìm kiếm."}</div>;
+  return <div className="grid grid-cols-1 md:grid-cols-2 gap-6 items-stretch">{p.items.map((it) => <MediaCard key={it.key} title={it.title} kind={it.kind} thumbnailUrl={it.thumbnailUrl} startMs={it.startMs} endMs={it.endMs} durationMs={it.durationMs} snippet={it.snippet} matchedModality={it.matchedModality} selected={p.selectedIds.has(it.assetId)} onClick={() => p.onOpen(it)} onToggleSelect={() => p.onToggle(it)} onDelete={() => p.onDelete(it.assetId)} />)}</div>;
 }
 
 function OtherResultsFooter({ items, resp, selectedIds, onOpen, onToggle }: { items: UnifiedItem[]; resp: SearchResponse | null; selectedIds: Set<string>; onOpen: (i: UnifiedItem) => void; onToggle: (i: UnifiedItem) => void }) {
@@ -287,6 +277,7 @@ export default function SearchPage() {
           <FilterStrip targetKind={s.targetKind} mode={s.mode} onKind={s.setTargetKind} onMode={s.setMode} />
           {s.error && <div className="rounded border border-error/40 bg-surface-container px-4 py-3 font-body text-[13px] text-error">{s.error}</div>}
           {s.resp?.degraded && <div className="rounded border border-outline-variant bg-surface-container-low px-4 py-2 font-body text-[12px] text-on-surface-variant">Chế độ dự phòng: {s.resp.degraded_reason || "một nhánh truy xuất tạm thời không khả dụng"}.</div>}
+          <MomentStrip moments={s.resp?.moments ?? []} titleForAsset={(aid) => items.find((it) => it.assetId === aid)?.title || aid} onSelect={(m) => void preview.openAsset({ assetId: m.asset_id, title: items.find((it) => it.assetId === m.asset_id)?.title || m.asset_id, kind: "video", startMs: m.start_ms, endMs: m.end_ms })} />
           <section aria-label="Kết quả media chính" className="pt-1">
             <PrimaryShowcase loading={s.loading} hasResp={Boolean(s.resp)} items={items.slice(0, 2)} selectedIds={selectedIds} onOpen={openItem} onToggle={toggleItem} onDelete={(id) => void s.deleteAsset(id)} />
           </section>

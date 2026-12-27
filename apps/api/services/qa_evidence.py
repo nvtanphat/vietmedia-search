@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import logging
 import time
 from pathlib import Path
 from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
+
+logger = logging.getLogger(__name__)
 
 from apps.api.db import Asset, AssetVersion, Segment
 from apps.api.services.qa_pipeline.media_loaders import (
@@ -286,6 +289,7 @@ def apply_selective_gate(
         )
     except ValueError as exc:
         if "missing_selective_feature" in str(exc):
+            logger.warning("selective_missing_feature_refusal err=%s", exc)
             return "insufficient_evidence", low_conf_msg
         raise
     timings.selective_verify_ms = max(

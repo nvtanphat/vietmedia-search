@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from dataclasses import dataclass
 
 import numpy as np
 
@@ -16,22 +17,25 @@ from src.vietmedia.retrieval.temporal_fusion import (
     smooth_temporal_scores,
 )
 
-DEFAULT_WINDOW_SCALES_MS: tuple[int, ...] = (2000, 4000, 8000, 16000)
 
-__all__ = [
-    "DEFAULT_WINDOW_SCALES_MS",
-    "center_frame_embeddings",
-    "compute_oracle_proposal_recall",
-    "compute_window_contrast",
-    "fuse_temporal_modalities",
-    "generate_multiscale_windows",
-    "normalize_branch_scores",
-    "pool_window_scores",
-    "refine_proposal_boundaries",
-    "retrieve_multiscale_moments",
-    "smooth_temporal_scores",
-    "soft_temporal_nms",
-]
+@dataclass(frozen=True, slots=True)
+class MomentConfig:
+    """Canonical multi-scale moment localization parameters shared by eval and serving."""
+
+    scales_ms: tuple[int, ...] = (16000, 32000, 48000)
+    pool_method: str = "max"
+    contrast_beta: float = 0.5
+    smooth_kernel: int = 5
+    use_shots: bool = False
+    rerank_top_n: int = 12
+    rerank_frames: int = 3
+    rerank_weight: float = 0.8
+
+
+DEFAULT_WINDOW_SCALES_MS: tuple[int, ...] = (2000, 4000, 8000, 16000)
+CANONICAL_MOMENT_CONFIG = MomentConfig()
+
+__all__ = ["CANONICAL_MOMENT_CONFIG", "DEFAULT_WINDOW_SCALES_MS", "MomentConfig", "center_frame_embeddings", "compute_oracle_proposal_recall", "compute_window_contrast", "fuse_temporal_modalities", "generate_multiscale_windows", "normalize_branch_scores", "pool_window_scores", "refine_proposal_boundaries", "retrieve_multiscale_moments", "smooth_temporal_scores", "soft_temporal_nms"]  # fmt: skip
 
 
 def pool_window_scores(scores: np.ndarray | list[float], *, method: str = "top_m", top_m: int = 2) -> float:
@@ -56,41 +60,39 @@ def _window_frame_indices(pts_arr: np.ndarray, start_ms: int, end_ms: int) -> np
 
 def _append_scale_windows(
     out: list[TemporalProposal],
-    video_id: str,
-    duration_ms: int,
-    pts_arr: np.ndarray,
-    scores_arr: np.ndarray,
+    vid: str,
+    dur: int,
+    pts: np.ndarray,
+    scs: np.ndarray,
     scale_ms: int,
-    stride_ratio: float,
-    pool_method: str,
+    stride_r: float,
+    pool: str,
     top_m: int,
-    contrast_beta: float = 0.0,
+    beta: float = 0.0,
 ) -> None:
-    stride_ms = max(500, int(round(scale_ms * stride_ratio)))
-    start_ms = w_idx = 0
-    while start_ms < max(1, duration_ms):
-        end_ms = min(duration_ms, start_ms + scale_ms)
+    stride_ms, start_ms, w_idx = max(500, int(round(scale_ms * stride_r))), 0, 0
+    while start_ms < max(1, dur):
+        end_ms = min(dur, start_ms + scale_ms)
         if end_ms - start_ms >= min(1000, scale_ms // 2) or w_idx == 0:
-            idxs = _window_frame_indices(pts_arr, start_ms, end_ms)
+            idxs = _window_frame_indices(pts, start_ms, end_ms)
             if idxs.size > 0:
-                sc = pool_window_scores(scores_arr[idxs], method=pool_method, top_m=top_m) - compute_window_contrast(
-                    scores_arr, pts_arr, idxs, beta=contrast_beta
+                sc = pool_window_scores(scs[idxs], method=pool, top_m=top_m) - compute_window_contrast(
+                    scs, pts, idxs, beta=beta
                 )
                 out.append(
                     TemporalProposal(
-                        video_id,
+                        vid,
                         start_ms,
                         max(start_ms + 500, end_ms),
                         sc,
-                        f"{video_id}::w_{scale_ms // 1000}s_{w_idx}",
+                        f"{vid}::w_{scale_ms // 1000}s_{w_idx}",
                         "multiscale",
                         (start_ms + end_ms) // 2,
                     )
                 )
-        if end_ms >= duration_ms:
+        if end_ms >= dur:
             break
-        start_ms += stride_ms
-        w_idx += 1
+        start_ms, w_idx = start_ms + stride_ms, w_idx + 1
 
 
 def _append_shot_proposals(
@@ -155,7 +157,7 @@ def generate_multiscale_windows(
 
 def _soft_decay(iou: float, sigma: float, iou_threshold: float, method: str) -> float:
     return (
-        ((1.0 - iou) if iou >= iou_threshold else 1.0)
+        (1.0 - iou if iou >= iou_threshold else 1.0)
         if method == "linear"
         else math.exp(-(iou * iou) / max(sigma, 1e-6))
     )
@@ -167,9 +169,9 @@ def _decay_candidate(
     if cand.video_id != best.video_id:
         return cand
     decay = _soft_decay(temporal_iou(best.start_ms, best.end_ms, cand.start_ms, cand.end_ms), sigma, iou_thr, method)
-    new_sc = cand.score * decay if cand.score >= 0.0 else cand.score / max(decay, 1e-3)
+    sc = cand.score * decay if cand.score >= 0.0 else cand.score / max(decay, 1e-3)
     return TemporalProposal(
-        cand.video_id, cand.start_ms, cand.end_ms, float(new_sc), cand.segment_id, cand.modality, cand.keyframe_ms
+        cand.video_id, cand.start_ms, cand.end_ms, float(sc), cand.segment_id, cand.modality, cand.keyframe_ms
     )
 
 
@@ -280,5 +282,5 @@ def retrieve_multiscale_moments(
     )
     if mode == "V1":
         return soft_temporal_nms(raw_props, top_k=top_k), raw_props, empty_hits
-    final_props, hits = _run_v2_refinement(raw_props, frame_scores, frame_pts_ms, duration_ms, top_k, opts)
-    return final_props, raw_props, hits
+    out_p, hits = _run_v2_refinement(raw_props, frame_scores, frame_pts_ms, duration_ms, top_k, opts)
+    return out_p, raw_props, hits

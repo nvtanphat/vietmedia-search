@@ -41,6 +41,7 @@ from .temporal import (
     temporal_nms,
 )
 from .temporal_multiscale import (
+    CANONICAL_MOMENT_CONFIG,
     DEFAULT_WINDOW_SCALES_MS,
     center_frame_embeddings,
     compute_oracle_proposal_recall,
@@ -57,6 +58,7 @@ from .temporal_multiscale import (
 from .vl_reranker import Qwen3VLRerankerAdapter, VLRerankerConfig, build_vl_rerank_messages
 
 __all__ = [
+    "CANONICAL_MOMENT_CONFIG",
     "DEFAULT_RERANK_INSTRUCTION",
     "DEFAULT_VL_RERANKER_MODEL_ID",
     "DEFAULT_VL_RERANKER_REVISION",

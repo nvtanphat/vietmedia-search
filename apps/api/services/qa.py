@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import tempfile
 import time
 import uuid
@@ -15,16 +16,20 @@ from sqlalchemy.orm import Session
 from apps.api.db import Asset
 from apps.api.services.qa_evidence import (
     QATimings,
+    _resolve_exact_segment_and_version,
     apply_selective_gate,
     build_insufficient_qa_payload,
     finalize_qa_payload,
     load_evidence_entries,
     resolve_qa_policy_and_model,
 )
+from apps.api.services.qa_pipeline.media_loaders import validate_entry_bounds_before_gpu
 from apps.api.services.qa_pipeline.retrieval import retrieve_workspace_entries, score_selected_for_selective
 from apps.api.storage import ObjectStore, QdrantStore
 from src.vietmedia.config import RetrievalPolicyConfig, SelectivePolicyConfig
 from src.vietmedia.serving.runtime import RuntimeProtocol
+
+logger = logging.getLogger(__name__)
 
 _MSG_NO_MEDIA = "Không tìm thấy tài nguyên media phù hợp trong không gian làm việc để trả lời câu hỏi này."
 _MSG_NO_VALID_IMAGES = "Không có hình ảnh hợp lệ để trả lời câu hỏi này."
@@ -47,6 +52,31 @@ def _resolve_explicit_assets(db: Session, workspace_id: str, asset_ids: list[str
     return assets
 
 
+def _log_qa_done(out: dict[str, Any], gen: str) -> None:
+    bd = out.get("latency_breakdown_ms") or {}
+    logger.info(
+        "qa_done id=%s mode=%s status=%s cites=%d gen=%s ret=%.1f load=%.1f q=%.1f qa=%.1f sel=%.1f tot=%.1f",
+        out["request_id"],
+        out["qa_mode"],
+        out["status"],
+        len(out["citations"]),
+        gen,
+        bd.get("retrieval_ms", 0.0),
+        bd.get("model_load_ms", 0.0),
+        bd.get("queue_wait_ms", 0.0),
+        bd.get("qa_inference_ms", 0.0),
+        bd.get("selective_verify_ms", 0.0),
+        bd.get("total_ms", 0.0),
+    )
+
+
+def _record_qa_timings(runtime: RuntimeProtocol, resp: Any, timings: QATimings, t_qa0: float) -> None:
+    timings.qa_inference_ms = max((time.perf_counter() - t_qa0) * 1000.0, float(resp.latency_ms or 0.0))
+    last_tm = runtime.last_call_timing() if hasattr(runtime, "last_call_timing") else {}
+    timings.queue_wait_ms = float(last_tm.get("queue_wait_ms") or 0.0)
+    timings.model_load_ms = float(last_tm.get("model_load_ms") or 0.0)
+
+
 def _infer_and_finalize(
     runtime: RuntimeProtocol,
     images: list[Any],
@@ -54,8 +84,7 @@ def _infer_and_finalize(
     citation_meta: dict[str, dict[str, Any]],
     **kw: Any,
 ) -> dict[str, Any]:
-    timings, need_sel = kw["timings"], kw["need_selective"]
-    t_qa0 = time.perf_counter()
+    timings, need_sel, t_qa0 = kw["timings"], kw["need_selective"], time.perf_counter()
     resp = runtime.answer_qa(
         question_vi=kw["question_vi"],
         images=images,
@@ -66,13 +95,13 @@ def _infer_and_finalize(
         use_selective_citations=True,
         allow_visual_fallback=False,
     )
-    timings.qa_inference_ms = max((time.perf_counter() - t_qa0) * 1000.0, float(resp.latency_ms or 0.0))
+    _record_qa_timings(runtime, resp, timings, t_qa0)
     out_status, out_answer = resp.status, resp.answer_vi
     if resp.status == "answered" and need_sel:
         out_status, out_answer = apply_selective_gate(
             runtime, kw["question_vi"], resp, images, evidence, kw["retrieval_signals"], timings, _MSG_LOW_CONFIDENCE
         )
-    return finalize_qa_payload(
+    out = finalize_qa_payload(
         kw["request_id"],
         kw["qa_mode"],
         resp,
@@ -83,6 +112,8 @@ def _infer_and_finalize(
         kw["adapter_sha"],
         timings,
     )
+    _log_qa_done(out, runtime.active_generation)
+    return out
 
 
 def _has_usable_evidence(images: list[Any], evidence: list[Any]) -> bool:
@@ -144,6 +175,7 @@ def _resolve_qa_candidates(
         entries: list[tuple[Asset, dict[str, Any] | None]] = [
             (a_map[str(r["asset_id"])], dict(r)) for r in refs if str(r.get("asset_id") or "") in a_map
         ]
+        validate_entry_bounds_before_gpu(db, runtime.active_generation, entries, _resolve_exact_segment_and_version)
         return entries, "QA-S", _score_if_selective(db, store, runtime, kw, entries)
     if asset_ids := kw.get("asset_ids"):
         sel_entries: list[tuple[Asset, dict[str, Any] | None]] = [
