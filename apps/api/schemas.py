@@ -148,6 +148,8 @@ class AuthTokenResponse(BaseModel):
 
 
 class SearchResultItem(BaseModel):
+    asset_version_id: str | None = None
+    generation: str | None = None
     asset_id: str
     segment_id: str | None = None
     filename: str
@@ -179,6 +181,8 @@ class SearchResponse(BaseModel):
 
 
 class EvidenceRefIn(BaseModel):
+    asset_version_id: str | None = Field(default=None, min_length=1, max_length=128)
+    generation: str | None = Field(default=None, min_length=1, max_length=64)
     asset_id: str = Field(min_length=1, max_length=128)
     segment_id: str | None = Field(default=None, max_length=128)
     start_ms: int | None = Field(default=None, ge=0)
@@ -187,8 +191,8 @@ class EvidenceRefIn(BaseModel):
 
     @model_validator(mode="after")
     def _validate_bounds(self) -> EvidenceRefIn:
-        if self.end_ms is not None and self.start_ms is not None and self.end_ms < self.start_ms:
-            raise ValueError("end_ms must be >= start_ms")
+        if self.end_ms is not None and self.start_ms is not None and self.end_ms <= self.start_ms:
+            raise ValueError("end_ms must be > start_ms")
         if self.bbox is not None and (
             any(v < 0.0 or v > 1.0 for v in self.bbox) or self.bbox[2] <= self.bbox[0] or self.bbox[3] <= self.bbox[1]
         ):
@@ -207,6 +211,8 @@ class QARequest(BaseModel):
 
 
 class CitationOut(BaseModel):
+    generation: str | None = None
+    frame_ms: int | None = None
     evidence_id: str
     asset_id: str
     asset_version_id: str | None = None

@@ -53,6 +53,8 @@ def search_media(
     except InferenceTimeoutError as exc:
         raise HTTPException(status_code=status.HTTP_504_GATEWAY_TIMEOUT, detail=str(exc)) from exc
     except RuntimeError as exc:
+        if "reranker_unavailable" in str(exc):
+            raise HTTPException(status_code=503, detail="reranker_unavailable") from exc
         if "ai-service unavailable" in str(exc):
             raise HTTPException(status_code=503, detail="ai_service_unreachable") from exc
         raise

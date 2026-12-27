@@ -91,7 +91,7 @@ def post_audio_embed_text(post_fn: Any, texts: list[str], *, timeout_s: float | 
 def verify_response_identity(data: dict[str, Any], expected_gen: str) -> None:
     """Fail closed when remote inference response reports a mismatched active generation."""
     got = data.get("active_generation") or data.get("generation")
-    if got and expected_gen and str(got) != expected_gen:
+    if str(got) != expected_gen:
         raise RuntimeError(f"ai_service_generation_mismatch:expected={expected_gen},got={got}")
 
 

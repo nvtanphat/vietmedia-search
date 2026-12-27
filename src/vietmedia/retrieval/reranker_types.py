@@ -98,6 +98,29 @@ class RerankScoreCache:
                 self._items.popitem(last=False)
 
 
+def _hash_pil_bytes(img: Any) -> str:
+    if img is None:
+        return "none"
+    if not hasattr(img, "tobytes"):
+        return hashlib.sha256(repr(img).encode("utf-8")).hexdigest()[:16]
+    rgb = img.convert("RGB") if hasattr(img, "convert") and img.mode != "RGB" else img
+    h = hashlib.blake2b(f"{rgb.size[0]}x{rgb.size[1]}:".encode("ascii"), digest_size=16)
+    h.update(rgb.tobytes())
+    return h.hexdigest()
+
+
+def candidate_cache_key(revision: str, inst: str, query: str, cand: RerankerCandidate) -> str:
+    doc = format_candidate_document(cand)
+    if cand.video_frames:
+        frame_sig = ",".join(_hash_pil_bytes(f) for f in cand.video_frames)
+        vis_sig = f"vid:{cand.asset_id}:{cand.frame_timestamps_ms}:{frame_sig}"
+    elif cand.image is not None:
+        vis_sig = f"img:{cand.asset_id}:{cand.bbox}:{_hash_pil_bytes(cand.image)}"
+    else:
+        vis_sig = f"txt:{cand.asset_id}"
+    return RerankScoreCache.make_key(revision, inst, query, f"{cand.evidence_id}\x1f{vis_sig}\x1f{doc}")
+
+
 def normalize_base_scores(candidates: list[RerankerCandidate]) -> list[float]:
     if not candidates:
         return []

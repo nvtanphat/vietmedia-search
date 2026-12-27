@@ -16,12 +16,14 @@ from apps.api.services.search_lexical import build_search_response, fuse_ranking
 from apps.api.services.search_pipeline.hydration import finalize_search_run, hydrate_search_results, record_search_run
 from apps.api.services.search_pipeline.moment_localization import clap_segment_ids
 from apps.api.services.search_pipeline.multimodal import (
-    filter_authorized_hits_by_vector,
+    MomentResult,
     localize_video_moments,
     run_asr_lexical_branch,
     run_clap_audio_branch,
 )
+from apps.api.services.search_pipeline.provenance import filter_authorized_hits_by_vector
 from apps.api.services.search_pipeline.query_branches import (
+    BranchOutput,
     merge_multimodal_union_pool,
     run_search_branches,
     run_union_candidate_branches,
@@ -47,10 +49,6 @@ class _SearchQuery:
     query_bbox: list[float] | None = None
     image_weight: float = 0.65
     rerank_moments: bool = False
-
-
-def _filter_authorized_dense_hits(db: Session, dense_hits: list[dict[str, Any]], gen: str) -> list[dict[str, Any]]:
-    return filter_authorized_hits_by_vector(db, dense_hits, gen, QdrantStore.VECTOR_NAME)
 
 
 def _decode_and_crop_query_image(sq: _SearchQuery) -> Any:
@@ -84,7 +82,7 @@ def _encode_query_vector(rt: RuntimeProtocol, sq: _SearchQuery) -> tuple[np.ndar
 
 def _search_dense_authorized(
     db: Session, qdrant: QdrantStore, rt: RuntimeProtocol, sq: _SearchQuery, limit: int
-) -> tuple[list[dict[str, Any]], bool, bool, str | None]:
+) -> tuple[list[dict[str, Any]], bool, bool, str | None, np.ndarray]:
     gen = rt.active_generation
     qvec, cache_hit = _encode_query_vector(rt, sq)
     try:
@@ -98,8 +96,14 @@ def _search_dense_authorized(
         )
     except Exception as exc:
         logger.warning("qdrant_search_failed workspace=%s gen=%s err=%s", sq.workspace_id, gen, exc)
-        return [], cache_hit, True, "qdrant_unavailable"
-    return _filter_authorized_dense_hits(db, hits, gen), cache_hit, False, None
+        return [], cache_hit, True, "qdrant_unavailable", qvec
+    return (
+        filter_authorized_hits_by_vector(db, hits, sq.workspace_id, gen, QdrantStore.VECTOR_NAME),
+        cache_hit,
+        False,
+        None,
+        qvec,
+    )
 
 
 def compute_visual_retrieval_signals(
@@ -114,7 +118,7 @@ def compute_visual_retrieval_signals(
 ) -> dict[str, Any]:
     """Compute real SigLIP-2 top1_visual and visual_margin for selective answering when mode='bm25'."""
     sq = _SearchQuery(workspace_id, query_vi, target_kind, limit, "dense", False)
-    hits, _cache, degraded, reason = _search_dense_authorized(db, qdrant, runtime, sq, limit=limit)
+    hits, _cache, degraded, reason, _qvec = _search_dense_authorized(db, qdrant, runtime, sq, limit=limit)
     top1 = round(float(hits[0]["score"]), 4) if hits else 0.0
     margin = round(float(hits[0]["score"]) - float(hits[1]["score"]), 4) if len(hits) > 1 else 0.0
     return {
@@ -164,22 +168,20 @@ def _localize_if_video(
     gen: str,
     plan: Any,
     sq: _SearchQuery,
-    dense_hits: list[dict[str, Any]],
-    bm25_ranked: list[tuple[str, float]],
+    b: BranchOutput,
     asr_r: list[tuple[str, float]],
     clap_h: list[dict[str, Any]],
-) -> list[dict[str, Any]]:
+) -> MomentResult:
     if plan.intent != "video_moment" and sq.target_kind != "video":
-        return []
-    qvec = _encode_if_present(rt, sq)
+        return MomentResult()
     return localize_video_moments(
         db,
         generation=gen,
-        dense_hits=dense_hits,
+        dense_hits=b.dense_hits,
         qdrant=qdrant,
         workspace_id=sq.workspace_id,
-        query_vector=qvec,
-        ocr_ranked_ids=[s for s, _ in bm25_ranked] or None,
+        query_vector=b.query_vector,
+        ocr_ranked_ids=[s for s, _ in b.bm25_ranked] or None,
         asr_ranked_ids=[s for s, _ in asr_r] or None,
         clap_ranked_ids=clap_segment_ids(clap_h),
         top_k=min(5, sq.top_k),
@@ -188,10 +190,6 @@ def _localize_if_video(
         query_vi=sq.query_vi,
         rerank_moments=sq.rerank_moments,
     )
-
-
-def _encode_if_present(rt: RuntimeProtocol, sq: _SearchQuery) -> np.ndarray | None:
-    return _encode_query_vector(rt, sq)[0] if (sq.query_vi.strip() or sq.query_image_b64) else None
 
 
 def _execute_query_obj(
@@ -215,9 +213,13 @@ def _execute_query_obj(
         asr_ranked=asr_r,
         branch_weights=plan.branch_weights,
     )
-    moments = _localize_if_video(db, qdrant, store, rt, gen, plan, sq, b.dense_hits, b.bm25_ranked, asr_r, clap_h)
+    moments = _localize_if_video(db, qdrant, store, rt, gen, plan, sq, b, asr_r, clap_h)
     timings = ((time.perf_counter() - t_ret0) * 1000.0, (time.perf_counter() - t0) * 1000.0)
-    deg = (b.degraded or cd, b.degraded_reason or cr, set(b.lexical_sources) | ({"asr"} if asr_r else set()))
+    deg = (
+        b.degraded or cd or bool(moments.reason),
+        b.degraded_reason or cr or moments.reason,
+        set(b.lexical_sources) | ({"asr"} if asr_r else set()),
+    )
     return finalize_search_run(db, store, rt, sq, gen, plan, b, fused, moments, deg, timings)
 
 
@@ -243,11 +245,13 @@ def execute_union_search(
     plan, deg, deg_r, lex_src = route_multimodal_query(query_vi), b.degraded, b.degraded_reason, set(b.lexical_sources)
     if include_multimodal:
         clap_h, cd, cr, asr_r, asr_s2a, asr_m = _run_multimodal_extras(db, qdrant, runtime, sq, plan, gen)
-        moments = _localize_if_video(
-            db, qdrant, store, runtime, gen, plan, sq, b.dense_hits, b.bm25_ranked, asr_r, clap_h
+        moments = _localize_if_video(db, qdrant, store, runtime, gen, plan, sq, b, asr_r, clap_h)
+        pool = merge_multimodal_union_pool(pool, clap_h, asr_r, asr_s2a, asr_m, moments.moments)
+        deg, deg_r, lex_src = (
+            deg or cd or bool(moments.reason),
+            deg_r or cr or moments.reason,
+            lex_src | ({"asr"} if asr_r else set()),
         )
-        pool = merge_multimodal_union_pool(pool, clap_h, asr_r, asr_s2a, asr_m, moments)
-        deg, deg_r, lex_src = deg or cd, deg_r or cr, lex_src | ({"asr"} if asr_r else set())
     res = hydrate_search_results(db, store, pool, workspace_id=workspace_id, generation=gen)
     ms = (time.perf_counter() - t0) * 1000.0
     run = record_search_run(db, workspace_id, gen, query_vi, runtime.lock_spec.config_hash(), res, ms, b.cache_hit)

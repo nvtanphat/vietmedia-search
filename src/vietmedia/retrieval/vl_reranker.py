@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-import hashlib
 import math
 import threading
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
@@ -19,6 +19,7 @@ from .reranker_types import (
     VL_MIN_PIXELS,
     RerankerCandidate,
     RerankScoreCache,
+    candidate_cache_key,
     format_candidate_document,
 )
 
@@ -127,30 +128,6 @@ def build_vl_rerank_messages(
     return messages, images, videos
 
 
-def _hash_pil_bytes(img: Any) -> str:
-    if img is None:
-        return "none"
-    if not hasattr(img, "tobytes"):
-        return hashlib.sha256(repr(img).encode("utf-8")).hexdigest()[:16]
-    rgb = img.convert("RGB") if hasattr(img, "convert") and img.mode != "RGB" else img
-    h = hashlib.blake2b(f"{rgb.size[0]}x{rgb.size[1]}:".encode("ascii"), digest_size=16)
-    h.update(rgb.tobytes())
-    return h.hexdigest()
-
-
-def _candidate_cache_key(revision: str, inst: str, query: str, cand: RerankerCandidate) -> str:
-    doc = format_candidate_document(cand)
-    if cand.video_frames:
-        frame_sig = ",".join(_hash_pil_bytes(f) for f in cand.video_frames)
-        vis_sig = f"vid:{cand.asset_id}:{cand.frame_timestamps_ms}:{frame_sig}"
-    elif cand.image is not None:
-        vis_sig = f"img:{cand.asset_id}:{cand.bbox}:{_hash_pil_bytes(cand.image)}"
-    else:
-        vis_sig = f"txt:{cand.asset_id}"
-    raw = f"{revision}\x1f{inst}\x1f{query.strip()}\x1f{cand.evidence_id}\x1f{vis_sig}\x1f{doc}"
-    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
-
-
 def _select_vl_dtype(torch_mod: Any, device: str, precision: str) -> Any:
     if precision == "float16":
         return torch_mod.float16
@@ -174,7 +151,13 @@ def _extract_binary_linear(torch_mod: Any, lm: Any, yes_id: int, no_id: int, dty
 class Qwen3VLRerankerAdapter:
     """Lazy inference-only Qwen3-VL-Reranker-2B adapter matching official binary-head scoring."""
 
-    def __init__(self, config: VLRerankerConfig | None = None) -> None:
+    def __init__(
+        self,
+        config: VLRerankerConfig | None = None,
+        *,
+        load_on_miss: Callable[[Qwen3VLRerankerAdapter], None] | None = None,
+    ) -> None:
+        self._load_on_miss = load_on_miss or Qwen3VLRerankerAdapter.load
         self.config = config or VLRerankerConfig()
         self.config.validate()
         self._model: Any = None
@@ -275,8 +258,6 @@ class Qwen3VLRerankerAdapter:
         """Score multimodal candidates (image, video frames, audio-proxy, text) in [0, 1]."""
         if not candidates:
             return [], {"cache_hits": 0, "scored_count": 0, "latency_ms": 0.0}
-        if not self.is_loaded:
-            self.load()
         t0, inst = time.perf_counter(), (instruction or DEFAULT_RERANK_INSTRUCTION).strip()
         deadline = time.monotonic() + float(timeout_s or self.config.timeout_s)
         scores: list[float] = []
@@ -284,12 +265,16 @@ class Qwen3VLRerankerAdapter:
         for cand in candidates:
             if time.monotonic() > deadline:
                 raise TimeoutError("vl_reranker_timeout_exceeded")
-            ck = _candidate_cache_key(self.config.model_revision, inst, query, cand)
+            ck = candidate_cache_key(self.config.model_revision, inst, query, cand)
             cached = self._cache.get(ck)
             if cached is not None:
                 scores.append(cached)
                 hits += 1
                 continue
+            if not self.is_loaded:
+                before = time.monotonic()
+                self._load_on_miss(self)
+                deadline += time.monotonic() - before
             sc = self._score_single_candidate(query, cand, inst)
             self._cache.put(ck, sc)
             scores.append(sc)

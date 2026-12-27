@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef } from "react";
+import { useMediaInterval } from "@/lib/use-media-interval";
 import { Play, Volume2 } from "lucide-react";
 import { formatMs } from "@/lib/hash";
 
@@ -27,26 +27,7 @@ function AudioRangeBar({ startMs, endMs, onReplay }: { startMs: number; endMs?: 
 }
 
 export function AudioPlayer({ src, startMs, endMs }: AudioPlayerProps) {
-  const ref = useRef<HTMLAudioElement | null>(null);
-  const hasRange = startMs !== null && startMs !== undefined;
-
-  useEffect(() => {
-    const el = ref.current;
-    if (!el || !hasRange) return;
-    const seek = () => { el.currentTime = startMs! / 1000; };
-    if (el.readyState >= 1) {
-      seek();
-      return;
-    }
-    el.addEventListener("loadedmetadata", seek, { once: true });
-    return () => el.removeEventListener("loadedmetadata", seek);
-  }, [src, startMs, hasRange]);
-
-  const replay = () => {
-    if (!ref.current || !hasRange) return;
-    ref.current.currentTime = startMs! / 1000;
-    ref.current.play().catch(() => undefined);
-  };
+  const { ref, seekMs, error } = useMediaInterval<HTMLAudioElement>(src, startMs, endMs);
 
   return (
     <div className="rounded-xl border border-canvas-300 bg-canvas-100 p-4 space-y-3">
@@ -55,7 +36,8 @@ export function AudioPlayer({ src, startMs, endMs }: AudioPlayerProps) {
         <span>Phát âm thanh bằng chứng</span>
       </div>
       <audio ref={ref} src={src} controls className="w-full" />
-      {hasRange && <AudioRangeBar startMs={startMs!} endMs={endMs} onReplay={replay} />}
+      {startMs != null && <AudioRangeBar startMs={startMs} endMs={endMs} onReplay={() => seekMs(startMs)} />}
+      {error && <p role="alert" className="text-xs text-error">{error}</p>}
     </div>
   );
 }

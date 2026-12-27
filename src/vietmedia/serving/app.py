@@ -1,14 +1,11 @@
-"""Internal single-GPU-owner FastAPI service hosting SigLIP-2 + Qwen3-VL-8B exactly once.
-
-API and CPU worker containers call this service via RemoteAIRuntime, preventing duplicate
-model replicas across processes and centralizing bounded queue backpressure.
-"""
+"""Internal single-GPU-owner service for API and CPU workers."""
 
 from __future__ import annotations
 
 import base64
 import hmac
 import io
+import json
 import logging
 import time
 import uuid
@@ -20,6 +17,7 @@ from pydantic import BaseModel, Field, model_validator
 
 from src.vietmedia.grounding import EvidenceItem
 from src.vietmedia.serving.endpoints.audio import register_audio_routes
+from src.vietmedia.serving.endpoints.timing import TIMING_HEADER, collect_timings
 from src.vietmedia.serving.rerank_api import InternalRerankRequest, handle_internal_rerank
 from src.vietmedia.serving.runtime import (
     AIRuntime,
@@ -242,20 +240,22 @@ def _register_inference_routes(app: FastAPI) -> None:
                 mean_logprob=body.mean_logprob,
             )
         )
-        return out
+        return {**out, "active_generation": rt.active_generation}
 
 
 def _attach_trace_middleware(app: FastAPI) -> None:
     @app.middleware("http")
     async def _trace_mw(request: Request, call_next: Any) -> Any:
         rid, t0 = request.headers.get("X-Request-ID") or str(uuid.uuid4()), time.perf_counter()
-        resp = await call_next(request)
+        with collect_timings() as tm:
+            resp = await call_next(request)
+        if tm:
+            resp.headers[TIMING_HEADER] = json.dumps(tm)
         resp.headers["X-Request-ID"] = rid
         rt = app.state.runtime
-        tm = rt.last_call_timing() if (rt is not None and hasattr(rt, "last_call_timing")) else {}
         gen = getattr(rt, "active_generation", "") if rt is not None else ""
         logger.info(
-            "srv_req id=%s path=%s st=%s gen=%s ms=%.1f q=%.1f load=%.1f exec=%.1f out=%s",
+            "srv_req id=%s path=%s st=%s gen=%s ms=%.1f q=%.1f load=%.1f exec=%.1f",
             rid,
             request.url.path,
             resp.status_code,
@@ -264,7 +264,6 @@ def _attach_trace_middleware(app: FastAPI) -> None:
             float(tm.get("queue_wait_ms", 0.0)),
             float(tm.get("model_load_ms", 0.0)),
             float(tm.get("exec_ms", 0.0)),
-            tm.get("outcome", "none"),
         )
         return resp
 

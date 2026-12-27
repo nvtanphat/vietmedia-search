@@ -40,6 +40,7 @@ export interface AssetDetail {
   filename: string;
   status: string;
   active_generation: string | null;
+  asset_version_id: string | null;
   preview_url: string | null;
   mime: string;
   bytes: number;
@@ -75,7 +76,7 @@ export interface JobStatus {
   updated_at: string;
 }
 
-export interface SearchResultItem {
+export interface SearchResultItem extends EvidenceRef {
   asset_id: string;
   segment_id: string | null;
   filename: string;
@@ -102,11 +103,13 @@ export interface SearchResponse {
   degraded_reason: string | null;
   lexical_sources: string[];
   results: SearchResultItem[];
-  moments?: Array<{ asset_id: string; segment_id: string; start_ms: number; end_ms: number; score: number; modality: string }>;
+  moments?: VideoMoment[];
   latency_ms: { total: number; retrieval: number; rerank: number };
 }
 
 export interface EvidenceRef {
+  asset_version_id?: string | null;
+  generation?: string | null;
   asset_id: string;
   segment_id?: string | null;
   start_ms?: number | null;
@@ -114,7 +117,27 @@ export interface EvidenceRef {
   bbox?: number[] | null;
 }
 
-export interface CitationItem {
+export interface VideoMoment extends EvidenceRef {
+  segment_id: string;
+  anchor_segment_id: string;
+  start_ms: number;
+  end_ms: number;
+  score: number;
+  modality: string;
+  reranked: boolean;
+}
+
+export interface MediaEvidence extends EvidenceRef {
+  filename: string;
+  kind: MediaKind;
+  thumbnail_url: string | null;
+  duration_ms?: number | null;
+  snippet?: string | null;
+  matched_modality?: string | null;
+}
+
+export interface CitationItem extends EvidenceRef {
+  frame_ms?: number | null;
   evidence_id: string;
   asset_id: string;
   asset_version_id?: string | null;
@@ -131,6 +154,9 @@ export interface CitationItem {
 export interface QALatencyBreakdown {
   retrieval_ms: number;
   media_load_ms: number;
+  queue_wait_ms: number;
+  model_load_ms: number;
+  rerank_ms: number;
   qa_inference_ms: number;
   selective_verify_ms: number;
   total_ms: number;

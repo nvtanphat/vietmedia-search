@@ -8,10 +8,11 @@ import { getRegionBbox, ImageQueryAttachment, ImageQueryButton, type ImageQueryS
 import { MediaCard } from "@/components/MediaCard";
 import { MediaPreviewModal } from "@/components/MediaPreviewModal";
 import { MomentStrip } from "@/components/MomentStrip";
-import { api } from "@/lib/api";
+import { api, inferenceError } from "@/lib/api";
+import { assetEvidence, evidenceKey } from "@/lib/evidence";
 import { useSession } from "@/lib/session-context";
 import { useMediaPreviewModal } from "@/lib/use-citation-preview";
-import type { AssetDetail, SearchResponse, SearchResultItem } from "@/lib/types";
+import type { AssetDetail, SearchResponse, MediaEvidence } from "@/lib/types";
 
 type KindFilter = "" | "image" | "video" | "audio";
 type SearchMode = "hybrid" | "dense" | "bm25";
@@ -20,6 +21,7 @@ function SearchBar(p: {
   query: string;
   loading: boolean;
   hasImage: boolean;
+  onCancel: () => void;
   onChange: (v: string) => void;
   onSubmit: (e: React.FormEvent) => void;
   onImgQuery: (v: ImageQueryState | null) => void;
@@ -40,8 +42,8 @@ function SearchBar(p: {
       )}
       <ImageQueryButton onChange={p.onImgQuery} onError={p.onError} />
       <span className="hidden sm:inline-block h-5 w-px bg-outline-variant shrink-0" aria-hidden="true" />
-      <button type="submit" disabled={p.loading} className="inline-flex items-center justify-center bg-primary text-on-primary rounded px-5 py-2 font-label text-[0.8125rem] font-medium hover:opacity-90 disabled:opacity-50 transition-opacity duration-state-change shrink-0">
-        {p.loading ? "Đang tìm…" : "Tìm kiếm"}
+      <button type={p.loading ? "button" : "submit"} onClick={p.loading ? (e) => { e.preventDefault(); p.onCancel(); } : undefined} className="inline-flex items-center justify-center bg-primary text-on-primary rounded px-5 py-2 font-label text-[0.8125rem] font-medium hover:opacity-90 disabled:opacity-50 transition-opacity duration-state-change shrink-0">
+        {p.loading ? "Hủy tìm" : "Tìm kiếm"}
       </button>
     </form>
   );
@@ -116,42 +118,9 @@ function WorkspaceFooterPill() {
   );
 }
 
-interface UnifiedItem {
-  key: string;
-  assetId: string;
-  segmentId?: string | null;
-  title: string;
-  kind: AssetDetail["kind"];
-  thumbnailUrl: string | null;
-  startMs?: number | null;
-  endMs?: number | null;
-  durationMs?: number | null;
-  snippet?: string | null;
-  matchedModality?: string | null;
-  bbox?: number[] | null;
-}
-
-function toUnifiedFromResults(resp: SearchResponse): UnifiedItem[] {
-  return resp.results.map((h: SearchResultItem) => ({
-    key: `${h.asset_id}-${h.segment_id ?? "root"}`, assetId: h.asset_id, segmentId: h.segment_id, title: h.filename, kind: h.kind,
-    thumbnailUrl: h.thumbnail_url, startMs: h.start_ms, endMs: h.end_ms, snippet: h.snippet, matchedModality: h.matched_modality, bbox: h.bbox,
-  }));
-}
-
-function assetSegFields(seg: AssetDetail["segments"][number] | undefined, fallbackUrl: string | null) {
-  if (!seg) return { segmentId: null, thumbnailUrl: fallbackUrl, startMs: null, endMs: null, bbox: null };
-  return { segmentId: seg.id, thumbnailUrl: seg.thumbnail_url || fallbackUrl, startMs: seg.start_ms, endMs: seg.end_ms, bbox: seg.bbox ?? null };
-}
-
-function toUnifiedFromAssets(assets: AssetDetail[]): UnifiedItem[] {
-  return assets.map((a) => ({
-    key: a.id, assetId: a.id, title: a.filename, kind: a.kind, durationMs: a.duration_ms,
-    ...assetSegFields(a.segments[0], a.preview_url),
-  }));
-}
-
 async function runExploreQuery(activeWs: string, query: string, imgQuery: ImageQueryState | null, targetKind: KindFilter, mode: SearchMode, signal: AbortSignal) {
   return api.search({
+    rerank_moments: targetKind === "video" && mode !== "bm25" && Boolean(query.trim()),
     workspace_id: activeWs, query: query.trim() || undefined, query_image_b64: imgQuery?.b64,
     query_bbox: imgQuery ? getRegionBbox(imgQuery.regionId) : undefined, target_kind: targetKind || null, top_k: 12, mode,
   }, signal);
@@ -186,7 +155,7 @@ function useDeleteAssetAction(
       await api.deleteAsset(activeWs, id);
       removeSelectedMedia(id);
       setInitialAssets((p) => p.filter((a) => a.id !== id));
-      setResp((p) => (p ? { ...p, results: p.results.filter((r) => r.asset_id !== id) } : null));
+      setResp((p) => (p ? { ...p, moments: p.moments?.filter((m) => m.asset_id !== id), results: p.results.filter((r) => r.asset_id !== id) } : null));
     } catch (err) { setError(err instanceof Error ? err.message : "Xóa media thất bại."); }
   };
 }
@@ -201,7 +170,7 @@ async function runAbortableSearch(
     const next = await runExploreQuery(activeWs, query, imgQuery, targetKind, mode, ctrl.signal);
     if (isCurrent()) setResp(next);
   } catch (err) {
-    if (isCurrent() && !(err instanceof DOMException && err.name === "AbortError")) setError(err instanceof Error ? err.message : "Tìm kiếm thất bại.");
+    if (isCurrent() && !(err instanceof DOMException && err.name === "AbortError")) setError(inferenceError(err, "Tìm kiếm thất bại."));
   } finally { if (isCurrent()) setLoading(false); }
 }
 
@@ -215,28 +184,33 @@ function useExploreSearch(activeWs: string, openAuth: () => void, removeSelected
   const [resp, setResp] = useState<SearchResponse | null>(null);
   const searchSeqRef = useRef(0);
   const abortRef = useRef<AbortController | null>(null);
-  const { initialAssets, setInitialAssets } = useInitialAssetList(activeWs, targetKind, setError, () => { searchSeqRef.current += 1; abortRef.current?.abort(); setResp(null); setError(null); });
+  const cancel = () => {
+    searchSeqRef.current += 1;
+    abortRef.current?.abort();
+    setLoading(false); setResp(null); setError(null);
+  };
+  const { initialAssets, setInitialAssets } = useInitialAssetList(activeWs, targetKind, setError, cancel);
   useEffect(() => () => { abortRef.current?.abort(); }, []);
   const deleteAsset = useDeleteAssetAction(activeWs, removeSelectedMedia, setInitialAssets, setResp, setError);
   const runSearch = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeWs) { openAuth(); return; }
-    abortRef.current?.abort();
-    if (!query.trim() && !imgQuery) { searchSeqRef.current += 1; setResp(null); return; }
+    cancel();
+    if (!query.trim() && !imgQuery) return;
     const ctrl = new AbortController(), seq = ++searchSeqRef.current;
     abortRef.current = ctrl;
     await runAbortableSearch(activeWs, query, imgQuery, targetKind, mode, ctrl, () => searchSeqRef.current === seq, setResp, setError, setLoading);
   };
-  return { query, setQuery, imgQuery, setImgQuery, targetKind, setTargetKind, mode, setMode: (m: SearchMode) => { searchSeqRef.current += 1; abortRef.current?.abort(); setMode(m); setResp(null); }, loading, error, setError, resp, initialAssets, runSearch, deleteAsset };
+  return { query, setQuery, imgQuery, setImgQuery, targetKind, setTargetKind, mode, setMode: (m: SearchMode) => { cancel(); setMode(m); }, cancel, loading, error, setError, resp, initialAssets, runSearch, deleteAsset };
 }
 
-function PrimaryShowcase(p: { loading: boolean; hasResp: boolean; items: UnifiedItem[]; selectedIds: Set<string>; onOpen: (i: UnifiedItem) => void; onToggle: (i: UnifiedItem) => void; onDelete: (id: string) => void }) {
+function PrimaryShowcase(p: { loading: boolean; hasResp: boolean; items: MediaEvidence[]; selectedIds: Set<string>; onOpen: (i: MediaEvidence) => void; onToggle: (i: MediaEvidence) => void; onDelete: (id: string) => void }) {
   if (p.loading) return <LoadingShowcase />;
   if (p.items.length === 0) return <div className="border border-outline-variant rounded-lg p-12 text-center bg-surface-container font-body text-[14px] text-on-surface-variant">{p.hasResp ? "Không tìm thấy media phù hợp với truy vấn hiện tại." : "Đăng nhập và tải lên ảnh, video hoặc âm thanh để bắt đầu tìm kiếm."}</div>;
-  return <div className="grid grid-cols-1 md:grid-cols-2 gap-6 items-stretch">{p.items.map((it) => <MediaCard key={it.key} title={it.title} kind={it.kind} thumbnailUrl={it.thumbnailUrl} startMs={it.startMs} endMs={it.endMs} durationMs={it.durationMs} snippet={it.snippet} matchedModality={it.matchedModality} selected={p.selectedIds.has(it.assetId)} onClick={() => p.onOpen(it)} onToggleSelect={() => p.onToggle(it)} onDelete={() => p.onDelete(it.assetId)} />)}</div>;
+  return <div className="grid grid-cols-1 md:grid-cols-2 gap-6 items-stretch">{p.items.map((it) => <MediaCard key={evidenceKey(it)} title={it.filename} kind={it.kind} thumbnailUrl={it.thumbnail_url} startMs={it.start_ms} endMs={it.end_ms} durationMs={it.duration_ms} snippet={it.snippet} matchedModality={it.matched_modality} selected={p.selectedIds.has(evidenceKey(it))} onClick={() => p.onOpen(it)} onToggleSelect={() => p.onToggle(it)} onDelete={() => p.onDelete(it.asset_id)} />)}</div>;
 }
 
-function OtherResultsFooter({ items, resp, selectedIds, onOpen, onToggle }: { items: UnifiedItem[]; resp: SearchResponse | null; selectedIds: Set<string>; onOpen: (i: UnifiedItem) => void; onToggle: (i: UnifiedItem) => void }) {
+function OtherResultsFooter({ items, resp, selectedIds, onOpen, onToggle }: { items: MediaEvidence[]; resp: SearchResponse | null; selectedIds: Set<string>; onOpen: (i: MediaEvidence) => void; onToggle: (i: MediaEvidence) => void }) {
   return (
     <footer className="flex flex-wrap items-end justify-between gap-6 pt-2">
       <WorkspaceFooterPill />
@@ -248,7 +222,7 @@ function OtherResultsFooter({ items, resp, selectedIds, onOpen, onToggle }: { it
           </div>
           <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-5 gap-3">
             {items.map((it) => (
-              <MediaCard key={it.key} title={it.title} kind={it.kind} thumbnailUrl={it.thumbnailUrl} startMs={it.startMs} endMs={it.endMs} durationMs={it.durationMs} compact selected={selectedIds.has(it.assetId)} onClick={() => onOpen(it)} onToggleSelect={() => onToggle(it)} />
+              <MediaCard key={evidenceKey(it)} title={it.filename} kind={it.kind} thumbnailUrl={it.thumbnail_url} startMs={it.start_ms} endMs={it.end_ms} durationMs={it.duration_ms} compact selected={selectedIds.has(evidenceKey(it))} onClick={() => onOpen(it)} onToggleSelect={() => onToggle(it)} />
             ))}
           </div>
         </section>
@@ -257,32 +231,41 @@ function OtherResultsFooter({ items, resp, selectedIds, onOpen, onToggle }: { it
   );
 }
 
+function SearchStatus({ response, loading }: { response: SearchResponse | null; loading: boolean }) {
+  if (loading) return <p role="status" className="font-body text-xs text-on-surface-variant">Đang tìm kiếm trong kho media…</p>;
+  if (!response?.degraded) return null;
+  const reason = response.degraded_reason;
+  return (
+    <div role="status" className="rounded border border-outline-variant bg-surface-container-low px-4 py-2 font-body text-[12px] text-on-surface-variant">
+      {reason?.startsWith("moment_") ? "Không đủ dữ liệu để xác minh một số đoạn video." : "Một nhánh truy xuất tạm thời không khả dụng."} ({reason})
+    </div>
+  );
+}
+
 export default function SearchPage() {
   const { activeWs, selectedMedia, toggleSelectedMedia, removeSelectedMedia, openAuth } = useSession();
   const preview = useMediaPreviewModal(activeWs);
   const s = useExploreSearch(activeWs, openAuth, removeSelectedMedia);
-  const selectedIds = new Set(selectedMedia.map((m) => m.asset_id));
-  const items = s.resp ? toUnifiedFromResults(s.resp) : toUnifiedFromAssets(s.initialAssets);
-  const thumbMap = Object.fromEntries(items.map((it) => [it.assetId, it.thumbnailUrl]));
-  const openItem = (it: UnifiedItem) => void preview.openAsset({ assetId: it.assetId, title: it.title, kind: it.kind, startMs: it.startMs, endMs: it.endMs, bbox: it.bbox });
-  const toggleItem = (it: UnifiedItem) => toggleSelectedMedia({ asset_id: it.assetId, segment_id: it.segmentId, filename: it.title, kind: it.kind, thumbnail_url: it.thumbnailUrl, start_ms: it.startMs, end_ms: it.endMs, bbox: it.bbox });
+  const selectedIds = new Set(selectedMedia.map(evidenceKey));
+  const items: MediaEvidence[] = s.resp?.results ?? s.initialAssets.map(assetEvidence);
+  const thumbMap = Object.fromEntries(items.map((it) => [evidenceKey(it), it.thumbnail_url]));
 
   return (
     <div className="min-h-screen grid grid-cols-1 lg:grid-cols-[1fr_22.5rem] xl:grid-cols-[1fr_23.75rem] bg-background">
       <div className="flex flex-col justify-between px-4 py-4 lg:px-8 lg:py-4 gap-6 min-w-0">
         <div className="flex flex-col gap-4">
           <BrandHeader />
-          <SearchBar query={s.query} loading={s.loading} hasImage={Boolean(s.imgQuery)} onChange={s.setQuery} onSubmit={s.runSearch} onImgQuery={s.setImgQuery} onError={s.setError} />
+          <SearchBar query={s.query} loading={s.loading} hasImage={Boolean(s.imgQuery)} onChange={s.setQuery} onSubmit={s.runSearch} onCancel={s.cancel} onImgQuery={s.setImgQuery} onError={s.setError} />
           <ImageQueryAttachment value={s.imgQuery} onChange={s.setImgQuery} />
           <FilterStrip targetKind={s.targetKind} mode={s.mode} onKind={s.setTargetKind} onMode={s.setMode} />
           {s.error && <div className="rounded border border-error/40 bg-surface-container px-4 py-3 font-body text-[13px] text-error">{s.error}</div>}
-          {s.resp?.degraded && <div className="rounded border border-outline-variant bg-surface-container-low px-4 py-2 font-body text-[12px] text-on-surface-variant">Chế độ dự phòng: {s.resp.degraded_reason || "một nhánh truy xuất tạm thời không khả dụng"}.</div>}
-          <MomentStrip moments={s.resp?.moments ?? []} titleForAsset={(aid) => items.find((it) => it.assetId === aid)?.title || aid} onSelect={(m) => void preview.openAsset({ assetId: m.asset_id, title: items.find((it) => it.assetId === m.asset_id)?.title || m.asset_id, kind: "video", startMs: m.start_ms, endMs: m.end_ms })} />
+          <SearchStatus response={s.resp} loading={s.loading} />
+          <MomentStrip moments={s.resp?.moments ?? []} items={items} onOpen={preview.openAsset} />
           <section aria-label="Kết quả media chính" className="pt-1">
-            <PrimaryShowcase loading={s.loading} hasResp={Boolean(s.resp)} items={items.slice(0, 2)} selectedIds={selectedIds} onOpen={openItem} onToggle={toggleItem} onDelete={(id) => void s.deleteAsset(id)} />
+            <PrimaryShowcase loading={s.loading} hasResp={Boolean(s.resp)} items={items.slice(0, 2)} selectedIds={selectedIds} onOpen={preview.openAsset} onToggle={toggleSelectedMedia} onDelete={(id) => void s.deleteAsset(id)} />
           </section>
         </div>
-        <OtherResultsFooter items={items.slice(2)} resp={s.resp} selectedIds={selectedIds} onOpen={openItem} onToggle={toggleItem} />
+        <OtherResultsFooter items={s.loading ? [] : items.slice(2)} resp={s.resp} selectedIds={selectedIds} onOpen={preview.openAsset} onToggle={toggleSelectedMedia} />
       </div>
       <AiAssistantPanel className="lg:sticky lg:top-0 lg:h-screen" thumbnailMap={thumbMap} onSelectCitation={preview.openCitation} />
       <MediaPreviewModal target={preview.target} onClose={preview.close} />

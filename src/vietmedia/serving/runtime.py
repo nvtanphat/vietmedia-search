@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import threading
+import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any, TypeVar
@@ -140,7 +141,9 @@ class AIRuntime:
     def retrieval_encoder(self) -> SiglipRetrievalEncoder:
         with self._init_lock:
             if self._retrieval is None:
+                t0 = time.perf_counter()
                 self._retrieval = load_verified_retrieval(self.settings, self.effective_retrieval_config)
+                self._tls.load_info = {"model_load_ms": (time.perf_counter() - t0) * 1000}
             return self._retrieval
 
     def qa_adapter(self) -> Qwen3VLAdapter:
@@ -150,7 +153,7 @@ class AIRuntime:
     def reranker(self) -> Qwen3VLRerankerAdapter:
         with self._init_lock:
             if self._reranker is None:
-                self._reranker = build_vl_reranker(self.settings, self.runtime_policy)
+                self._reranker = build_vl_reranker(self)
             return self._reranker
 
     def is_slot_resident(self, slot_name: str) -> bool:

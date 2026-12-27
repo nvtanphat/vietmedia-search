@@ -45,6 +45,24 @@ async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
   return (await res.json()) as T;
 }
 
+// A cold rerank and reader swap can each involve a model load. This is a client
+// transport guard. The release deadline is evaluated against actual elapsed time.
+const INFERENCE_REQUEST_TIMEOUT_MS = 300_000;
+
+function inferenceRequest<T>(path: string, body: object, signal?: AbortSignal): Promise<T> {
+  const timeout = AbortSignal.timeout(INFERENCE_REQUEST_TIMEOUT_MS);
+  return apiFetch<T>(path, { method: "POST", body: JSON.stringify(body), signal: signal ? AbortSignal.any([signal, timeout]) : timeout });
+}
+
+export function inferenceError(err: unknown, fallback: string) {
+  if (err instanceof DOMException && err.name === "TimeoutError" || err instanceof ApiError && err.status === 504) {
+    return "Đã hết thời gian chờ phản hồi từ dịch vụ AI.";
+  }
+  if (err instanceof ApiError && err.status === 429) return "Dịch vụ AI đang bận. Vui lòng thử lại sau.";
+  if (err instanceof ApiError && err.status === 503) return "Dịch vụ AI tạm thời không khả dụng.";
+  return err instanceof Error ? err.message : fallback;
+}
+
 export const api = {
   healthReady: () => apiFetch<{ status: string; checks: Record<string, string> }>("/health/ready"),
   register: (body: { email: string; password: string; display_name: string; workspace_name?: string }) =>
@@ -101,11 +119,11 @@ export const api = {
       rerank_moments?: boolean;
     },
     signal?: AbortSignal,
-  ) => apiFetch<SearchResponse>("/v1/search", { method: "POST", body: JSON.stringify(body), signal }),
+  ) => inferenceRequest<SearchResponse>("/v1/search", body, signal),
   askQA: (
     body: { workspace_id: string; question: string; asset_ids?: string[]; evidence_refs?: EvidenceRef[]; top_k?: number },
     signal?: AbortSignal,
-  ) => apiFetch<QAResponse>("/v1/qa", { method: "POST", body: JSON.stringify(body), signal }),
+  ) => inferenceRequest<QAResponse>("/v1/qa", body, signal),
 };
 
 export function putBlobWithProgress(

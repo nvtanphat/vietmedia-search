@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -27,6 +29,7 @@ from src.vietmedia.serving.endpoints.audio_client import (
 from src.vietmedia.serving.endpoints.audio_client import (
     serialize_rerank_candidate as _serialize_rerank_candidate,
 )
+from src.vietmedia.serving.endpoints.timing import TIMING_HEADER, record_timing
 from src.vietmedia.serving.runtime import (
     AIRuntime,
     InferenceQueueFullError,
@@ -82,6 +85,10 @@ class RemoteAIRuntime:
             timeout=settings.ai_inference_timeout_s + load_cap + 5.0,
         )
         self._text_cache = TextEmbeddingCache(max_size=512)
+        self._tls = threading.local()
+
+    def last_call_timing(self) -> dict[str, float]:
+        return dict(getattr(self._tls, "last_timing", {}))
 
     @property
     def active_generation(self) -> str:
@@ -96,6 +103,7 @@ class RemoteAIRuntime:
         return self.lock_spec.release_id
 
     def _post(self, path: str, payload: dict[str, Any], *, timeout_s: float | None = None) -> dict[str, Any]:
+        self._tls.last_timing = {}
         req_kw: dict[str, Any] = {"json": payload, **({"timeout": float(timeout_s)} if timeout_s is not None else {})}
         hdrs = {
             k: v for k, v in (("X-Internal-Token", self._internal_token), ("X-Request-ID", REQUEST_ID_VAR.get())) if v
@@ -109,7 +117,12 @@ class RemoteAIRuntime:
         except httpx.HTTPError as exc:
             raise RuntimeError(f"ai-service unavailable: {exc}") from exc
         _raise_for_ai_status(resp)
-        return dict(resp.json())
+        if raw := resp.headers.get(TIMING_HEADER):
+            self._tls.last_timing = json.loads(raw)
+            record_timing(self._tls.last_timing)
+        data = dict(resp.json())
+        verify_response_identity(data, self.active_generation)
+        return data
 
     def _verify_remote_parity(self, body: dict[str, Any]) -> dict[str, Any] | None:
         local_policy_ck = self.runtime_policy.checksum() if self.runtime_policy is not None else None
@@ -139,9 +152,9 @@ class RemoteAIRuntime:
         cache_key = TextEmbeddingCache.make_key(self.active_generation, normed)
         cached = self._text_cache.get(cache_key)
         if cached is not None:
+            self._tls.last_timing = {}
             return cached, True
         data = self._post("/internal/embed/text", {"texts": [query_vi]})
-        verify_response_identity(data, self.active_generation)
         vec = np.asarray(data["embeddings"][0], dtype=np.float32)
         self._text_cache.put(cache_key, vec)
         return vec, False
@@ -193,7 +206,6 @@ class RemoteAIRuntime:
             "allow_visual_fallback": bool(allow_visual_fallback),
         }
         data = self._post("/internal/qa", payload)
-        verify_response_identity(data, self.active_generation)
         return QAResponse(
             status=str(data["status"]),
             answer_vi=str(data.get("answer_vi", "")),
@@ -245,7 +257,6 @@ class RemoteAIRuntime:
             "base_weight": base_weight,
         }
         data = self._post("/internal/rerank", payload, timeout_s=timeout_s)
-        verify_response_identity(data, self.active_generation)
         by_id = {c.evidence_id: c for c in candidates}
         rows = [
             (by_id[r["evidence_id"]], float(r["fused_score"]), r.get("rerank_score")) for r in data.get("ranked", [])
@@ -255,7 +266,9 @@ class RemoteAIRuntime:
     def metadata(self) -> dict[str, Any]:
         resp = self._client.get("/internal/meta", timeout=5.0)
         resp.raise_for_status()
-        return dict(resp.json())
+        data = dict(resp.json())
+        verify_response_identity(data, self.active_generation)
+        return data
 
     def shutdown(self) -> None:
         if self._owns_client:

@@ -26,10 +26,9 @@ from src.vietmedia.perception.video_stream import compute_temporal_coverage
 from src.vietmedia.qa.context_selector import CandidateEvidence
 from src.vietmedia.qa.grounding_context import compute_question_aware_allocation_weights
 from src.vietmedia.qa.query_planner import plan_vietnamese_query
-from src.vietmedia.retrieval.reranker_types import RerankerCandidate
+from src.vietmedia.retrieval.reranker_types import RerankerCandidate, candidate_cache_key
 from src.vietmedia.retrieval.vl_reranker import (
     VLRerankerConfig,
-    _candidate_cache_key,
     build_vl_rerank_messages,
 )
 from src.vietmedia.serving.client import RemoteAIRuntime
@@ -62,8 +61,8 @@ class TestProductionRegressions(unittest.TestCase):
         c1 = RerankerCandidate("e1", "a1", "image", image=im_red, bbox=(0.0, 0.0, 1.0, 1.0))
         c2 = RerankerCandidate("e1", "a1", "image", image=im_blue, bbox=(0.0, 0.0, 1.0, 1.0))
         self.assertNotEqual(
-            _candidate_cache_key("rev1", "inst", "q", c1),
-            _candidate_cache_key("rev1", "inst", "q", c2),
+            candidate_cache_key("rev1", "inst", "q", c1),
+            candidate_cache_key("rev1", "inst", "q", c2),
         )
         v1 = RerankerCandidate(
             "v1", "a2", "video_shot", video_frames=(im_red, im_red), frame_timestamps_ms=(1000, 5000)
@@ -72,8 +71,8 @@ class TestProductionRegressions(unittest.TestCase):
             "v1", "a2", "video_shot", video_frames=(im_blue, im_red), frame_timestamps_ms=(1000, 5000)
         )
         self.assertNotEqual(
-            _candidate_cache_key("rev1", "inst", "q", v1),
-            _candidate_cache_key("rev1", "inst", "q", v2),
+            candidate_cache_key("rev1", "inst", "q", v1),
+            candidate_cache_key("rev1", "inst", "q", v2),
         )
         msgs, _imgs, _vids = build_vl_rerank_messages("khi nào?", v1)
         user_text = " ".join(part.get("text", "") for part in msgs[1]["content"] if part.get("type") == "text")
@@ -91,7 +90,9 @@ class TestProductionRegressions(unittest.TestCase):
         SessionLocal = sessionmaker(bind=engine)
         try:
             with SessionLocal() as db:
-                asset = Asset(workspace_id="w1", kind="image", filename="chart.png", status="READY")
+                asset = Asset(
+                    workspace_id="w1", kind="image", filename="chart.png", status="READY", active_generation="g1"
+                )
                 db.add(asset)
                 db.flush()
                 ver = AssetVersion(
@@ -156,7 +157,12 @@ class TestProductionRegressions(unittest.TestCase):
         self.assertAlmostEqual(top_rk or 0.0, 0.95, places=4)
 
     def test_remote_rerank_forwards_timeout_s(self) -> None:
+        from src.vietmedia.config import ReleaseLock, RuntimePolicy, compute_active_generation
+
+        cfg = ServingSettings(ai_service_token="tok", ai_service_url="http://ai.local", ai_verify_adapter_files=False)
         seen_timeouts: list[Any] = []
+        rp = RuntimePolicy.from_file(cfg.runtime_policy_path) if cfg.runtime_policy_path else None
+        expected_gen = compute_active_generation(ReleaseLock.from_file(cfg.release_lock_path), rp)
 
         def _handler(req: httpx.Request) -> httpx.Response:
             seen_timeouts.append(req.extensions.get("timeout"))
@@ -165,10 +171,10 @@ class TestProductionRegressions(unittest.TestCase):
                 json={
                     "ranked": [{"evidence_id": "e1", "fused_score": 0.8, "rerank_score": 0.8}],
                     "meta": {"rerank_used": True},
+                    "active_generation": expected_gen,
                 },
             )
 
-        cfg = ServingSettings(ai_service_token="tok", ai_service_url="http://ai.local", ai_verify_adapter_files=False)
         client = httpx.Client(base_url="http://ai.local", transport=httpx.MockTransport(_handler))
         rt = RemoteAIRuntime(cfg, http_client=client)
         rt.rerank_candidates(query_vi="q", candidates=[RerankerCandidate("e1", "a1", ocr_text="x")], timeout_s=7.5)

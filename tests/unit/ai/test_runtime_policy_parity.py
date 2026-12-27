@@ -258,7 +258,10 @@ class RuntimePolicyParityTests(unittest.TestCase):
 
         class _StubRT:
             def __init__(self) -> None:
+                from src.vietmedia.config import RuntimePolicy, compute_active_generation
+
                 self.lock_spec = lock
+                self.active_generation = compute_active_generation(lock, RuntimePolicy.from_file(rp_path))
 
             def ready(self):
                 return True, {"status": "ok"}
@@ -351,12 +354,28 @@ class RuntimePolicyParityTests(unittest.TestCase):
                         {
                             "point_id": "pt1",
                             "score": 0.82,
-                            "payload": {"workspace_id": "ws1", "asset_id": "a1", "segment_id": "s1"},
+                            "payload": {
+                                "workspace_id": "ws1",
+                                "asset_id": "a1",
+                                "segment_id": "s1",
+                                "asset_version_id": "v_a1",
+                                "generation": _RT.active_generation,
+                                "kind": "image",
+                                "segment_kind": "image",
+                            },
                         },
                         {
                             "point_id": "pt2",
                             "score": 0.61,
-                            "payload": {"workspace_id": "ws1", "asset_id": "a2", "segment_id": "s2"},
+                            "payload": {
+                                "workspace_id": "ws1",
+                                "asset_id": "a2",
+                                "segment_id": "s2",
+                                "asset_version_id": "v_a2",
+                                "generation": _RT.active_generation,
+                                "kind": "image",
+                                "segment_kind": "image",
+                            },
                         },
                     ]
 

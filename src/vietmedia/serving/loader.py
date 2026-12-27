@@ -76,7 +76,7 @@ def acquire_qa_slot(runtime: Any) -> Qwen3VLAdapter:
             runtime._residency.release("qa_qwen3_vl")
             raise
         load_ms = round((time.perf_counter() - t0) * 1000.0, 2)
-    runtime._last_swap_info = {"model_load_ms": load_ms, "swap_evicted": evicted}
+    runtime._tls.load_info = {"model_load_ms": load_ms, "swap_evicted": evicted}
     return runtime._qa  # type: ignore[no-any-return]
 
 
@@ -96,22 +96,17 @@ def _resolve_rerank_opts(
     return bool(rp_rk.enabled), bool(rp_rk.fallback_on_error), w_rk, w_base
 
 
-def _load_reranker_slot(runtime: Any) -> tuple[Any, float, list[str]]:
+def _load_reranker_slot(runtime: Any, adapter: Qwen3VLRerankerAdapter) -> None:
+    """Reserve VRAM only on a score-cache miss. Evict weights, retaining the bounded CPU score cache."""
     spec = ModelSlotSpec("reranker_vl_2b", "evictable", reranker_slot_vram_mb(runtime.runtime_policy))
-
-    def _evict_rk() -> None:
-        if runtime._reranker is not None:
-            runtime._reranker.unload()
-            runtime._reranker = None
-
-    evicted = runtime._residency.acquire(spec, _evict_rk)
+    evicted = runtime._residency.acquire(spec, adapter.unload)
     t0 = time.perf_counter()
-    rk = runtime.reranker()
-    was_loaded = rk.is_loaded
-    if not was_loaded:
-        rk.load()
-    load_ms = round((time.perf_counter() - t0) * 1000.0, 2) if not was_loaded else 0.0
-    return rk, load_ms, evicted
+    try:
+        adapter.load()
+    except Exception:
+        runtime._residency.release(spec.name)
+        raise
+    runtime._tls.load_info = {"model_load_ms": (time.perf_counter() - t0) * 1000, "swap_evicted": evicted}
 
 
 def run_rerank_with_residency(
@@ -125,18 +120,7 @@ def run_rerank_with_residency(
 ) -> tuple[list[tuple[RerankerCandidate, float, float | None]], str | None, dict[str, Any]]:
     """Acquire reranker VRAM slot (evicting QA on 16 GB T4 if needed) and run reranking."""
     enabled, fb_err, w_rk, w_base = _resolve_rerank_opts(runtime.runtime_policy, rerank_weight, base_weight)
-    if not enabled:
-        return rerank_modality_aware(
-            query_vi,
-            candidates,
-            None,
-            instruction=instruction,
-            rerank_weight=w_rk,
-            base_weight=w_base,
-            fallback_on_error=fb_err,
-        )
-    rk, load_ms, evicted = _load_reranker_slot(runtime)
-    runtime._last_swap_info = {"model_load_ms": load_ms, "swap_evicted": evicted}
+    rk = runtime.reranker() if enabled else None
     return rerank_modality_aware(
         query_vi,
         candidates,
@@ -171,8 +155,9 @@ def effective_budget_s(runtime: Any, timeout_s: float | None, slot_name: str | N
     return hot
 
 
-def build_vl_reranker(settings: ServingConfigProtocol, runtime_policy: RuntimePolicy | None) -> Qwen3VLRerankerAdapter:
+def build_vl_reranker(runtime: Any) -> Qwen3VLRerankerAdapter:
     """Construct lazy Qwen3-VL-Reranker-2B adapter from validated RuntimePolicy."""
+    settings, runtime_policy = runtime.settings, runtime.runtime_policy
     rp_rk = runtime_policy.reranker if runtime_policy is not None else None
     cfg = (
         VLRerankerConfig(
@@ -193,7 +178,7 @@ def build_vl_reranker(settings: ServingConfigProtocol, runtime_policy: RuntimePo
         if rp_rk is not None
         else VLRerankerConfig(device=settings.ai_device)
     )
-    return Qwen3VLRerankerAdapter(cfg)
+    return Qwen3VLRerankerAdapter(cfg, load_on_miss=lambda rk: _load_reranker_slot(runtime, rk))
 
 
 def init_selective_policy(runtime_policy: RuntimePolicy | None) -> SelectiveAnswerPolicy | None:

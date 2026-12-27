@@ -83,7 +83,7 @@ def _append_scale_windows(
                     TemporalProposal(
                         vid,
                         start_ms,
-                        max(start_ms + 500, end_ms),
+                        end_ms,
                         sc,
                         f"{vid}::w_{scale_ms // 1000}s_{w_idx}",
                         "multiscale",
@@ -143,7 +143,7 @@ def generate_multiscale_windows(
     scores_arr = smooth_temporal_scores(np.asarray(frame_scores, dtype=np.float32), kernel_size=smooth_kernel)
     if pts_arr.size == 0 or scores_arr.size != pts_arr.size:
         return []
-    safe_dur = max(int(duration_ms), int(pts_arr[-1]) + 1000)
+    safe_dur = int(duration_ms) if duration_ms > 0 else int(pts_arr[-1]) + 1000
     out: list[TemporalProposal] = []
     for scale_ms in scales_ms:
         if scale_ms > safe_dur * 2 and out:
@@ -218,11 +218,11 @@ def refine_proposal_boundaries(
     if keep.size == 0:
         return proposal
     new_s = max(0, int(pts_arr[keep[0]]) - context_pad_ms)
-    new_e = min(max(duration_ms, new_s + min_span_ms), int(pts_arr[keep[-1]]) + context_pad_ms)
+    new_e = min(duration_ms, int(pts_arr[keep[-1]]) + context_pad_ms)
     if new_e - new_s < min_span_ms:
         center = (new_s + new_e) // 2
         new_s = max(0, center - min_span_ms // 2)
-        new_e = min(max(duration_ms, new_s + min_span_ms), new_s + min_span_ms)
+        new_e = min(duration_ms, new_s + min_span_ms)
     return TemporalProposal(
         proposal.video_id, new_s, new_e, proposal.score, proposal.segment_id, proposal.modality, proposal.keyframe_ms
     )
@@ -245,7 +245,8 @@ def _run_v2_refinement(
         top_k=len(raw_props),
     )
     ratio = float(opts.get("refine_ratio", 0.8))  # type: ignore[arg-type]
-    refined = [refine_proposal_boundaries(p, frame_scores, frame_pts_ms, duration_ms, ratio=ratio) for p in fused]
+    duration = duration_ms if duration_ms > 0 else max((p.end_ms for p in fused), default=0)
+    refined = [refine_proposal_boundaries(p, frame_scores, frame_pts_ms, duration, ratio=ratio) for p in fused]
     return soft_temporal_nms(refined, top_k=top_k), hits
 
 

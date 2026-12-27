@@ -187,7 +187,9 @@ class TestV31QAFixes(unittest.TestCase):
         SessionLocal = sessionmaker(bind=engine)
         try:
             with SessionLocal() as db:
-                a_aud = Asset(workspace_id="w1", kind="audio", filename="talk.wav", status="READY")
+                a_aud = Asset(
+                    workspace_id="w1", kind="audio", filename="talk.wav", status="READY", active_generation="g1"
+                )
                 db.add(a_aud)
                 db.flush()
                 ver = AssetVersion(

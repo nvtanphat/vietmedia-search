@@ -9,6 +9,7 @@ from typing import Any
 from fastapi import HTTPException, status
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
+from sqlalchemy.sql.selectable import ScalarSelect
 
 from apps.api.config import Settings
 from apps.api.db import Asset, AssetVersion, Segment, Workspace
@@ -17,12 +18,21 @@ from apps.api.storage import ObjectStore
 logger = logging.getLogger(__name__)
 
 
-def get_asset_latest_version(db: Session, asset_id: str) -> AssetVersion | None:
-    """Return latest AssetVersion row for an asset."""
-    ver: AssetVersion | None = db.scalar(
-        select(AssetVersion).where(AssetVersion.asset_id == asset_id).order_by(AssetVersion.created_at.desc())
+def latest_version_id(asset_id: Any) -> ScalarSelect[str]:
+    """Resolve ties consistently across preview, search and QA."""
+    return (
+        select(AssetVersion.id)
+        .where(AssetVersion.asset_id == asset_id)
+        .order_by(AssetVersion.created_at.desc(), AssetVersion.id.desc())
+        .correlate_except(AssetVersion)
+        .limit(1)
+        .scalar_subquery()
     )
-    return ver
+
+
+def get_asset_latest_version(db: Session, asset_id: str) -> AssetVersion | None:
+    version: AssetVersion | None = db.scalar(select(AssetVersion).where(AssetVersion.id == latest_version_id(asset_id)))
+    return version
 
 
 def build_intent_response(
@@ -80,19 +90,19 @@ def _serialize_segment_row(store: ObjectStore, seg: Segment) -> dict[str, Any]:
 
 def serialize_asset_detail(db: Session, store: ObjectStore, asset: Asset) -> dict[str, Any]:
     """Serialize asset detail payload including presigned URLs and segments."""
-    ver = db.scalar(
-        select(AssetVersion).where(AssetVersion.asset_id == asset.id).order_by(AssetVersion.created_at.desc())
-    )
+    ver = get_asset_latest_version(db, asset.id)
     segs = (
         list(
             db.scalars(
-                select(Segment).where(Segment.asset_version_id == ver.id).order_by(Segment.start_ms.asc().nulls_first())
+                select(Segment)
+                .where(Segment.asset_version_id == ver.id, Segment.generation == asset.active_generation)
+                .order_by(Segment.start_ms.asc().nulls_first())
             )
         )
         if ver
         else []
     )
-    preview_url = _presign_optional(store, ver.blob_key, asset.id) if (ver and asset.deleted_at is None) else None
+    preview_url = _presign_optional(store, ver.blob_key, asset.id) if ver and not asset.deleted_at else None
     return {
         "id": asset.id,
         "workspace_id": asset.workspace_id,
@@ -100,6 +110,7 @@ def serialize_asset_detail(db: Session, store: ObjectStore, asset: Asset) -> dic
         "filename": asset.filename,
         "status": asset.status,
         "active_generation": asset.active_generation,
+        "asset_version_id": getattr(ver, "id", None),
         "preview_url": preview_url,
         "mime": ver.mime if ver else (mimetypes.guess_type(asset.filename)[0] or "application/octet-stream"),
         "bytes": ver.bytes if ver else 0,

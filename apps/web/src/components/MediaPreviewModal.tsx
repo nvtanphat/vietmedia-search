@@ -52,7 +52,7 @@ export function MediaPreviewModal({ target, onClose }: { target: PreviewModalTar
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-sidebar/60 p-4" onClick={onClose}>
-      <div className="w-full max-w-3xl rounded-lg border border-outline-variant bg-background p-6 space-y-4" onClick={(e) => e.stopPropagation()}>
+      <div role="dialog" aria-modal="true" aria-label={target.title} className="w-full max-w-3xl max-h-[95vh] overflow-y-auto rounded-lg border border-outline-variant bg-background p-6 space-y-4" onClick={(e) => e.stopPropagation()}>
         <div className="flex items-start justify-between gap-3 border-b border-outline-variant pb-3">
           <div className="min-w-0">
             <h3 className="font-headline text-[20px] font-bold text-on-background truncate">

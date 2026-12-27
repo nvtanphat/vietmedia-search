@@ -1,13 +1,14 @@
 "use client";
 
 import { useCallback, useRef, useState } from "react";
+import { matchesSource } from "./evidence";
 import { api } from "@/lib/api";
 import type { PreviewModalTarget } from "@/components/MediaPreviewModal";
-import type { CitationItem, MediaKind } from "@/lib/types";
+import type { CitationItem, MediaEvidence } from "@/lib/types";
 
 async function loadModalDetail(
   activeWs: string,
-  assetId: string,
+  source: MediaEvidence | CitationItem,
   reqId: number,
   reqIdRef: React.MutableRefObject<number>,
   setTarget: React.Dispatch<React.SetStateAction<PreviewModalTarget | null>>,
@@ -19,7 +20,10 @@ async function loadModalDetail(
     return;
   }
   try {
-    const detail = await api.getAsset(activeWs, assetId);
+    const detail = await api.getAsset(activeWs, source.asset_id);
+    if (!matchesSource(detail, source)) {
+      throw new Error("Nguồn đã thay đổi. Hãy tìm lại bằng chứng trong kho hiện tại.");
+    }
     if (reqIdRef.current === reqId) {
       setTarget((prev) => (prev ? { ...prev, loading: false, detail } : null));
     }
@@ -35,34 +39,19 @@ export function useMediaPreviewModal(activeWs: string) {
   const [target, setTarget] = useState<PreviewModalTarget | null>(null);
   const reqIdRef = useRef(0);
 
-  const openAsset = useCallback((opts: {
-    assetId: string;
-    title: string;
-    kind: MediaKind;
-    startMs?: number | null;
-    endMs?: number | null;
-    bbox?: number[] | null;
-    evidenceId?: string;
-  }) => {
-    const nextReq = reqIdRef.current + 1;
-    reqIdRef.current = nextReq;
+  const openAsset = useCallback((item: MediaEvidence | CitationItem) => {
+    const nextReq = ++reqIdRef.current;
     setTarget({
-      title: opts.title, kind: opts.kind, detail: null, loading: true,
-      startMs: opts.startMs, endMs: opts.endMs, bbox: opts.bbox, evidenceId: opts.evidenceId,
+      title: item.filename, kind: item.kind, detail: null, loading: true,
+      startMs: item.start_ms, endMs: item.end_ms, bbox: item.bbox,
+      evidenceId: "evidence_id" in item ? item.evidence_id : undefined,
     });
-    void loadModalDetail(activeWs, opts.assetId, nextReq, reqIdRef, setTarget);
+    void loadModalDetail(activeWs, item, nextReq, reqIdRef, setTarget);
   }, [activeWs]);
-
-  const openCitation = useCallback((c: CitationItem) => {
-    openAsset({
-      assetId: c.asset_id, title: c.filename, kind: c.kind,
-      startMs: c.start_ms, endMs: c.end_ms, bbox: c.bbox, evidenceId: c.evidence_id,
-    });
-  }, [openAsset]);
 
   const close = useCallback(() => {
     reqIdRef.current += 1;
     setTarget(null);
   }, []);
-  return { target, openAsset, openCitation, close };
+  return { target, openAsset, openCitation: openAsset, close };
 }

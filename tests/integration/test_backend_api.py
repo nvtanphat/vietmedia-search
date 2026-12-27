@@ -287,7 +287,7 @@ class TestBackendAPI(unittest.TestCase):
                 )
             )
             db.commit()
-            a1_id, s1_id, blob_key = a1.id, s1.id, v1.blob_key
+            a1_id, s1_id, v1_id, blob_key = a1.id, s1.id, v1.id, v1.blob_key
 
         # First hit is a stale/deleted asset ID; second hit is valid. Rank must be 1, not 2.
         self.qdrant.hits = [
@@ -299,7 +299,15 @@ class TestBackendAPI(unittest.TestCase):
             {
                 "point_id": "live",
                 "score": 0.85,
-                "payload": {"workspace_id": ws, "asset_id": a1_id, "segment_id": s1_id},
+                "payload": {
+                    "workspace_id": ws,
+                    "asset_id": a1_id,
+                    "asset_version_id": v1_id,
+                    "segment_id": s1_id,
+                    "generation": self.runtime.active_generation,
+                    "kind": "image",
+                    "segment_kind": "image",
+                },
             },
         ]
         res = self.client.post(

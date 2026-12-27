@@ -23,7 +23,7 @@ from src.vietmedia.config import ReleaseLock, RuntimePolicy
 from src.vietmedia.perception.audio_clap import translate_acoustic_query_vi_to_en
 from src.vietmedia.perception.video_moments import iter_selected_keyframes, plan_video_hierarchy
 from src.vietmedia.retrieval import CANONICAL_MOMENT_CONFIG, RerankerCandidate
-from src.vietmedia.retrieval.vl_reranker import _candidate_cache_key
+from src.vietmedia.retrieval.reranker_types import candidate_cache_key
 from src.vietmedia.serving.app import create_serving_app
 from src.vietmedia.serving.contracts import ServingSettings
 
@@ -133,7 +133,17 @@ class FinalAuditRegressionTests(unittest.TestCase):
                 return [
                     {
                         "point_id": f"p_{i}",
-                        "payload": {"asset_id": "v1", "segment_id": f"kf_{i}"},
+                        "payload": {
+                            "workspace_id": "w1",
+                            "asset_id": "v1",
+                            "asset_version_id": "ver1",
+                            "generation": "g1",
+                            "segment_id": f"kf_{i}",
+                            "kind": "video",
+                            "segment_kind": "keyframe",
+                            "start_ms": i * 4000,
+                            "end_ms": (i + 1) * 4000,
+                        },
                         "vector": ([1.0, 0.0, 0.0, 0.0] if 10 <= i <= 12 else [0.0, 1.0, 0.0, 0.0]),
                     }
                     for i in range(16)
@@ -149,8 +159,9 @@ class FinalAuditRegressionTests(unittest.TestCase):
             query_vector=qvec,
             top_k=3,
         )
-        self.assertTrue(moments)
-        top = moments[0]
+        self.assertIsNone(moments.reason)
+        self.assertTrue(moments.moments)
+        top = moments.moments[0]
         self.assertEqual(top["segment_id"], "clip_global")
         self.assertIn(top["anchor_segment_id"], {k.id for k in kfs})
         self.assertGreaterEqual(top["start_ms"], 0)
@@ -228,8 +239,8 @@ class FinalAuditRegressionTests(unittest.TestCase):
         c1 = RerankerCandidate("e1", "a1", "image", image=im1)
         c2 = RerankerCandidate("e1", "a1", "image", image=im2)
         self.assertNotEqual(
-            _candidate_cache_key("rev", "inst", "gia vang", c1),
-            _candidate_cache_key("rev", "inst", "gia vang", c2),
+            candidate_cache_key("rev", "inst", "gia vang", c1),
+            candidate_cache_key("rev", "inst", "gia vang", c2),
         )
 
     def test_f12_audio_clap_vi_en_handles_diacritic_free_synonyms_and_oov(self) -> None:

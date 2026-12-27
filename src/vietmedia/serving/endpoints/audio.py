@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import tempfile
+import time
 import wave
 from pathlib import Path
 from typing import Any
@@ -77,7 +78,9 @@ def _ensure_asr_slot(runtime: Any) -> UnifiedASRAdapter:
             backend="transformers",
             device=runtime.settings.ai_device,
         )
+        t0 = time.perf_counter()
         ad.load()
+        runtime._tls.load_info = {"model_load_ms": (time.perf_counter() - t0) * 1000}
         runtime._asr = ad
     return runtime._asr  # type: ignore[no-any-return]
 
@@ -96,7 +99,9 @@ def _ensure_clap_slot(runtime: Any) -> ClapAudioEncoder:
     runtime._residency.acquire(spec, _evict)
     if getattr(runtime, "_clap", None) is None:
         enc = ClapAudioEncoder(device=runtime.settings.ai_device)
+        t0 = time.perf_counter()
         enc.load()
+        runtime._tls.load_info = {"model_load_ms": (time.perf_counter() - t0) * 1000}
         runtime._clap = enc
     return runtime._clap  # type: ignore[no-any-return]
 
@@ -233,7 +238,7 @@ def register_audio_routes(app: FastAPI, auth_dep: Any, call_bounded: Any) -> Non
                 )
 
         out: dict[str, Any] = _call_audio_op(_run, call_bounded)
-        return out
+        return {**out, "active_generation": app.state.runtime.active_generation}
 
     @app.post("/internal/audio/embed", dependencies=[Depends(auth_dep)])
     def audio_embed(body: InternalAudioEmbedRequest) -> dict[str, Any]:
@@ -243,7 +248,7 @@ def register_audio_routes(app: FastAPI, auth_dep: Any, call_bounded: Any) -> Non
                 return embed_audio_with_residency(app.state.runtime, ap, window_s=body.window_s, stride_s=body.stride_s)
 
         out: dict[str, Any] = _call_audio_op(_run, call_bounded)
-        return out
+        return {**out, "active_generation": app.state.runtime.active_generation}
 
     @app.post("/internal/audio/embed-text", dependencies=[Depends(auth_dep)])
     def audio_embed_text(body: InternalAudioTextRequest) -> dict[str, Any]:

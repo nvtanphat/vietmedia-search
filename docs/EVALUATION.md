@@ -186,25 +186,37 @@ Fresh paired bootstrap `95% CI` (`n_boot=5,000, seed=42`, `BAL - FC`):
 
 ### 5. Final Audit T4 Stress & In-VM Browser E2E (`S20`)
 
-All runs below executed on **Colab Pro Tesla T4 (`14,912.7 MB` VRAM, `12,975 MB` CPU RAM, `0B` swap)** (`1.52 CU`, `180.21 → 178.69 CU`, `Active assignments: 0`; cumulative project spend `15.41 CU`).
+All runs below executed on **Colab Pro Tesla T4 (`14,912.7 MB` VRAM, `12,975 MB` CPU RAM, `0B` swap)** (`1.52 CU`, `180.21 → 178.69 CU`; followed by a final `2.46 CU` post-fix sprint `178.69 → 176.23 CU`, `Active assignments: 0`; cumulative project spend `17.87 CU`).
 
+- **Post-fix selective T4 regression (`selective_regression_t4.json`, SHA-256 `57c202ea4ed95c1c16c08d81c75d9bbf30e9abd69165a9cbf67166780e0ab7d9`):**
+  - Verified adapters (`FULL_J2` `f376a3bc...`, `Balanced_warm_pilot` `652d6d5b...`), `active_generation="g_df68af39992aaa4d"`, `duration_clamp_ok=true`.
+  - Live `Qwen3-VL-Reranker-2B` reordered `"vid::hanoi"` to top-1 (`0.516406`, raw `0.645508`) over `"vid::bay"` (`0.453711`, raw `0.317139`, `model_load_ms=23,574.94`, `rerank_ms=1,859.98`).
+  - Live `Qwen3-VL-8B` answered `"17,6"` (`mean_logprob=-0.002176`, `model_load_ms=79,435.78`); repeated `2B` rerank hit cache in **`36.76 ms`** (`cache_hits=2`, `scored_count=0`) while preserving `qa_qwen3_vl` residency (`qa_8b_still_resident=true`, peak VRAM `7,108.0 MB`).
+- **Full Native Stack E2E with EasyOCR Enabled (`native_e2e_and_recordings.json`, SHA-256 `9a14b2aabfeb2630d7cf10b6a8f1ac8b21fe9e6bf4aa33ed7604448726ed4778`):**
+  - Stack: `PostgreSQL 16 + Redis + Qdrant v1.12.4 + moto S3 server` *(MinIO binary URL returned HTTP 404)* `+ Celery (VMS_ENABLE_OCR=true) + FastAPI + ai-service (GPU) + Next.js 15.5.12` on `127.0.0.1` (`g_df68af39992aaa4d`).
+  - Curated public-license workspace (`12/12` READY assets: `6` CC0 photos, `2` tourism infographics `6` OCR segments each, `1` 40.04 s 3-scene video `28` segments, `3` FLEURS/ESC-10 audio files `4/4/1` segments).
+  - Real API path: temporal video moment search `"đường phố xe máy Hà Nội"` localized `[15500, 28500] ms` (`score=0.719531`, `modality="hybrid_moment"`, `reranked=true`); live `latency_breakdown_ms` reported (`retrieval=399.94`, `rerank=509.96`, `media_load=58.78`, `qa_inference=4,345.80`, `selective_verify=3,562.21`, `model_load=101,832.54`, `total=110,888.97 ms`).
+  - Headless Chromium `1920×1080` Playwright UI verification: multi-segment selection (`multi_segment_badge=true`, count `2`), search cancel (`AbortController` + `"Hủy tìm"`, `search_cancel_ok=true`), degraded banner (`degraded_banner_ok=true`), `/upload` (`ui_upload_ready=true`), and 4 real-UI GIF recordings (`docs/assets/demo/{overview,image-retrieval,temporal-retrieval,grounded-qa}.gif`).
 - **Live GPU component validation (`audit_gpu_validation.json`):**
   - Streaming `45s` 4fps MP4: `planned=25, yielded=25, max_batch_len=12, coverage_ratio=1.0, tracemalloc_peak_mb=2.95, all_plan_images_none=true`.
   - Video rerank (`Qwen3-VL-Reranker-2B`): `score=[0.501465], load_ms=19,781.7, latency_ms=2,990.82` (non-fatal `transformers 5.24.1` `video_metadata` fps warning).
   - Coarse-to-fine moments (`FULL_J2` embeddings, only `kf_0` in `dense_hits`): localized `[27500, 36500] ms`, `segment_id="clip_g"`, `anchor_segment_id="kf_8"`, `qa_bounds_accepted=[27500, 36500, null]`.
   - Diacritic-normalized CLAP VI→EN mapping (`dim=512, norm=1.0`): `"tiếng chó sủa" → "dog barking"`, `"cho dang sua ngoai san" → "dog barking"`, `"tieng mua roi" → "rain falling"`, `"em be khoc" → "crying baby"`, OOV `"tiếng đàn bầu cổ"` preserved.
-- **10-cycle multi-residency stress test (`audit_stress_900s.json`, after `device_map` + `malloc_trim(0)` fix):**
-  - **`duration_s=1,390.86`**, **`cycles=10/10`**, **`100/100` requests OK (`0` failed, `0` timeout)**, **overload burst (`12` concurrent, `c=1, q=4`): `5` OK, `7` rejected `429`, `0` other**. *(Note: audio residency cycle used a synthetic 5 s 440 Hz WAV; real `FLEURS vi_vn` & `ESC-50` benchmarks remain `S07–S09`/`S13–S14`.)*
-  - **`VmRSS`:** `3,013.9` (C1) → `3,053.6` (C2 warmup) → `3,119.4 MB` (C10) (**`+2.15%`**, peak HWM `8,490.6 MB`, `9,146.2 MB` host RAM free) vs pre-fix OOM kill in cycle 3 (`7,798.7 → 9,258.1 MB`).
-  - **VRAM reserved:** flat **`9,256.0 / 14,912.7 MB` (`62.07%`, `0.0%` drift)**, post-shutdown **`22.0 MB` (`99.76%` freed)**.
-  - **Latency P95 (ms):** `search_warm=99.36` (`n=19`), `rerank_cold_swap=11,994.46`, `rerank_warm=539.74`, `qa_img_cold_swap=91,324.14`, `qa_img_warm=8,118.62`, `qa_vid_warm=4,732.79`, `qa_aud_warm=7,346.45`, `asr=9,625.96`, `clap=4,114.26` (`10/10` `qa_img_cold_swap` exceeded `60 s` total deadline and succeeded via `ai_model_load_timeout_s=180`).
+- **10-cycle multi-residency stress test (`audit_stress_900s.json`, post cache-before-load + `device_map` + `malloc_trim(0)` fix):**
+  - **`duration_s=1,563.07`**, **`cycles=10/10`**, **`110/110` requests OK (`0` failed, `0` timeout)**, **overload burst (`12` concurrent, `c=1, q=4`): `5` OK, `7` rejected `429`, `0` other**. *(Note: audio residency cycles used curated FLEURS/ESC-10 WAV media.)*
+  - **`VmRSS`:** `3,070.7` (C1) → `3,103.2` (C2 warmup) → `3,108.5 MB` (C10) (**`+0.17%`**, peak HWM `8,329.3 MB`, `9,023.9 MB` host RAM free) vs pre-fix OOM kill in cycle 3 (`7,798.7 → 9,258.1 MB`).
+  - **VRAM reserved:** flat **`9,206.0 / 14,912.7 MB` (`61.73%`, `0.0%` drift)**, post-shutdown **`22.0 MB` (`99.76%` freed)**.
+  - **Latency P95 (ms):** `search_warm=99.45` (`n=19`), `rerank_cold_swap=23,521.76`, `rerank_cache_8b_resident=35.17` (`n=10`, hits `2B` cache without evicting `8B`; earlier warm unswapped `rerank_warm` P95 `539.74 ms`), `qa_img_cold_swap=95,548.24`, `qa_img_warm=2,311.46`, `qa_vid_warm=4,813.85`, `qa_aud_warm=7,802.31`, `asr=13,511.15`, `clap=6,386.62` (`10/10` `qa_img_cold_swap` exceeded `60 s` total deadline and succeeded via `ai_model_load_timeout_s=180`).
 - **S20 In-VM Live GPU Browser E2E (`s20_browser_e2e.json`, strictly `127.0.0.1`, zero public tunnel):**
   - Stack: Next.js `15.5.12` + FastAPI + `RemoteAIRuntime` + `ai-service` (mandatory `VMS_AI_SERVICE_TOKEN`, `VMS_ENVIRONMENT=production`) + **SQLite + local-path Qdrant + local disk blob store (`enable_ocr=false`)** — explicitly distinct from **Live Docker Compose GPU E2E (`NOT_EVALUATED`)**.
-  - Results (`console_errors=[]`): `login=ok`, `search("giá vàng") → 39.jpg top-1`, `POST /v1/qa` (`QA-C0`, `"Giá vàng lúc 9h30 ngày 15/9/2023 là bao nhiêu?"`) → **`status="answered"`, `"68,6 triệu đồng/lượng"`, `108,567.22 ms` cold swap**, `citation[0]` (`segment_id`, `asset_version_id`, `media_type="image_region"`, `bbox=[0.15, 0.15, 0.85, 0.85]`), `/qa` history persisted under `S20 Demo`, `/upload` & `/library` HTTP `200`. (`latency_breakdown` field returned `null` in JSON; minor discrepancy noted.)
+  - Results (`console_errors=[]`): `login=ok`, `search("giá vàng") → 39.jpg top-1`, `POST /v1/qa` (`QA-C0`, `"Giá vàng lúc 9h30 ngày 15/9/2023 là bao nhiêu?"`) → **`status="answered"`, `"68,6 triệu đồng/lượng"`, `108,567.22 ms` cold swap**, `citation[0]` (`segment_id`, `asset_version_id`, `media_type="image_region"`, `bbox=[0.15, 0.15, 0.85, 0.85]`), `/qa` history persisted under `S20 Demo`, `/upload` & `/library` HTTP `200`. (`latency_breakdown` field returned `null` in JSON; later verified live in `native_e2e_and_recordings.json`.)
 - **SHA-256 of Final Audit Artifacts:**
-  - `audit_stress_900s.json`: `98ee449c4b8166fe609ce468bd8309817535b9e45f3e5fb1db6d1338abe28063`
+  - `selective_regression_t4.json`: `57c202ea4ed95c1c16c08d81c75d9bbf30e9abd69165a9cbf67166780e0ab7d9`
+  - `native_e2e_and_recordings.json`: `9a14b2aabfeb2630d7cf10b6a8f1ac8b21fe9e6bf4aa33ed7604448726ed4778`
+  - `audit_stress_900s.json` (`1,563.07 s` final run): `e0b795054fb5a171a8a93920a62d78a2c7b92d21a7f27cf724afd550385d0c64`
   - `audit_gpu_validation.json`: `926afc7f0f03099c48e9257f3bd5f068c9c821937f29949752e9f30e98f0fa73`
   - `s20_browser_e2e.json`: `75b67ec59312abe11f91dc41704ece145b967c46ad1ad6cc2c8f5af4f9bda73a`
-  - `s20_search.png`: `08c03d19e2ccf1d34b51e4def151c0bfbba70b1c805f626c4cbf08330db298a5`
-  - `s20_qa_citation.png`: `b4f812539270abd1056e3f9571ea51ae007baf89a8f96e3d57c822520a6ddcda`
-  - `s20_history.png`: `0f03320c44ef75129abe31d8ebef298c7239d67e2c19d4714fcf0c45509eef35`
+  - `overview.gif`: `fbd3681cc5e2fab02e0e63ad08428d8add337bf95082252ab564ab833b115aec`
+  - `image-retrieval.gif`: `b9af6bc0d83bb8ae973d8485a82b4abd4d33eeb7266831dbfc103daf330e6cd7`
+  - `temporal-retrieval.gif`: `f9b6ee6b2f73c66c104df51a6c6f4c5c1ae329e6c7888cee4dc87d5fd6d75deb`
+  - `grounded-qa.gif`: `c8e30ef9fc3fea818f5c8ddea97672450aac5b4a5e3a69f1b828e0a5fd5d9db1`

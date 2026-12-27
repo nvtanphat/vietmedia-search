@@ -13,6 +13,7 @@ from src.vietmedia.qa import (
     build_grounded_qa_prompt,
     wrap_direct_answer_as_grounded_response,
 )
+from src.vietmedia.serving.endpoints.timing import record_timing
 from src.vietmedia.serving.scheduler import (
     DeadlineScheduler,
     InferenceQueueFullError,
@@ -61,6 +62,12 @@ def hit_timing(lane: str, outcome: str) -> dict[str, Any]:
 T = TypeVar("T")
 
 
+def _invoke_measured(runtime: Any, fn: Callable[[], T]) -> tuple[T, dict[str, Any]]:
+    """Collect load metadata on the scheduler worker that actually executes this call."""
+    runtime._tls.load_info = {}
+    return fn(), runtime._tls.load_info
+
+
 def run_bounded(
     runtime: Any,
     fn: Callable[[], T],
@@ -78,8 +85,8 @@ def run_bounded(
     runtime._tls.last_timing = None
     t0 = offered_at if offered_at is not None else time.monotonic()
     try:
-        res, timing = runtime._scheduler.submit(
-            lambda _ev: fn(),
+        (res, load_info), timing = runtime._scheduler.submit(
+            lambda _ev: _invoke_measured(runtime, fn),
             lane=lane,
             cost_spec=cost_spec,
             timeout_s=budget,
@@ -87,10 +94,10 @@ def run_bounded(
             offered_at=offered_at,
             observe_cost=observe_cost,
         )
-        load_info = getattr(runtime, "_last_swap_info", None)
-        if load_info:
-            timing = {**timing, **load_info}
-            runtime._last_swap_info = None
+        timing.update(load_info)
+        if getattr(cost_spec, "task_kind", None) == "rerank_multimodal":
+            timing["rerank_ms"] = max(0.0, timing["exec_ms"] - timing.get("model_load_ms", 0.0))
+        record_timing(timing)
         runtime._tls.last_timing = timing
         typed_res: T = res
         return typed_res

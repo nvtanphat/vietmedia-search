@@ -3,32 +3,23 @@
 import { createContext, useCallback, useContext, useEffect, useState } from "react";
 import { api } from "@/lib/api";
 import { clearStoredSession, getStoredToken, getStoredWorkspaceId, setStoredWorkspaceId } from "@/lib/storage";
-import type { MediaKind, UserProfile, Workspace } from "@/lib/types";
-
-export interface SelectedMediaItem {
-  asset_id: string;
-  segment_id?: string | null;
-  filename: string;
-  kind: MediaKind;
-  thumbnail_url: string | null;
-  start_ms?: number | null;
-  end_ms?: number | null;
-  bbox?: number[] | null;
-}
+import { evidenceKey, toggleEvidence } from "./evidence";
+import type { MediaEvidence, UserProfile, Workspace } from "@/lib/types";
 
 interface SessionContextValue {
   health: "checking" | "ready" | "offline";
   user: UserProfile | null;
   workspaces: Workspace[];
   activeWs: string;
-  selectedMedia: SelectedMediaItem[];
+  selectedMedia: MediaEvidence[];
   setAuthSession: (u: UserProfile, wss: Workspace[], wsId: string) => void;
   changeWorkspace: (id: string) => void;
   logout: () => void;
   openAuth: () => void;
-  toggleSelectedMedia: (item: SelectedMediaItem) => void;
+  toggleSelectedMedia: (item: MediaEvidence) => void;
   removeSelectedMedia: (assetId: string) => void;
   clearSelectedMedia: () => void;
+  addSelectedMedia: (items: MediaEvidence[]) => void;
 }
 
 const SessionContext = createContext<SessionContextValue | null>(null);
@@ -40,17 +31,24 @@ export function useSession(): SessionContextValue {
 }
 
 function useSelectionState() {
-  const [selectedMedia, setSelectedMedia] = useState<SelectedMediaItem[]>([]);
-  const toggleSelectedMedia = useCallback((item: SelectedMediaItem) => {
-    setSelectedMedia((prev) =>
-      prev.some((m) => m.asset_id === item.asset_id) ? prev.filter((m) => m.asset_id !== item.asset_id) : [...prev, item],
-    );
+  const [selectedMedia, setSelectedMedia] = useState<MediaEvidence[]>([]);
+  const toggleSelectedMedia = useCallback((item: MediaEvidence) => {
+    setSelectedMedia((prev) => toggleEvidence(prev, item));
   }, []);
   const removeSelectedMedia = useCallback((assetId: string) => {
     setSelectedMedia((prev) => prev.filter((m) => m.asset_id !== assetId));
   }, []);
+  const addSelectedMedia = useCallback((items: MediaEvidence[]) => {
+    setSelectedMedia((prev) => {
+      const unique = new Map(prev.map((m) => [evidenceKey(m), m]));
+      for (const item of items) {
+        if (!unique.has(evidenceKey(item))) unique.set(evidenceKey(item), item);
+      }
+      return Array.from(unique.values());
+    });
+  }, []);
   const clearSelectedMedia = useCallback(() => setSelectedMedia([]), []);
-  return { selectedMedia, toggleSelectedMedia, removeSelectedMedia, clearSelectedMedia };
+  return { selectedMedia, addSelectedMedia, toggleSelectedMedia, removeSelectedMedia, clearSelectedMedia };
 }
 
 function useAuthLifecycle() {

@@ -15,18 +15,27 @@ class QATimings:
 
     started_at: float
     retrieval_ms: float = 0.0
+    rerank_ms: float = 0.0
     media_load_ms: float = 0.0
     qa_inference_ms: float = 0.0
     selective_verify_ms: float = 0.0
     queue_wait_ms: float = 0.0
     model_load_ms: float = 0.0
 
+    def record_retrieval(self, started: float, measured: dict[str, float]) -> None:
+        self.queue_wait_ms = measured.get("queue_wait_ms", 0.0)
+        self.model_load_ms = measured.get("model_load_ms", 0.0)
+        self.rerank_ms = measured.get("rerank_ms", 0.0)
+        elapsed = (time.perf_counter() - started) * 1000
+        self.retrieval_ms = max(0.0, elapsed - self.queue_wait_ms - self.model_load_ms - self.rerank_ms)
+
     def as_breakdown(self) -> tuple[float, dict[str, float]]:
-        wall_ms = (time.perf_counter() - self.started_at) * 1000.0
-        summed = self.retrieval_ms + self.media_load_ms + self.qa_inference_ms + self.selective_verify_ms
-        total_ms = round(max(wall_ms, summed), 2)
+        wall_ms = (time.perf_counter() - self.started_at) * 1000
+        stages = self.retrieval_ms + self.media_load_ms + self.qa_inference_ms + self.selective_verify_ms
+        total_ms = round(max(wall_ms, stages + self.rerank_ms + self.model_load_ms + self.queue_wait_ms), 2)
         return total_ms, {
             "retrieval_ms": round(self.retrieval_ms, 2),
+            "rerank_ms": round(self.rerank_ms, 2),
             "media_load_ms": round(self.media_load_ms, 2),
             "qa_inference_ms": round(self.qa_inference_ms, 2),
             "selective_verify_ms": round(self.selective_verify_ms, 2),

@@ -8,7 +8,8 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from apps.api.db import Artifact, Asset, AssetVersion, Segment
+from apps.api.db import Artifact, Asset, Segment
+from apps.api.services.search_pipeline.provenance import live_segments
 from src.vietmedia.qa import build_ocr_bm25_index
 from src.vietmedia.retrieval import (
     VietnameseBM25Index,
@@ -23,17 +24,7 @@ VALID_TARGET_KINDS = ("image", "video", "audio")
 def _load_lexical_rows(
     db: Session, workspace_id: str, generation: str, target_kind: str | None, lexical_only_ocr: bool
 ) -> tuple[list[tuple[Asset, Segment]], dict[str, list[tuple[str, str]]]]:
-    q_assets = (
-        select(Asset, Segment)
-        .join(AssetVersion, AssetVersion.asset_id == Asset.id)
-        .join(Segment, Segment.asset_version_id == AssetVersion.id)
-        .where(
-            Asset.workspace_id == workspace_id,
-            Asset.deleted_at.is_(None),
-            Asset.status == "READY",
-            Segment.generation == generation,
-        )
-    )
+    q_assets = live_segments(workspace_id, generation)
     if target_kind in VALID_TARGET_KINDS:
         q_assets = q_assets.where(Asset.kind == target_kind)
     rows = list(db.execute(q_assets).all())
@@ -237,6 +228,7 @@ def build_search_response(
     bm25_ranked: list[tuple[str, float]],
     total_ms: float,
     retrieval_ms: float,
+    rerank_ms: float = 0.0,
 ) -> dict[str, Any]:
     """Assemble final search API response payload."""
     bm25_top1 = round(float(bm25_ranked[0][1]), 4) if bm25_ranked else 0.0
@@ -249,5 +241,5 @@ def build_search_response(
         "lexical_sources": sorted(lexical_sources),
         "results": results,
         "retrieval_signals": {**summarize_visual_signals(dense_hits), "bm25_top1": bm25_top1},
-        "latency_ms": {"total": round(total_ms, 2), "retrieval": round(retrieval_ms, 2), "rerank": 0.0},
+        "latency_ms": {"total": round(total_ms, 2), "retrieval": round(retrieval_ms, 2), "rerank": round(rerank_ms, 2)},
     }

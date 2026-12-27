@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef } from "react";
+import { useMediaInterval } from "@/lib/use-media-interval";
 import { Play } from "lucide-react";
 import { formatMs } from "@/lib/hash";
 
@@ -53,25 +53,7 @@ function TimestampBar(p: { startMs: number; endMs?: number | null; durationMs?: 
 }
 
 export function VideoPlayer({ src, startMs, endMs, durationMs }: VideoPlayerProps) {
-  const ref = useRef<HTMLVideoElement | null>(null);
-
-  useEffect(() => {
-    const el = ref.current;
-    if (!el || startMs === null || startMs === undefined) return;
-    const seek = () => { el.currentTime = startMs / 1000; };
-    if (el.readyState >= 1) {
-      seek();
-      return;
-    }
-    el.addEventListener("loadedmetadata", seek, { once: true });
-    return () => el.removeEventListener("loadedmetadata", seek);
-  }, [src, startMs]);
-
-  const seekMs = (ms: number) => {
-    if (!ref.current) return;
-    ref.current.currentTime = ms / 1000;
-    ref.current.play().catch(() => undefined);
-  };
+  const { ref, seekMs, error } = useMediaInterval<HTMLVideoElement>(src, startMs, endMs);
 
   return (
     <div className="rounded-xl overflow-hidden bg-black border border-canvas-300">
@@ -79,6 +61,7 @@ export function VideoPlayer({ src, startMs, endMs, durationMs }: VideoPlayerProp
       {startMs !== null && startMs !== undefined && (
         <TimestampBar startMs={startMs} endMs={endMs} durationMs={durationMs} onReplay={() => seekMs(startMs)} onSeek={seekMs} />
       )}
+      {error && <p role="alert" className="text-xs text-error">{error}</p>}
     </div>
   );
 }

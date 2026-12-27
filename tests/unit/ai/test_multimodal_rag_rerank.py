@@ -332,10 +332,17 @@ class TestV32PlannerSelectorAndCRAG(unittest.TestCase):
         from src.vietmedia.serving.client import RemoteAIRuntime
         from src.vietmedia.serving.runtime import ServingSettings
 
+        cfg = ServingSettings(ai_service_token="tok", ai_service_url="http://ai.local", ai_verify_adapter_files=False)
+
         class _FakeRT:
             def __init__(self) -> None:
-                self.lock_spec = ReleaseLock.from_file(Path("configs/releases/release_lock.json"))
-                self.runtime_policy = None
+                from src.vietmedia.config import RuntimePolicy, compute_active_generation
+
+                self.lock_spec = ReleaseLock.from_file(cfg.release_lock_path)
+                self.runtime_policy = (
+                    RuntimePolicy.from_file(cfg.runtime_policy_path) if cfg.runtime_policy_path else None
+                )
+                self.active_generation = compute_active_generation(self.lock_spec, self.runtime_policy)
 
             def rerank_candidates(self, **kw: Any) -> Any:
                 if fail:
@@ -346,7 +353,6 @@ class TestV32PlannerSelectorAndCRAG(unittest.TestCase):
             def ready(self) -> Any:
                 return True, {"status": "ok"}
 
-        cfg = ServingSettings(ai_service_token="tok", ai_service_url="http://ai.local", ai_verify_adapter_files=False)
         tc = TestClient(create_serving_app(cfg, runtime=_FakeRT()))
 
         def _dispatch(req: httpx.Request) -> httpx.Response:

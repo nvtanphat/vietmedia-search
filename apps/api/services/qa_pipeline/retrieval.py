@@ -8,8 +8,10 @@ from sqlalchemy.orm import Session
 
 from apps.api.db import Asset
 from apps.api.services.qa_evidence import _resolve_exact_segment_and_version
+from apps.api.services.qa_pipeline.media_loaders import resolve_hit_or_seg_bounds
 from apps.api.services.qa_pipeline.rag_orchestrator import rerank_and_select_hits
 from apps.api.services.search import compute_visual_retrieval_signals, execute_search, execute_union_search
+from apps.api.services.search_pipeline.provenance import EvidenceKey, evidence_key
 from apps.api.storage import ObjectStore, QdrantStore
 from src.vietmedia.config import RetrievalPolicyConfig
 from src.vietmedia.qa import plan_vietnamese_query, select_evidence_adaptive
@@ -45,23 +47,17 @@ def _resolve_live_entries(
 ) -> list[tuple[Asset, dict[str, Any] | None]]:
     """Resolve non-deleted workspace entries preserving distinct (asset_id, segment_id) evidence units."""
     entries: list[tuple[Asset, dict[str, Any] | None]] = []
-    seen: set[tuple[str, str]] = set()
+    seen: set[EvidenceKey] = set()
     for hit in hits:
         aid = str(hit.get("asset_id") or "")
-        sid = str(hit.get("segment_id") or "")
-        if not aid or (aid, sid) in seen:
+        key = evidence_key(hit)
+        if not aid or key in seen:
             continue
         asset = db.get(Asset, aid)
         if asset is not None and asset.workspace_id == workspace_id and asset.deleted_at is None:
             entries.append((asset, hit))
-            seen.add((aid, sid))
+            seen.add(key)
     return entries
-
-
-def _seg_fallback_bounds(seg: Any) -> tuple[Any, Any, Any]:
-    if seg is None:
-        return None, None, None
-    return seg.start_ms, seg.end_ms, (list(seg.bbox_json) if seg.bbox_json else None)
 
 
 def _build_selected_hit(db: Session, generation: str, asset: Asset, hm: dict[str, Any] | None) -> dict[str, Any] | None:
@@ -70,14 +66,14 @@ def _build_selected_hit(db: Session, generation: str, asset: Asset, hm: dict[str
     ver, seg = _resolve_exact_segment_and_version(db, asset, generation, pref)
     if ver is None:
         return None
-    s_ms, e_ms, s_bbox = _seg_fallback_bounds(seg)
+    s_ms, e_ms, s_bbox = resolve_hit_or_seg_bounds(seg, meta)
     return {
         "asset_id": asset.id,
         "kind": asset.kind,
         "segment_id": seg.id if seg is not None else "",
-        "start_ms": s_ms if meta.get("start_ms") is None else meta.get("start_ms"),
-        "end_ms": e_ms if meta.get("end_ms") is None else meta.get("end_ms"),
-        "bbox": meta.get("bbox") or s_bbox,
+        "start_ms": s_ms,
+        "end_ms": e_ms,
+        "bbox": s_bbox,
         "ranking_score": 0.5,
     }
 

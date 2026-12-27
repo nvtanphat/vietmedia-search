@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+from math import isfinite
+
 import numpy as np
 
 from src.vietmedia.retrieval.fusion import fuse_multimodal_rankings
+from src.vietmedia.retrieval.reranker_types import RerankerCandidate
 from src.vietmedia.retrieval.temporal import TemporalProposal, temporal_iou
 
 
@@ -121,3 +125,14 @@ def compute_oracle_proposal_recall(
         return {"best_iou": 0.0, **{f"oracle_R@{t}": 0.0 for t in iou_thresholds}}
     best_iou = max(temporal_iou(p.start_ms, p.end_ms, gs, ge) for p in proposals for gs, ge in gt_intervals_ms)
     return {"best_iou": round(best_iou, 6), **{f"oracle_R@{t}": float(best_iou >= t) for t in iou_thresholds}}
+
+
+def apply_moment_ranking(
+    proposals: list[TemporalProposal], ranked: list[tuple[RerankerCandidate, float, float | None]]
+) -> list[TemporalProposal]:
+    """Preserve the model's tie order and fused scores only for a complete scored shortlist."""
+    by_id = {p.segment_id: p for p in proposals}
+    scored = {c.evidence_id for c, f, r in ranked if r is not None and isfinite(r) and isfinite(f)}
+    if len(ranked) != len(proposals) or len(scored) != len(proposals) or scored != by_id.keys():
+        raise RuntimeError("reranker_unavailable:incomplete_moment_scores")
+    return [replace(by_id[c.evidence_id], score=float(f)) for c, f, _ in ranked]

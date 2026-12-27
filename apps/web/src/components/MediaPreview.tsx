@@ -19,9 +19,9 @@ function ImageWithBbox({ src, alt, bbox, maxHeightClass }: { src: string; alt: s
   const valid = Array.isArray(bbox) && bbox.length === 4 && bbox[2] > bbox[0] && bbox[3] > bbox[1];
   return (
     <div className="relative flex justify-center rounded-lg overflow-hidden bg-surface-container border border-outline-variant">
-      <div className="relative inline-block">
+      <div className="relative w-fit max-w-full">
         {/* eslint-disable-next-line @next/next/no-img-element */}
-        <img src={src} alt={alt} className={`w-full ${maxHeightClass} object-contain block`} />
+        <img src={src} alt={alt} className={`w-auto h-auto max-w-full ${maxHeightClass} block`} />
         {valid && (
           <div
             aria-label="Vùng bằng chứng"

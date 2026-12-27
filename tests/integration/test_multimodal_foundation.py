@@ -363,16 +363,24 @@ class TestV3Foundation(unittest.TestCase):
                 )
             )
             db.commit()
-            aid, s_win_id, s_low_id = a.id, s_win.id, s_low.id
+            aid, vid, s_win_id, s_low_id = a.id, v.id, s_win.id, s_low.id
 
         qdrant = _BatchFakeQdrant()
+        common = {
+            "workspace_id": "w1",
+            "asset_id": aid,
+            "asset_version_id": vid,
+            "generation": "g_v3_test",
+            "kind": "image",
+            "segment_kind": "image_region",
+        }
         qdrant.points["p_win"] = {
             "point_id": "p_win",
-            "payload": {"workspace_id": "w1", "asset_id": aid, "segment_id": s_win_id, "kind": "image", "score": 0.95},
+            "payload": {**common, "segment_id": s_win_id, "score": 0.95},
         }
         qdrant.points["p_low"] = {
             "point_id": "p_low",
-            "payload": {"workspace_id": "w1", "asset_id": aid, "segment_id": s_low_id, "kind": "image", "score": 0.30},
+            "payload": {**common, "segment_id": s_low_id, "score": 0.30},
         }
         store = SimpleNamespace(
             presign_get=lambda k: f"https://minio/{k}",

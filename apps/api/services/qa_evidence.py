@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 logger = logging.getLogger(__name__)
 
 from apps.api.db import Asset, AssetVersion, Segment
+from apps.api.services.asset_views import get_asset_latest_version
 from apps.api.services.qa_pipeline.media_loaders import (
     crop_region_if_present,
     load_segment_multimodal_texts,
@@ -48,29 +49,22 @@ def _resolve_exact_segment_and_version(
     db: Session, asset: Asset, generation: str, preferred_segment_id: str | None
 ) -> tuple[AssetVersion | None, Segment | None]:
     """Fail closed when preferred_segment_id is invalid instead of substituting unrelated evidence."""
+    ver = get_asset_latest_version(db, asset.id)
+    if ver is None or asset.active_generation != generation or asset.status != "READY" or asset.deleted_at is not None:
+        return None, None
     if preferred_segment_id:
-        seg = db.scalar(select(Segment).where(Segment.id == preferred_segment_id, Segment.generation == generation))
-        ver = db.get(AssetVersion, seg.asset_version_id) if seg is not None else None
-        if seg is not None and ver is not None and ver.asset_id == asset.id:
-            return ver, seg
-        return None, None
-    ver = db.scalar(
-        select(AssetVersion).where(AssetVersion.asset_id == asset.id).order_by(AssetVersion.created_at.desc())
-    )
-    if ver is None:
-        return None, None
+        seg = db.scalar(
+            select(Segment).where(
+                Segment.id == preferred_segment_id, Segment.asset_version_id == ver.id, Segment.generation == generation
+            )
+        )
+        return (ver, seg) if seg is not None else (None, None)
     seg = db.scalar(
         select(Segment).where(
             Segment.asset_version_id == ver.id, Segment.generation == generation, Segment.unit_key == "global"
         )
     )
-    if seg is None:
-        seg = db.scalar(
-            select(Segment)
-            .where(Segment.asset_version_id == ver.id, Segment.generation == generation)
-            .order_by(Segment.start_ms.asc().nulls_first(), Segment.id.asc())
-        )
-    return ver, seg
+    return (ver, seg) if seg else (None, None)
 
 
 def _pack_evidence_entry(
@@ -85,7 +79,6 @@ def _pack_evidence_entry(
     texts: tuple[str | None, str | None, tuple[str, ...]],
 ) -> tuple[EvidenceItem, dict[str, Any]]:
     bbox_tuple = (bbox[0], bbox[1], bbox[2], bbox[3]) if bbox and len(bbox) == 4 else None
-    seg_id = seg.id if seg is not None else None
     ev = EvidenceItem(
         evidence_id=ev_id,
         source_image_id=asset.id,
@@ -96,17 +89,18 @@ def _pack_evidence_entry(
         asr_text=texts[1],
         audio_events=texts[2],
         bbox=bbox_tuple,
-        segment_id=seg_id,
+        segment_id=seg.id if seg else None,
         unit_key=seg.unit_key if seg else None,
         asset_version_id=ver.id,
     )
     meta = {
         "asset_id": asset.id,
         "asset_version_id": ver.id,
+        "generation": seg.generation if seg else None,
         "filename": asset.filename,
         "kind": asset.kind,
         "media_type": media_type,
-        "segment_id": seg_id,
+        "segment_id": ev.segment_id,
         "start_ms": ts_ms,
         "end_ms": end_ts_ms,
         "bbox": bbox,
@@ -116,13 +110,12 @@ def _pack_evidence_entry(
 
 
 def _load_audio_asset_evidence(
-    db: Session, asset: Asset, ver: AssetVersion, seg: Segment | None, start_idx: int
+    db: Session, asset: Asset, ver: AssetVersion, seg: Segment | None, start_idx: int, hit_meta: dict[str, Any] | None
 ) -> list[tuple[Any, EvidenceItem, dict[str, Any]]]:
     texts = load_segment_multimodal_texts(db, seg)
     if not (texts[1] or texts[2] or texts[0]):
         return []
-    ts_ms = seg.start_ms if seg is not None else None
-    end_ts_ms = seg.end_ms if seg is not None else None
+    ts_ms, end_ts_ms, _ = resolve_hit_or_seg_bounds(seg, hit_meta)
     ev, meta = _pack_evidence_entry(asset, ver, seg, f"ev_{start_idx}", "audio_chunk", ts_ms, end_ts_ms, None, texts)
     return [(None, ev, meta)]
 
@@ -141,10 +134,12 @@ def _load_video_asset_evidence(
     texts = load_segment_multimodal_texts(db, seg)
     sampled = sample_video_segment_frames(local_path, start_ms, end_ms, num_frames=num_video_frames)
     m_type = "video_shot" if (seg is not None and seg.kind == "shot") else "video_keyframe"
-    return [
-        (pf, *_pack_evidence_entry(asset, ver, seg, f"ev_{start_idx + i}", m_type, fm, end_ms, bbox, texts))
-        for i, (pf, fm) in enumerate(sampled)
-    ]
+    out = []
+    for i, (frame, pts) in enumerate(sampled):
+        ev, meta = _pack_evidence_entry(asset, ver, seg, f"ev_{start_idx + i}", m_type, pts, end_ms, bbox, texts)
+        meta.update(start_ms=start_ms, frame_ms=pts)
+        out.append((frame, ev, meta))
+    return out
 
 
 def _load_image_asset_evidence(
@@ -158,11 +153,9 @@ def _load_image_asset_evidence(
 ) -> list[tuple[Any, EvidenceItem, dict[str, Any]]]:
     from PIL import Image
 
-    hm_bbox = hit_meta.get("bbox") if hit_meta else None
-    bbox = list(hm_bbox) if hm_bbox else (list(seg.bbox_json) if (seg is not None and seg.bbox_json) else None)
+    ts_ms, end_ts_ms, bbox = resolve_hit_or_seg_bounds(seg, hit_meta)
     pil_img = crop_region_if_present(Image.open(local_path).convert("RGB"), bbox)
     texts = load_segment_multimodal_texts(db, seg)
-    ts_ms, end_ts_ms = (seg.start_ms, seg.end_ms) if seg is not None else (None, None)
     ev, meta = _pack_evidence_entry(
         asset, ver, seg, f"ev_{start_idx}", "image_region" if bbox else "image", ts_ms, end_ts_ms, bbox, texts
     )
@@ -185,7 +178,7 @@ def _load_single_evidence_asset(
     if ver is None:
         return []
     if asset.kind == "audio":
-        return _load_audio_asset_evidence(db, asset, ver, seg, start_idx)
+        return _load_audio_asset_evidence(db, asset, ver, seg, start_idx, hit_meta)
     local_path = tmp_dir / f"ev_{start_idx}{Path(ver.blob_key).suffix or '.jpg'}"
     store.download_to_file(ver.blob_key, local_path)
     if asset.kind == "video":

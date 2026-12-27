@@ -199,7 +199,9 @@ class QdrantStore:
             {"point_id": str(pt.id), "score": float(pt.score), "payload": dict(pt.payload or {})} for pt in res.points
         ]
 
-    def _asset_segment_filter(self, generation: str, workspace_id: str, asset_id: str, segment_kind: str) -> Any:
+    def _asset_segment_filter(
+        self, generation: str, workspace_id: str, asset_id: str, asset_version_id: str, segment_kind: str
+    ) -> Any:
         from qdrant_client import models
 
         return models.Filter(
@@ -207,6 +209,7 @@ class QdrantStore:
                 models.FieldCondition(key="workspace_id", match=models.MatchValue(value=workspace_id)),
                 models.FieldCondition(key="generation", match=models.MatchValue(value=generation)),
                 models.FieldCondition(key="asset_id", match=models.MatchValue(value=asset_id)),
+                models.FieldCondition(key="asset_version_id", match=models.MatchValue(value=asset_version_id)),
                 models.FieldCondition(key="segment_kind", match=models.MatchValue(value=segment_kind)),
             ]
         )
@@ -217,6 +220,7 @@ class QdrantStore:
         generation: str,
         workspace_id: str,
         asset_id: str,
+        asset_version_id: str,
         segment_kind: str = "keyframe",
         vector_name: str | None = None,
         limit: int = 2000,
@@ -224,7 +228,7 @@ class QdrantStore:
         """Scroll all authorized segment vectors of one asset for full-timeline temporal scoring."""
         use_vec = vector_name or self.VECTOR_NAME_VISUAL
         name = self.collection_name(generation, use_vec)
-        flt = self._asset_segment_filter(generation, workspace_id, asset_id, segment_kind)
+        flt = self._asset_segment_filter(generation, workspace_id, asset_id, asset_version_id, segment_kind)
         out: list[dict[str, Any]] = []
         offset: Any = None
         while len(out) < limit:

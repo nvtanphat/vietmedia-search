@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import tempfile
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -11,72 +12,109 @@ import numpy as np
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from apps.api.db import AssetVersion, EmbeddingRef, Segment
+from apps.api.db import Asset, AssetVersion, EmbeddingRef, Segment
 from apps.api.services.qa_pipeline.media_loaders import sample_video_segment_frames
+from apps.api.services.search_pipeline.provenance import live_segments, matches_point
 from apps.api.storage import ObjectStore, QdrantStore
-from src.vietmedia.retrieval import CANONICAL_MOMENT_CONFIG, RerankerCandidate
+from src.vietmedia.retrieval import CANONICAL_MOMENT_CONFIG, RerankerCandidate, TemporalProposal
+from src.vietmedia.retrieval.temporal_fusion import apply_moment_ranking
 
 logger = logging.getLogger(__name__)
 
 
-def _latest_video_global_meta(db: Session, asset_id: str, generation: str) -> tuple[str | None, str | None, int]:
-    ver = db.scalar(
-        select(AssetVersion).where(AssetVersion.asset_id == asset_id).order_by(AssetVersion.created_at.desc())
+class MomentUnavailable(Exception):
+    """A candidate cannot support full-timeline scoring."""
+
+
+@dataclass(frozen=True)
+class VideoTimeline:
+    version: AssetVersion
+    clip: Segment
+    duration_ms: int
+    rows: list[tuple[int, float, str]]
+
+
+def _video_clip(
+    db: Session, workspace_id: str, generation: str, asset_id: str
+) -> tuple[Asset, AssetVersion, Segment, int]:
+    stmt = live_segments(workspace_id, generation).where(
+        Asset.id == asset_id, Asset.kind == "video", Segment.unit_key == "global", Segment.kind == "clip"
     )
-    if ver is None:
-        return None, None, 0
-    glob = db.scalar(
-        select(Segment).where(
-            Segment.asset_version_id == ver.id, Segment.generation == generation, Segment.unit_key == "global"
+    row = db.execute(stmt).one_or_none()
+    if row is None:
+        raise MomentUnavailable("moment_clip_missing")
+    asset, clip = row
+    ver = db.get(AssetVersion, clip.asset_version_id)
+    if ver is None or clip.start_ms != 0 or not clip.end_ms or clip.end_ms <= 0:
+        raise MomentUnavailable("moment_invalid_duration")
+    if ver.duration_ms is not None and ver.duration_ms != clip.end_ms:
+        raise MomentUnavailable("moment_invalid_duration")
+    return asset, ver, clip, clip.end_ms
+
+
+def _frame_refs(db: Session, clip: Segment, duration: int) -> dict[str, tuple[Segment, str]]:
+    stmt = (
+        select(Segment, EmbeddingRef.point_id)
+        .outerjoin(
+            EmbeddingRef,
+            (EmbeddingRef.segment_id == Segment.id)
+            & (EmbeddingRef.generation == clip.generation)
+            & (EmbeddingRef.vector_name == QdrantStore.VECTOR_NAME_VISUAL),
         )
+        .where(
+            Segment.asset_version_id == clip.asset_version_id,
+            Segment.generation == clip.generation,
+            Segment.kind == "keyframe",
+        )
+        .order_by(Segment.start_ms)
     )
-    dur = int(ver.duration_ms or (glob.end_ms if glob is not None and glob.end_ms else 0) or 0)
-    return ver.id, (glob.id if glob is not None else None), dur
+    refs = {}
+    previous = -1
+    for seg, pid in db.execute(stmt):
+        if (
+            not pid
+            or seg.start_ms is None
+            or seg.end_ms is None
+            or not previous < seg.start_ms < seg.end_ms <= duration
+        ):
+            raise MomentUnavailable("moment_invalid_frame_index")
+        refs[seg.id] = (seg, pid)
+        previous = seg.start_ms
+    if not refs:
+        raise MomentUnavailable("moment_frames_missing")
+    return refs
 
 
-def _filter_auth_kf_points(db: Session, raw_pts: list[dict[str, Any]], generation: str) -> list[dict[str, Any]]:
-    seg_ids = {str(p["payload"].get("segment_id") or "") for p in raw_pts if p.get("payload", {}).get("segment_id")}
-    if not seg_ids:
-        return []
-    rows = db.execute(
-        select(EmbeddingRef.segment_id, EmbeddingRef.point_id).where(
-            EmbeddingRef.segment_id.in_(seg_ids),
-            EmbeddingRef.generation == generation,
-            EmbeddingRef.vector_name == QdrantStore.VECTOR_NAME_VISUAL,
-        )
-    ).all()
-    auth = {sid: pid for sid, pid in rows}
-    return [p for p in raw_pts if auth.get(str(p["payload"].get("segment_id") or "")) == p.get("point_id")]
+def _frame_matrix(asset: Asset, refs: dict[str, tuple[Segment, str]], points: list[dict[str, Any]]) -> np.ndarray:
+    vectors = {}
+    for point in points:
+        sid = (point.get("payload") or {}).get("segment_id")
+        if sid in refs and matches_point(point, asset, *refs[sid]):
+            if sid in vectors:
+                raise MomentUnavailable("moment_duplicate_frame")
+            vectors[sid] = point.get("vector")
+    if vectors.keys() != refs.keys():
+        raise MomentUnavailable("moment_frames_incomplete")
+    try:
+        matrix: np.ndarray = np.asarray([vectors[sid] for sid in refs], dtype=np.float32)
+        return matrix
+    except (TypeError, ValueError) as exc:
+        raise MomentUnavailable("moment_invalid_vector") from exc
 
 
-def _kf_rows_from_scores(
-    auth_pts: list[dict[str, Any]], scores: list[float], segs: dict[str, Segment]
+def _score_frames(
+    asset: Asset, refs: dict[str, tuple[Segment, str]], points: list[dict[str, Any]], query: np.ndarray
 ) -> list[tuple[int, float, str]]:
-    out: list[tuple[int, float, str]] = []
-    for p, sc in zip(auth_pts, scores, strict=True):
-        seg = segs.get(str(p["payload"]["segment_id"]))
-        if seg is not None and seg.start_ms is not None:
-            out.append((int(seg.start_ms), float(sc), seg.id))
-    out.sort(key=lambda r: r[0])
-    return out
-
-
-def _score_authorized_keyframes(
-    db: Session, auth_pts: list[dict[str, Any]], generation: str, qvec: np.ndarray
-) -> list[tuple[int, float, str]]:
-    if not auth_pts:
-        return []
-    vecs = np.asarray([p["vector"] for p in auth_pts], dtype=np.float32)
-    q = np.asarray(qvec, dtype=np.float32).reshape(-1)
-    if vecs.ndim != 2 or vecs.shape[1] != q.shape[0]:
-        return []
-    seg_ids = [str(p["payload"]["segment_id"]) for p in auth_pts]
-    segs = {
-        s.id: s
-        for s in db.scalars(select(Segment).where(Segment.id.in_(seg_ids), Segment.generation == generation))
-        if s.kind == "keyframe" and s.start_ms is not None
-    }
-    return _kf_rows_from_scores(auth_pts, (vecs @ q).tolist(), segs)
+    matrix = _frame_matrix(asset, refs, points)
+    q = np.asarray(query, dtype=np.float32).reshape(-1)
+    if matrix.shape != (len(refs), q.size) or not np.isfinite(matrix).all() or not np.isfinite(q).all():
+        raise MomentUnavailable("moment_invalid_vector")
+    scores = matrix @ q
+    return [
+        (int(seg.start_ms), float(sc), seg.id)
+        for (seg, _), sc in zip(refs.values(), scores, strict=True)
+        if seg.start_ms is not None
+    ]
 
 
 def fetch_candidate_video_frames(
@@ -87,65 +125,50 @@ def fetch_candidate_video_frames(
     generation: str,
     asset_id: str,
     query_vector: np.ndarray | None,
-) -> tuple[list[tuple[int, float, str]], str | None, str | None, int]:
-    """Fetch ALL indexed keyframes for a candidate video and score full PTS sequence."""
-    ver_id, glob_seg_id, dur_ms = _latest_video_global_meta(db, asset_id, generation)
-    if qdrant is None or query_vector is None or not workspace_id or not hasattr(qdrant, "fetch_segment_vectors"):
-        return [], ver_id, glob_seg_id, dur_ms
+) -> VideoTimeline:
+    """A sparse ANN shortlist is never a substitute for the indexed sequence."""
+    if not workspace_id or query_vector is None or qdrant is None:
+        raise MomentUnavailable("moment_frames_unavailable")
+    asset, ver, clip, duration = _video_clip(db, workspace_id, generation, asset_id)
+    refs = _frame_refs(db, clip, duration)
     try:
-        raw_pts = qdrant.fetch_segment_vectors(
+        points = qdrant.fetch_segment_vectors(
             generation=generation,
             workspace_id=workspace_id,
             asset_id=asset_id,
+            asset_version_id=ver.id,
             segment_kind="keyframe",
             vector_name=QdrantStore.VECTOR_NAME_VISUAL,
+            limit=len(refs) + 1,
         )
     except Exception as exc:
-        logger.warning("moment_fetch_keyframes_failed asset=%s gen=%s err=%s", asset_id, generation, exc)
-        return [], ver_id, glob_seg_id, dur_ms
-    auth_pts = _filter_auth_kf_points(db, raw_pts, generation)
-    return _score_authorized_keyframes(db, auth_pts, generation, query_vector), ver_id, glob_seg_id, dur_ms
+        logger.warning("moment_fetch_failed asset=%s gen=%s error=%s", asset_id, generation, type(exc).__name__)
+        raise MomentUnavailable("moment_fetch_failed") from exc
+    return VideoTimeline(ver, clip, duration, _score_frames(asset, refs, points, query_vector))
 
 
-def format_canonical_moment(
-    asset_id: str,
-    ver_id: str | None,
-    glob_seg_id: str | None,
-    rows: list[tuple[int, float, str]],
-    generation: str,
-    real_dur_ms: int,
-    prop: Any,
-    *,
-    reranked: bool = False,
-) -> dict[str, Any]:
-    """Clamp proposal to real video duration and bind segment_id to covering global clip segment."""
-    hi = max(1, real_dur_ms)
-    s_ms = max(0, min(hi - 1, int(prop.start_ms)))
-    e_ms = max(s_ms + 1, min(hi, int(prop.end_ms)))
-    center_ms = (s_ms + e_ms) // 2
-    anchor_id = min(rows, key=lambda r: abs(r[0] - center_ms))[2]
+def format_canonical_moment(video: VideoTimeline, prop: TemporalProposal, *, reranked: bool) -> dict[str, Any]:
+    """Bind the requested interval to its covering clip and a real frame inside the interval."""
+    center_ms = (prop.start_ms + prop.end_ms) // 2
+    anchors = [r for r in video.rows if prop.start_ms <= r[0] < prop.end_ms]
+    if not anchors or not 0 <= prop.start_ms < prop.end_ms <= video.duration_ms:
+        raise MomentUnavailable("moment_invalid_anchor")
     return {
-        "asset_id": asset_id,
-        "asset_version_id": ver_id,
-        "generation": generation,
-        "segment_id": glob_seg_id or anchor_id,
-        "anchor_segment_id": anchor_id,
-        "start_ms": s_ms,
-        "end_ms": e_ms,
-        "score": round(float(prop.score), 6),
+        "asset_id": video.version.asset_id,
+        "asset_version_id": video.version.id,
+        "generation": video.clip.generation,
+        "segment_id": video.clip.id,
+        "anchor_segment_id": min(anchors, key=lambda r: abs(r[0] - center_ms))[2],
+        "start_ms": prop.start_ms,
+        "end_ms": prop.end_ms,
+        "score": float(prop.score),
         "modality": prop.modality,
         "reranked": reranked,
     }
 
 
-def _can_rerank(props: list[Any], store: ObjectStore | None, ver_id: str | None, query_vi: str, runtime: Any) -> bool:
-    rp = getattr(runtime, "runtime_policy", None)
-    rk_on = bool(rp is not None and rp.reranker.enabled and hasattr(runtime, "rerank_candidates"))
-    return bool(props and store is not None and ver_id is not None and query_vi.strip() and rk_on)
-
-
 def _build_proposal_candidates(
-    local_path: Path, asset_id: str, props: list[Any], n_frames: int
+    local_path: Path, asset_id: str, props: list[TemporalProposal], n_frames: int
 ) -> list[RerankerCandidate]:
     cands: list[RerankerCandidate] = []
     for rank, prop in enumerate(props, start=1):
@@ -167,45 +190,45 @@ def _build_proposal_candidates(
 
 
 def _rerank_shortlist(
-    store: ObjectStore, runtime: Any, query_vi: str, asset_id: str, ver: AssetVersion, shortlist: list[Any]
-) -> list[Any] | None:
+    store: ObjectStore, runtime: Any, query_vi: str, asset_id: str, ver: AssetVersion, shortlist: list[TemporalProposal]
+) -> list[TemporalProposal] | None:
     cfg = CANONICAL_MOMENT_CONFIG
     with tempfile.TemporaryDirectory(prefix="vms_mrr_") as td:
         lp = Path(td) / f"vid{Path(ver.blob_key).suffix or '.mp4'}"
-        store.download_to_file(ver.blob_key, lp)
+        if store.download_to_file(ver.blob_key, lp) != ver.sha256:
+            raise MomentUnavailable("moment_media_mismatch")
         cands = _build_proposal_candidates(lp, asset_id, shortlist, cfg.rerank_frames)
-    ranked, _fb, meta = runtime.rerank_candidates(
+    if any(not c.video_frames for c in cands):
+        raise MomentUnavailable("moment_frames_undecodable")
+    ranked, fallback, meta = runtime.rerank_candidates(
         query_vi=query_vi,
         candidates=cands,
         rerank_weight=cfg.rerank_weight,
         base_weight=round(1.0 - cfg.rerank_weight, 4),
     )
-    if not meta.get("rerank_used"):
+    if fallback or not meta.get("rerank_used"):
         return None
-    by_id = {p.segment_id: p for p in shortlist}
-    return [by_id[rc.evidence_id] for rc, _f, _r in ranked if rc.evidence_id in by_id]
+    return apply_moment_ranking(shortlist, ranked)
 
 
 def maybe_rerank_moments(
-    db: Session,
     store: ObjectStore | None,
     runtime: Any,
     query_vi: str,
-    asset_id: str,
-    ver_id: str | None,
-    props: list[Any],
-) -> tuple[list[Any], bool]:
-    """Optionally rerank bounded top-N moment proposals with Qwen3-VL-Reranker-2B (w=0.80, 3f)."""
-    if not _can_rerank(props, store, ver_id, query_vi, runtime) or store is None or ver_id is None:
+    video: VideoTimeline,
+    props: list[TemporalProposal],
+) -> tuple[list[TemporalProposal], bool]:
+    if not props or not query_vi.strip():
         return props, False
-    ver = db.get(AssetVersion, ver_id)
-    if ver is None:
-        return props, False
-    shortlist = props[: CANONICAL_MOMENT_CONFIG.rerank_top_n]
-    reordered = _rerank_shortlist(store, runtime, query_vi, asset_id, ver, shortlist)
-    if reordered is None:
-        return props, False
-    return reordered + props[CANONICAL_MOMENT_CONFIG.rerank_top_n :], True
+    policy = getattr(runtime, "runtime_policy", None)
+    if store is None or policy is None or not policy.reranker.enabled:
+        raise MomentUnavailable("moment_reranker_disabled")
+    ranked = _rerank_shortlist(
+        store, runtime, query_vi, video.version.asset_id, video.version, props[: CANONICAL_MOMENT_CONFIG.rerank_top_n]
+    )
+    if not ranked:
+        raise MomentUnavailable("moment_reranker_unavailable")
+    return ranked, True
 
 
 def clap_segment_ids(clap_hits: list[dict[str, Any]]) -> list[str] | None:

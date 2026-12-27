@@ -3,10 +3,11 @@
 import { useEffect, useRef, useState } from "react";
 import { ArrowUp, Loader2, Trash2 } from "lucide-react";
 import { CitationChip } from "@/components/CitationChip";
-import { api } from "@/lib/api";
+import { api, inferenceError } from "@/lib/api";
 import { saveQaSession } from "@/lib/qa-history";
+import { evidenceKey, MAX_EVIDENCE, toEvidenceRef } from "@/lib/evidence";
 import { useSession } from "@/lib/session-context";
-import type { CitationItem, QAResponse } from "@/lib/types";
+import type { CitationItem, QAResponse, EvidenceRef } from "@/lib/types";
 
 export interface QaTurn {
   id: string;
@@ -91,9 +92,24 @@ function TurnCitations({ citations, thumbMap, onSelectCitation }: { citations: C
       <h3 className="font-label text-[12px] font-medium text-on-surface-variant">Nguồn tham chiếu</h3>
       <div className="space-y-1.5">
         {citations.map((c, idx) => (
-          <CitationChip key={c.evidence_id} citation={c} index={idx} active={idx === 0} thumbnailUrl={thumbMap[c.asset_id]} onSelect={onSelectCitation} />
+          <CitationChip key={c.evidence_id} citation={c} index={idx} active={idx === 0} thumbnailUrl={thumbMap[evidenceKey(c)]} onSelect={onSelectCitation} />
         ))}
       </div>
+    </div>
+  );
+}
+
+function ResponseTiming({ response }: { response: QAResponse }) {
+  const timing = response.latency_breakdown_ms;
+  const seconds = (ms: number) => (ms / 1000).toLocaleString("vi-VN", { maximumFractionDigits: 2 }) + " s";
+  return (
+    <div className="font-mono text-[11px] text-on-surface-variant">
+      Tổng {seconds(response.latency_ms)}
+      {timing && <div>
+        {(timing.model_load_ms ?? 0) > 0 && <>Nạp mô hình {seconds(timing.model_load_ms)} · </>}
+        {(timing.rerank_ms ?? 0) > 0 && <>Xếp hạng {seconds(timing.rerank_ms)} · </>}
+        Suy luận {seconds(timing.qa_inference_ms)}
+      </div>}
     </div>
   );
 }
@@ -107,7 +123,7 @@ function TurnResponseBlock({ response, thumbMap, onSelectCitation }: { response:
         </span>
       )}
       <AnswerBody answer={response.answer_vi} citations={response.citations} onSelectCitation={onSelectCitation} />
-      <div className="font-mono text-[11px] text-on-surface-variant">{response.latency_ms.toFixed(0)} ms</div>
+      <ResponseTiming response={response} />
       <TurnCitations citations={response.citations} thumbMap={thumbMap} onSelectCitation={onSelectCitation} />
     </div>
   );
@@ -118,11 +134,11 @@ function TurnView({ turn, thumbMap, onSelectCitation, onDelete }: { turn: QaTurn
     <section aria-live="polite" className="group space-y-3 pt-1">
       <div className="flex items-start justify-between gap-2">
         <p className="font-label text-[0.8125rem] font-medium text-on-surface-variant">{turn.question}</p>
-        <button type="button" onClick={onDelete} aria-label="Xóa lượt hỏi đáp" className="text-outline opacity-0 group-hover:opacity-100 hover:text-error transition-opacity duration-state-change shrink-0">
+        <button type="button" disabled={turn.loading} onClick={onDelete} aria-label="Xóa lượt hỏi đáp" className="text-outline opacity-0 group-hover:opacity-100 hover:text-error transition-opacity duration-state-change shrink-0">
           <Trash2 className="w-3.5 h-3.5" strokeWidth={1.75} />
         </button>
       </div>
-      {turn.loading && <div className="flex items-center gap-2 font-body text-[13px] text-on-surface-variant"><Loader2 className="w-3.5 h-3.5 animate-spin text-primary" />Đang đối chiếu bằng chứng…</div>}
+      {turn.loading && <div className="flex items-center gap-2 font-body text-[13px] text-on-surface-variant"><Loader2 className="w-3.5 h-3.5 animate-spin text-primary" />Đang chờ AI xử lý…</div>}
       {turn.error && <div className="rounded border border-error/40 bg-surface-container-lowest px-3 py-2 font-body text-[12.5px] text-error">{turn.error}</div>}
       {turn.response && <TurnResponseBlock response={turn.response} thumbMap={thumbMap} onSelectCitation={onSelectCitation} />}
     </section>
@@ -134,17 +150,13 @@ function persistCompletedTurn(userId: string, activeWs: string, wsName: string, 
   saveQaSession({ id: resp.request_id || turnId, user_id: userId, workspace_id: activeWs, workspace_name: wsName, question: q, response: resp, created_at: new Date().toISOString() });
 }
 
-function toEvidenceRef(m: { asset_id: string; segment_id?: string | null; start_ms?: number | null; end_ms?: number | null; bbox?: number[] | null }) {
-  return { asset_id: m.asset_id, segment_id: m.segment_id ?? null, start_ms: m.start_ms ?? null, end_ms: m.end_ms ?? null, bbox: m.bbox ?? null };
-}
-
 function buildAskPayload(
   activeWs: string,
   question: string,
-  selectedMedia: { asset_id: string; segment_id?: string | null; start_ms?: number | null; end_ms?: number | null; bbox?: number[] | null }[],
+  selectedMedia: EvidenceRef[],
 ) {
   const refs = selectedMedia.map(toEvidenceRef);
-  return { workspace_id: activeWs, question, evidence_refs: refs.length > 0 ? refs : undefined, top_k: 4 };
+  return { workspace_id: activeWs, question, evidence_refs: refs.length > 0 ? refs : undefined, top_k: MAX_EVIDENCE };
 }
 
 function resolveWorkspaceName(workspaces: { id: string; name: string }[], activeWs: string): string {
@@ -153,7 +165,7 @@ function resolveWorkspaceName(workspaces: { id: string; name: string }[], active
 
 async function runAskRequest(p: {
   activeWs: string; q: string; turnId: string; userId: string; wsName: string;
-  selectedMedia: { asset_id: string; segment_id?: string | null; start_ms?: number | null; end_ms?: number | null; bbox?: number[] | null }[];
+  selectedMedia: EvidenceRef[];
   isCurrent: () => boolean;
   signal: AbortSignal;
   setTurns: React.Dispatch<React.SetStateAction<QaTurn[]>>;
@@ -165,7 +177,7 @@ async function runAskRequest(p: {
     persistCompletedTurn(p.userId, p.activeWs, p.wsName, p.turnId, p.q, resp);
   } catch (err) {
     if (!p.isCurrent() || (err instanceof DOMException && err.name === "AbortError")) return;
-    const msg = err instanceof Error ? err.message : "Truy vấn QA thất bại.";
+    const msg = inferenceError(err, "Truy vấn QA thất bại.");
     p.setTurns((prev) => prev.map((t) => (t.id === p.turnId ? { ...t, loading: false, error: msg } : t)));
   }
 }
@@ -190,7 +202,7 @@ function useAiChat() {
   const ask = async (e: React.FormEvent) => {
     e.preventDefault();
     const q = question.trim();
-    if (!q || busy || (!activeWs && (openAuth(), true))) return;
+    if (!q || busy || selectedMedia.length > MAX_EVIDENCE || (!activeWs && (openAuth(), true))) return;
     const turnId = `${Date.now()}`, seq = wsSeqRef.current, ctrl = new AbortController();
     abortRef.current = ctrl;
     const isCurrent = () => wsSeqRef.current === seq;
@@ -200,15 +212,21 @@ function useAiChat() {
     if (isCurrent()) setBusy(false);
   };
 
-  return { selectedMedia, clearSelectedMedia, question, setQuestion, turns, busy, ask, deleteTurn: (id: string) => setTurns((p) => p.filter((t) => t.id !== id)), clearTurns: () => setTurns([]) };
+  const cancel = () => {
+    wsSeqRef.current += 1;
+    abortRef.current?.abort();
+    setBusy(false);
+    setTurns((prev) => prev.filter((t) => !t.loading));
+  };
+  return { selectedMedia, clearSelectedMedia, question, setQuestion, turns, busy, ask, cancel, deleteTurn: (id: string) => setTurns((p) => p.filter((t) => t.id !== id)), clearTurns: () => { cancel(); setTurns([]); } };
 }
 
-function ChatComposer({ value, busy, onChange, onSubmit }: { value: string; busy: boolean; onChange: (v: string) => void; onSubmit: (e: React.FormEvent) => void }) {
+function ChatComposer({ value, busy, blocked, cancel, onChange, onSubmit }: { blocked: boolean; cancel: () => void; value: string; busy: boolean; onChange: (v: string) => void; onSubmit: (e: React.FormEvent) => void }) {
   return (
     <form onSubmit={onSubmit} className="flex items-center gap-2 bg-surface-container-lowest border border-outline-variant rounded-lg p-1 pl-4 focus-within:border-primary transition-colors duration-state-change">
       <input value={value} onChange={(e) => onChange(e.target.value)} aria-label="Đặt câu hỏi về media" placeholder="Đặt câu hỏi về media..." className="flex-1 min-w-0 bg-transparent border-0 font-body text-[0.875rem] text-on-surface placeholder:text-on-surface-variant py-1.5" />
-      <button type="submit" disabled={busy || !value.trim()} aria-label="Gửi câu hỏi" className="inline-flex items-center justify-center w-9 h-9 bg-primary text-on-primary rounded hover:opacity-90 disabled:opacity-35 transition-opacity duration-state-change shrink-0">
-        <ArrowUp className="w-[1.125rem] h-[1.125rem]" strokeWidth={2} />
+      <button type={busy ? "button" : "submit"} onClick={busy ? (e) => { e.preventDefault(); cancel(); } : undefined} disabled={!busy && (blocked || !value.trim())} aria-label={busy ? "Hủy chờ trả lời" : "Gửi câu hỏi"} className="inline-flex items-center justify-center w-9 h-9 bg-primary text-on-primary rounded hover:opacity-90 disabled:opacity-35 transition-opacity duration-state-change shrink-0">
+        {busy ? <span className="text-xs">Hủy</span> : <ArrowUp className="w-[1.125rem] h-[1.125rem]" strokeWidth={2} />}
       </button>
     </form>
   );
@@ -236,7 +254,7 @@ function ChatTurnBody({ turns, selectedCount, thumbMap, onSelectCitation, onDele
 export function AiAssistantPanel({ thumbnailMap = {}, onSelectCitation, className = "" }: { thumbnailMap?: Record<string, string | null>; onSelectCitation: (c: CitationItem) => void; className?: string }) {
   const chat = useAiChat();
   const mergedThumbs: Record<string, string | null> = { ...thumbnailMap };
-  chat.selectedMedia.forEach((m) => { if (m.thumbnail_url) mergedThumbs[m.asset_id] = m.thumbnail_url; });
+  chat.selectedMedia.forEach((m) => { if (m.thumbnail_url) mergedThumbs[evidenceKey(m)] = m.thumbnail_url; });
   return (
     <aside aria-label="Hỏi đáp media" className={`border-t lg:border-t-0 lg:border-l border-outline-variant bg-background px-6 py-4 flex flex-col justify-between gap-6 ${className}`}>
       <div className="flex-1 min-h-0 flex flex-col gap-4 overflow-hidden">
@@ -245,7 +263,8 @@ export function AiAssistantPanel({ thumbnailMap = {}, onSelectCitation, classNam
           <ChatTurnBody turns={chat.turns} selectedCount={chat.selectedMedia.length} thumbMap={mergedThumbs} onSelectCitation={onSelectCitation} onDeleteTurn={chat.deleteTurn} />
         </div>
       </div>
-      <ChatComposer value={chat.question} busy={chat.busy} onChange={chat.setQuestion} onSubmit={chat.ask} />
+      {chat.selectedMedia.length > MAX_EVIDENCE && <p role="alert" className="text-xs text-error">Hãy chọn tối đa {MAX_EVIDENCE} bằng chứng.</p>}
+      <ChatComposer blocked={chat.selectedMedia.length > MAX_EVIDENCE} cancel={chat.cancel} value={chat.question} busy={chat.busy} onChange={chat.setQuestion} onSubmit={chat.ask} />
     </aside>
   );
 }

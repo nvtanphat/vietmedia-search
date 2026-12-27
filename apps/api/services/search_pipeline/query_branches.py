@@ -5,9 +5,11 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
+import numpy as np
 from sqlalchemy.orm import Session
 
 from apps.api.services.search_lexical import run_lexical_branch
+from apps.api.services.search_pipeline.provenance import EvidenceKey, evidence_key
 from apps.api.storage import QdrantStore
 from src.vietmedia.serving.runtime import RuntimeProtocol
 
@@ -24,6 +26,7 @@ class BranchOutput:
     seg_to_asset: dict[str, str]
     lex_meta: dict[str, dict[str, str]]
     lexical_sources: set[str]
+    query_vector: np.ndarray | None = None
 
 
 def _append_bm25_pool(b: BranchOutput, bm25_k: int, seen: set[str], pool: list[dict[str, Any]]) -> None:
@@ -72,15 +75,16 @@ def _merge_union_pool(b: BranchOutput, bm25_k: int, siglip_k: int) -> list[dict[
 
 def _append_seg_entry(
     pool: list[dict[str, Any]],
-    seen: set[tuple[str, str]],
+    seen: set[EvidenceKey],
     per_asset: dict[str, int],
     entry: dict[str, Any],
     cap_per_asset: int = 2,
 ) -> None:
-    aid, sid = str(entry.get("asset_id") or ""), str(entry.get("segment_id") or "")
-    if not aid or (aid, sid) in seen or per_asset.get(aid, 0) >= cap_per_asset:
+    key = evidence_key(entry)
+    aid = key[0]
+    if not aid or key in seen or per_asset.get(aid, 0) >= cap_per_asset:
         return
-    seen.add((aid, sid))
+    seen.add(key)
     per_asset[aid] = per_asset.get(aid, 0) + 1
     pool.append(entry)
 
@@ -138,7 +142,7 @@ def merge_multimodal_union_pool(
     extra_cap: int = 8,
 ) -> list[dict[str, Any]]:
     """Append CLAP, ASR, and video-moment candidates preserving distinct (asset_id, segment_id) units."""
-    seen = {(str(p["asset_id"]), str(p.get("segment_id") or "")) for p in base_pool}
+    seen = {evidence_key(p) for p in base_pool}
     per_asset: dict[str, int] = {}
     for p in base_pool:
         per_asset[str(p["asset_id"])] = per_asset.get(str(p["asset_id"]), 0) + 1
@@ -170,7 +174,7 @@ def run_union_candidate_branches(
         lexical_only_ocr=sq.lexical_only_ocr,
     )
     dense = dense_fn(db, qdrant, rt, sq, limit=max(1, siglip_k))
-    b = BranchOutput(dense[0], dense[1], dense[2], dense[3], lex[0], lex[1], lex[2], lex[3])
+    b = BranchOutput(dense[0], dense[1], dense[2], dense[3], lex[0], lex[1], lex[2], lex[3], dense[4])
     return _merge_union_pool(b, bm25_k, siglip_k), b
 
 
@@ -184,7 +188,7 @@ def run_search_branches(
     dense_fn: Any,
 ) -> BranchOutput:
     """Run dense (Qdrant) and/or lexical (BM25) retrieval branches according to search mode."""
-    dense: tuple[list[dict[str, Any]], bool, bool, str | None] = ([], False, False, None)
+    dense: tuple[list[dict[str, Any]], bool, bool, str | None, np.ndarray | None] = ([], False, False, None, None)
     if (sq.mode in ("dense", "hybrid") and sq.target_kind != "audio") or sq.query_image_b64:
         dense = dense_fn(db, qdrant, rt, sq, limit=min(100, sq.top_k * 5))
     lex: tuple[list[tuple[str, float]], dict[str, str], dict[str, dict[str, str]], set[str]] = ([], {}, {}, set())
@@ -199,4 +203,4 @@ def run_search_branches(
             bm25_top_k_cfg=bm25_cap,
             lexical_only_ocr=sq.lexical_only_ocr,
         )
-    return BranchOutput(dense[0], dense[1], dense[2], dense[3], lex[0], lex[1], lex[2], lex[3])
+    return BranchOutput(dense[0], dense[1], dense[2], dense[3], lex[0], lex[1], lex[2], lex[3], dense[4])

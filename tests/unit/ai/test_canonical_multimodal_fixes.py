@@ -261,9 +261,8 @@ class TestCanonicalMultimodalFixes(unittest.TestCase):
             for i in range(8)
         ]
         moments = localize_video_moments(db, generation="g1", dense_hits=hits, top_k=3)
-        self.assertTrue(moments)
-        self.assertEqual(moments[0]["asset_id"], "v1")
-        self.assertIn(moments[0]["segment_id"], {f"kf_{i}" for i in range(8)})
+        self.assertFalse(moments.moments)
+        self.assertEqual(moments.reason, "moment_frames_unavailable")
 
         called = {"dense": 0}
         sq = _SearchQuery("w1", "tiếng mưa", "audio", 5, "hybrid", False)

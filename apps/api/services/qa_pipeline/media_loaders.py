@@ -76,7 +76,7 @@ def _sample_single_midpoint(local_path: Path, start_ms: int, span_end: int) -> l
         return []
     try:
         seeked = _read_cap_frame_at_ms(cap, cv2, Image, (start_ms + span_end) // 2)
-        return [seeked] if seeked is not None else []
+        return [seeked] if seeked is not None and start_ms <= seeked[1] < max(start_ms + 1, span_end) else []
     finally:
         cap.release()
 
@@ -94,7 +94,7 @@ def _sample_span_frames(local_path: Path, start_ms: int, span_end: int, count: i
     try:
         for t_ms in targets:
             seeked = _read_cap_frame_at_ms(cap, cv2, Image, t_ms)
-            if seeked is not None and seeked[1] not in seen_ts:
+            if seeked is not None and start_ms <= seeked[1] < span_end and seeked[1] not in seen_ts:
                 out.append(seeked)
                 seen_ts.add(seeked[1])
         return out
@@ -132,7 +132,7 @@ def resolve_hit_or_seg_bounds(
         return req_s, req_e, bbox
     out_s = _check_bound(seg.start_ms, req_s, is_start=True)
     out_e = _check_bound(seg.end_ms, req_e, is_start=False)
-    if out_s is not None and out_e is not None and out_e < out_s:
+    if out_s is not None and out_e is not None and out_e <= out_s:
         raise ValueError("segment_bounds_out_of_range")
     return out_s, out_e, bbox
 
@@ -146,10 +146,20 @@ def validate_entry_bounds_before_gpu(
             continue
         pref_seg_id = str(hm["segment_id"]) if hm.get("segment_id") else None
         ver, seg = resolve_fn(db, asset, generation, pref_seg_id)
-        if pref_seg_id and (ver is None or seg is None):
-            raise ValueError(f"invalid_segment_id:{pref_seg_id}")
-        if seg is not None:
-            resolve_hit_or_seg_bounds(seg, hm)
+        if ver is None or seg is None:
+            raise ValueError(f"invalid_segment_id:{pref_seg_id}" if pref_seg_id else "missing_active_segment")
+        validate_segment_reference(seg, ver.duration_ms, hm)
+
+
+def validate_segment_reference(seg: Segment, duration_ms: int | None, hm: dict[str, Any]) -> None:
+    if hm.get("generation") not in (None, seg.generation) or hm.get("asset_version_id") not in (
+        None,
+        seg.asset_version_id,
+    ):
+        raise ValueError("stale_evidence")
+    start, end, _ = resolve_hit_or_seg_bounds(seg, hm)
+    if duration_ms and max(start or 0, end or 0) > duration_ms:
+        raise ValueError("segment_bounds_out_of_range")
 
 
 def sample_video_segment_frames(

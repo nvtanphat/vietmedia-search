@@ -27,6 +27,7 @@ from apps.api.services.qa_pipeline.media_loaders import validate_entry_bounds_be
 from apps.api.services.qa_pipeline.retrieval import retrieve_workspace_entries, score_selected_for_selective
 from apps.api.storage import ObjectStore, QdrantStore
 from src.vietmedia.config import RetrievalPolicyConfig, SelectivePolicyConfig
+from src.vietmedia.serving.endpoints.timing import collect_timings
 from src.vietmedia.serving.runtime import RuntimeProtocol
 
 logger = logging.getLogger(__name__)
@@ -71,10 +72,14 @@ def _log_qa_done(out: dict[str, Any], gen: str) -> None:
 
 
 def _record_qa_timings(runtime: RuntimeProtocol, resp: Any, timings: QATimings, t_qa0: float) -> None:
-    timings.qa_inference_ms = max((time.perf_counter() - t_qa0) * 1000.0, float(resp.latency_ms or 0.0))
-    last_tm = runtime.last_call_timing() if hasattr(runtime, "last_call_timing") else {}
-    timings.queue_wait_ms = float(last_tm.get("queue_wait_ms") or 0.0)
-    timings.model_load_ms = float(last_tm.get("model_load_ms") or 0.0)
+    call = runtime.last_call_timing() if hasattr(runtime, "last_call_timing") else {}
+    timings.queue_wait_ms += float(call.get("queue_wait_ms") or 0.0)
+    load_ms = float(call.get("model_load_ms") or 0.0)
+    timings.model_load_ms += load_ms
+    if "exec_ms" in call:
+        timings.qa_inference_ms = max(0.0, float(call["exec_ms"]) - load_ms)
+    else:
+        timings.qa_inference_ms = float(resp.latency_ms or (time.perf_counter() - t_qa0) * 1000.0)
 
 
 def _infer_and_finalize(
@@ -182,9 +187,7 @@ def _resolve_qa_candidates(
             (a, None) for a in _resolve_explicit_assets(db, ws, asset_ids)
         ]
         return sel_entries, "QA-S", _score_if_selective(db, store, runtime, kw, sel_entries)
-    t_ret0 = time.perf_counter()
     ret_entries, signals = retrieve_workspace_entries(db, store, qdrant, runtime, **kw)
-    kw["timings"].retrieval_ms = (time.perf_counter() - t_ret0) * 1000.0
     return ret_entries, "QA-C0", signals
 
 
@@ -224,7 +227,10 @@ def _resolve_and_run_qa(
     cand_kw.update(
         {"ret_cfg": ret_cfg, "eff_top_k": eff_top_k, "need_selective_cfg": sel_cfg.enabled, "timings": timings}
     )
-    entries, qa_mode, signals = _resolve_qa_candidates(db, store, qdrant, runtime, **cand_kw)
+    started = time.perf_counter()
+    with collect_timings() as measured:
+        entries, qa_mode, signals = _resolve_qa_candidates(db, store, qdrant, runtime, **cand_kw)
+    timings.record_retrieval(started, measured)
     if not entries:
         return build_insufficient_qa_payload(request_id, qa_mode, _MSG_NO_MEDIA, model_ver, adapter_sha, timings)
     ctx = _make_qa_ctx(
