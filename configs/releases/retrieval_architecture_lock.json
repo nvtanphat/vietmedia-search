@@ -58,7 +58,7 @@
       "status": "candidate_opt_in_limited_scope",
       "feature_flag": "video_hierarchical_enabled",
       "scope_note": "Benchmarked on static-camera silent TACoS (25 test vids/150 q): mIoU=0.1489 vs V0 0.0876 (+6.13 pp, vg-CI=[+2.35, +9.78] pp), R@5@0.5=0.2133, Oracle R@0.5=0.7933. Dynamic multi-shot audio-bearing moment benchmark remains NOT_EVALUATED.",
-      "benchmark_ref": "docs/V3.1_OPTIMIZATION_REPORT.md"
+      "benchmark_ref": "docs/experiments/V3.1_OPTIMIZATION_REPORT.md"
     },
     "speech_retrieval": {
       "architecture": "Whisper Large V3 Turbo (PyTorch FP16) + Timestamped Text Retrieval",
@@ -108,13 +108,13 @@
       "scope": "rag_orchestration_only_standalone_search_unchanged",
       "status": "v3.2_candidate_opt_in_replaces_0.6b",
       "superseded_model": "Qwen/Qwen3-Reranker-0.6B (removed after 2B outperformed on dev_60: R@3 0.8278 vs 0.8000, MRR 0.8889 vs 0.8486, RAG ANLS 0.6564 vs 0.6069, and 2.9x lower VRAM via dropped lm_head)",
-      "benchmark_ref": "docs/V3.2_RAG_OPTIMIZATION_REPORT.md"
+      "benchmark_ref": "docs/experiments/V3.2_RAG_OPTIMIZATION_REPORT.md"
     }
   },
   "rollback_rules": {
     "default_policy": "configs/releases/runtime_policy.json",
     "qa_multi_image_rollback_adapter": "a47564ae1f3814f2b18e3a7b9e919fc194a7b81d6f6fc0de8df6a3e915b43834",
-    "reranker_fallback": "If Qwen3-VL-Reranker-2B is disabled, missing, times out, or OOMs, fall back deterministically to base BM25 / rank-space fusion order and log fallback_reason.",
+    "reranker_fallback": "Production candidate policy (runtime_policy_rerank_candidate.json) sets fallback_on_error=false: if enabled and Qwen3-VL-Reranker-2B is unavailable, times out, or OOMs, fail closed with HTTP 503. To disable reranking, roll back to the default runtime_policy.json.",
     "search_api_isolation": "Standalone Search API (/v1/search) remains behaviorally unchanged; V3.2 reranking applies strictly inside the RAG orchestration path."
   }
 }

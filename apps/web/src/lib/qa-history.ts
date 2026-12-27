@@ -2,6 +2,7 @@ import type { QAResponse } from "@/lib/types";
 
 export interface SavedQaSession {
   id: string;
+  user_id: string;
   workspace_id: string;
   workspace_name: string;
   question: string;
@@ -9,50 +10,52 @@ export interface SavedQaSession {
   created_at: string;
 }
 
-const HISTORY_KEY_PREFIX = "vms_qa_history_v1:";
+const HISTORY_KEY_PREFIX = "vms_qa_history_v2:";
 const MAX_SAVED_SESSIONS = 40;
 
-function keyFor(workspaceId: string): string {
-  return `${HISTORY_KEY_PREFIX}${workspaceId}`;
+function keyFor(userId: string, workspaceId: string): string {
+  return `${HISTORY_KEY_PREFIX}${encodeURIComponent(userId)}:${encodeURIComponent(workspaceId)}`;
 }
 
-export function loadQaHistory(workspaceId: string): SavedQaSession[] {
-  if (typeof window === "undefined" || !workspaceId) return [];
+export function loadQaHistory(userId: string, workspaceId: string): SavedQaSession[] {
+  if (typeof window === "undefined" || !userId || !workspaceId) return [];
   try {
-    const raw = window.localStorage.getItem(keyFor(workspaceId));
+    const raw = window.localStorage.getItem(keyFor(userId, workspaceId));
     if (!raw) return [];
     const parsed = JSON.parse(raw) as unknown;
-    return Array.isArray(parsed) ? (parsed as SavedQaSession[]) : [];
+    if (!Array.isArray(parsed)) return [];
+    return (parsed as SavedQaSession[]).filter((s) => s.user_id === userId && s.workspace_id === workspaceId);
   } catch {
     return [];
   }
 }
 
-function writeQaHistory(workspaceId: string, sessions: SavedQaSession[]): void {
-  if (typeof window === "undefined" || !workspaceId) return;
+function writeQaHistory(userId: string, workspaceId: string, sessions: SavedQaSession[]): void {
+  if (typeof window === "undefined" || !userId || !workspaceId) return;
   try {
-    window.localStorage.setItem(keyFor(workspaceId), JSON.stringify(sessions.slice(0, MAX_SAVED_SESSIONS)));
+    window.localStorage.setItem(keyFor(userId, workspaceId), JSON.stringify(sessions.slice(0, MAX_SAVED_SESSIONS)));
   } catch {
     // Ignore storage quota errors cleanly.
   }
 }
 
 export function saveQaSession(entry: SavedQaSession): SavedQaSession[] {
-  const prev = loadQaHistory(entry.workspace_id).filter((s) => s.id !== entry.id);
+  if (!entry.user_id || !entry.workspace_id) return [];
+  const prev = loadQaHistory(entry.user_id, entry.workspace_id).filter((s) => s.id !== entry.id);
   const next = [entry, ...prev].slice(0, MAX_SAVED_SESSIONS);
-  writeQaHistory(entry.workspace_id, next);
+  writeQaHistory(entry.user_id, entry.workspace_id, next);
   return next;
 }
 
-export function removeQaSession(workspaceId: string, sessionId: string): SavedQaSession[] {
-  const next = loadQaHistory(workspaceId).filter((s) => s.id !== sessionId);
-  writeQaHistory(workspaceId, next);
+export function removeQaSession(userId: string, workspaceId: string, sessionId: string): SavedQaSession[] {
+  const next = loadQaHistory(userId, workspaceId).filter((s) => s.id !== sessionId);
+  writeQaHistory(userId, workspaceId, next);
   return next;
 }
 
-export function clearQaHistory(workspaceId: string): void {
-  if (typeof window === "undefined" || !workspaceId) return;
-  window.localStorage.removeItem(keyFor(workspaceId));
+export function clearQaHistory(userId: string, workspaceId: string): void {
+  if (typeof window === "undefined" || !userId || !workspaceId) return;
+  window.localStorage.removeItem(keyFor(userId, workspaceId));
 }
 
 export function formatShortDateVi(iso: string): string {

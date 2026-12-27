@@ -83,6 +83,19 @@ def iter_video_chunks_with_pts(
         cap.release()
 
 
+def _find_coverage_gaps(pts_ms: list[int], total_dur: int, effective_end: int, step_ms: int) -> list[tuple[int, int]]:
+    gaps: list[tuple[int, int]] = []
+    if pts_ms[0] > step_ms * 2:
+        gaps.append((0, pts_ms[0]))
+    gap_limit = max(step_ms * 3, 2000)
+    for prev_ts, cur_ts in zip(pts_ms, pts_ms[1:], strict=False):
+        if cur_ts - prev_ts > gap_limit:
+            gaps.append((prev_ts + step_ms, cur_ts))
+    if effective_end < total_dur - step_ms:
+        gaps.append((effective_end, total_dur))
+    return gaps
+
+
 def compute_temporal_coverage(
     pts_ms: list[int],
     duration_ms: int,
@@ -91,26 +104,25 @@ def compute_temporal_coverage(
     truncated_by_cap: bool = False,
     sampling_strategy: str = "full_pts_stream",
 ) -> TemporalCoverage:
-    """Measure actual decoded coverage against probed duration without fabricating tail spans."""
+    """Measure actual decoded coverage including internal timestamp gaps without fabricating spans."""
     step_ms = max(250, int(round(1000.0 / max(0.05, float(sample_fps)))))
     if not pts_ms:
         unproc = [(0, max(1, duration_ms))] if duration_ms > 0 else []
         return TemporalCoverage(max(0, duration_ms), 0, 0.0, False, 0, unproc, sampling_strategy)
-    first_ms, decoded_end = pts_ms[0], pts_ms[-1] + step_ms
-    total_dur = max(duration_ms, decoded_end) if not truncated_by_cap else max(duration_ms, pts_ms[-1] + 1)
+    ordered = sorted(int(t) for t in pts_ms)
+    decoded_end = ordered[-1] + step_ms
+    total_dur = max(duration_ms, decoded_end) if not truncated_by_cap else max(duration_ms, ordered[-1] + 1)
     effective_end = min(total_dur, decoded_end)
-    unprocessed: list[tuple[int, int]] = []
-    if first_ms > step_ms * 2:
-        unprocessed.append((0, first_ms))
-    if effective_end < total_dur - step_ms:
-        unprocessed.append((effective_end, total_dur))
-    ratio = min(1.0, max(0, effective_end - first_ms) / max(1, total_dur))
+    unprocessed = _find_coverage_gaps(ordered, total_dur, effective_end, step_ms)
+    missing_ms = sum(max(0, e - s) for s, e in unprocessed)
+    covered_ms = max(0, total_dur - missing_ms)
+    ratio = min(1.0, covered_ms / max(1, total_dur))
     return TemporalCoverage(
         total_dur,
         effective_end,
         round(ratio, 6),
         (not truncated_by_cap and not unprocessed),
-        len(pts_ms),
+        len(ordered),
         unprocessed,
         sampling_strategy,
     )

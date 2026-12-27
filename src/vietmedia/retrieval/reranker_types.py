@@ -131,6 +131,23 @@ def _fuse_rerank_scores(
     return ranked
 
 
+def _score_with_adapter(
+    query: str,
+    adapter: Any,
+    candidates: list[RerankerCandidate],
+    target_idx: list[int],
+    instruction: str | None,
+    fallback_on_error: bool,
+) -> tuple[list[float] | None, dict[str, Any], str | None]:
+    try:
+        scores, meta = adapter.score_candidates(query, [candidates[i] for i in target_idx], instruction=instruction)
+        return list(scores), meta, None
+    except Exception as exc:
+        if not fallback_on_error:
+            raise RuntimeError(f"reranker_unavailable:{type(exc).__name__}:{exc}") from exc
+        return None, {"rerank_used": False, "latency_ms": 0.0}, f"reranker_fallback:{type(exc).__name__}"
+
+
 def rerank_modality_aware(
     query: str,
     candidates: list[RerankerCandidate],
@@ -139,20 +156,28 @@ def rerank_modality_aware(
     instruction: str | None = None,
     rerank_weight: float = 0.75,
     base_weight: float = 0.25,
+    fallback_on_error: bool = False,
 ) -> tuple[list[tuple[RerankerCandidate, float, float | None]], str | None, dict[str, Any]]:
-    """Rerank multimodal candidates (image, video, audio-proxy, text) with safe fallback."""
+    """Rerank multimodal candidates; fail closed when fallback_on_error=False."""
     if not candidates:
         return [], None, {"rerank_used": False, "cache_hits": 0, "scored_count": 0, "latency_ms": 0.0}
     norm_base = normalize_base_scores(candidates)
     target_idx = [i for i, c in enumerate(candidates) if c.has_any_evidence()]
-    if adapter is None or not target_idx:
-        reason = "reranker_disabled" if adapter is None else "no_rerankable_evidence"
-        return _fallback_rows(candidates, norm_base), reason, {"rerank_used": False, "latency_ms": 0.0}
-    try:
-        scores, meta = adapter.score_candidates(query, [candidates[i] for i in target_idx], instruction=instruction)
-    except Exception as exc:
-        fb = f"reranker_fallback:{type(exc).__name__}"
-        return _fallback_rows(candidates, norm_base), fb, {"rerank_used": False, "latency_ms": 0.0}
+    if adapter is None:
+        if not fallback_on_error:
+            raise RuntimeError("reranker_unavailable:adapter_missing")
+        return _fallback_rows(candidates, norm_base), "reranker_disabled", {"rerank_used": False, "latency_ms": 0.0}
+    if not target_idx:
+        return (
+            _fallback_rows(candidates, norm_base),
+            "no_rerankable_evidence",
+            {"rerank_used": False, "latency_ms": 0.0},
+        )
+    scores, meta, err_reason = _score_with_adapter(
+        query, adapter, candidates, target_idx, instruction, fallback_on_error
+    )
+    if scores is None:
+        return _fallback_rows(candidates, norm_base), err_reason, meta
     rerank_map = {i: sc for i, sc in zip(target_idx, scores, strict=True)}
     fused = _fuse_rerank_scores(candidates, norm_base, rerank_map, rerank_weight, base_weight)
     return fused, None, {"rerank_used": True, **meta}

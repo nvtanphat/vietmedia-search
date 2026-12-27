@@ -47,7 +47,7 @@ class VLRerankerConfig:
     base_weight: float = 0.25
     timeout_s: float = 20.0
     cache_size: int = 1024
-    fallback_on_error: bool = True
+    fallback_on_error: bool = False
 
     def validate(self) -> None:
         if not self.model_id or not self.model_revision:
@@ -110,6 +110,9 @@ def build_vl_rerank_messages(
         doc_content.append({"type": "image", "image": resized_img})
         images.append(resized_img)
     doc_text = format_candidate_document(cand)
+    if cand.frame_timestamps_ms:
+        ts_list = ", ".join(f"{int(t)}ms" for t in cand.frame_timestamps_ms[:max_frames])
+        doc_text = f"{doc_text}\nFrameTimestamps: {ts_list}"
     doc_content.append({"type": "text", "text": doc_text})
     user_content = [
         {"type": "text", "text": f"<Instruct>: {inst}"},
@@ -124,9 +127,22 @@ def build_vl_rerank_messages(
     return messages, images, videos
 
 
+def _hash_pil_bytes(img: Any) -> str:
+    if img is None:
+        return "none"
+    raw = img.resize((16, 16)).convert("RGB").tobytes() if hasattr(img, "resize") else repr(img).encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()[:16]
+
+
 def _candidate_cache_key(revision: str, inst: str, query: str, cand: RerankerCandidate) -> str:
     doc = format_candidate_document(cand)
-    vis_sig = f"img:{cand.asset_id}:{cand.bbox}" if cand.image is not None else f"vid:{cand.frame_timestamps_ms}"
+    if cand.video_frames:
+        frame_sig = ",".join(_hash_pil_bytes(f) for f in cand.video_frames)
+        vis_sig = f"vid:{cand.asset_id}:{cand.frame_timestamps_ms}:{frame_sig}"
+    elif cand.image is not None:
+        vis_sig = f"img:{cand.asset_id}:{cand.bbox}:{_hash_pil_bytes(cand.image)}"
+    else:
+        vis_sig = f"txt:{cand.asset_id}"
     raw = f"{revision}\x1f{inst}\x1f{query.strip()}\x1f{cand.evidence_id}\x1f{vis_sig}\x1f{doc}"
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 

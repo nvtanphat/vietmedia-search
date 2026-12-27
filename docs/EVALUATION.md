@@ -123,13 +123,61 @@ Selective answering transfer (`holdout`, `n_pos=120`, `n_neg=20`; note verified 
 
 Machine-readable hashes and adapter lineage live in [configs/releases/release_lock.json](../configs/releases/release_lock.json) and [configs/releases/runtime_policy.json](../configs/releases/runtime_policy.json).
 
-## Multimodal Extension Evaluation
+## Multimodal Extension & Reranker Evaluations
 
-Multimodal extension benchmarks (`multimodal-image-eval`, `multimodal-video-eval`, `multimodal-audio-eval`, `multimodal-qa-eval`) live under `offline/evaluation/multimodal/` and were evaluated on a Google Colab Tesla T4 runtime (SHA-256 verified). See [MULTIMODAL_BENCHMARKS.md](MULTIMODAL_BENCHMARKS.md), [V3.1_OPTIMIZATION_REPORT.md](V3.1_OPTIMIZATION_REPORT.md), [V3.2_RAG_OPTIMIZATION_REPORT.md](V3.2_RAG_OPTIMIZATION_REPORT.md), and [RELEASE_DECISION.md](RELEASE_DECISION.md).
+Detailed reports, paired bootstrap CIs, failure attributions, and SHA-256 artifact manifests are archived under `docs/experiments/`:
 
-## V3.2 Multimodal Reranker Candidate Summary (`Qwen3-VL-Reranker-2B`)
+- [experiments/MULTIMODAL_BENCHMARKS.md](experiments/MULTIMODAL_BENCHMARKS.md) — Image region (`I2`), Crop I2I, `Whisper Large V3 Turbo`, `LAION-CLAP`, and earlier video/QA ablations.
+- [experiments/V3.1_OPTIMIZATION_REPORT.md](experiments/V3.1_OPTIMIZATION_REPORT.md) — Full-video PTS coverage, stratified `TACoS` (`mIoU=0.1489`, `R@5@0.5=0.2133`), `MSVD-Vi` locked regression, `Q0`/`Q1` QA ablations, and audio-only/multi-frame E2E.
+- [experiments/V3.2_RAG_OPTIMIZATION_REPORT.md](experiments/V3.2_RAG_OPTIMIZATION_REPORT.md) — `Qwen3-VL-Reranker-2B` vs `0.6B` 4-way ablation (`pool=10`, T4):
+  - **`frozen_50`:** `Evidence R@5` **`0.8767 → 0.9300`** (**`PASS`** `≥ 0.90`); `RAG ANLS` `0.5704 → 0.6295` (`R2_mm`, `CI95=[+0.0126, +0.1222]`, `5W/0L`) / `0.6684` (`R2_mm_prune`, `CI95=[+0.0224, +0.1828]`, **`FAIL`** `< 0.68`); `multi` `0.4458 → 0.5387 / 0.5153` (**`FAIL`** `< 0.60`).
+  - **`val300_hold` (`120`):** `R@5` `0.7312 → 0.7597` (`CI95=[+0.0069, +0.0556]`); `RAG ANLS` `0.4561 → 0.5207 / 0.5211` (`+6.46 / +6.50 pp`). Real-logprob `SelectiveAnswerPolicy`: `refusal=1.0000` (**`PASS`**), `coverage=0.7333` (**`FAIL`** `< 0.85`), `Brier=0.1837`.
+  - **Single-T4 residency:** `8B` NF4 `return_logprobs=True` peaks at `13,420 MB` (`90.0%`); `2B` peaks at `4,128 MB` (`128`-tok) / `10,472 MB` (`256`-tok), requiring sequential swap (`shutdown_freed_ratio=0.9984`). Remains **opt-in candidate (`enabled=false`, `fallback_on_error=false`)**; `Qwen3-Reranker-0.6B` deleted.
+- [RELEASE_DECISION.md](RELEASE_DECISION.md) — Current unified candidate verdict (`PROMOTE_CANDIDATE_WITH_EXPLICIT_GAPS`). Historical `2.1.0` decision archived at [experiments/RELEASE_DECISION.md](experiments/RELEASE_DECISION.md).
 
-Full 4-way ablations, paired bootstrap 95% CIs, real-logprob calibration, T4 sequential swap E2E, and 19/19 SHA-256 manifest live in [V3.2_RAG_OPTIMIZATION_REPORT.md](V3.2_RAG_OPTIMIZATION_REPORT.md) (frozen lock in [RETRIEVAL_ARCHITECTURE_LOCK.md](RETRIEVAL_ARCHITECTURE_LOCK.md)):
-- **`frozen_50` (`pool=10`, T4):** `Evidence R@5` **`0.8767 → 0.9300`** (**PASS `≥ 0.90`**); `RAG ANLS` `0.5704 → 0.6295` (`R2_mm`, `CI95=[+0.0126, +0.1222]`, `5W/0L`) / `0.6684` (`R2_mm_prune`, `CI95=[+0.0224, +0.1828]`, **FAIL `< 0.68`**); `multi` `0.4458 → 0.5387 / 0.5153` (**FAIL `< 0.60`**).
-- **`val300_hold` (`120`):** `R@5` `0.7312 → 0.7597` (`CI95=[+0.0069, +0.0556]`); `RAG ANLS` `0.4561 → 0.5207 / 0.5211` (`+6.46 / +6.50 pp`). Real-logprob `SelectiveAnswerPolicy`: `refusal=1.0000` (**PASS**), `coverage=0.7333` (**FAIL `< 0.85`**), `Brier=0.1837`.
-- **Single-T4 residency:** `8B` NF4 `return_logprobs=True` peaks at `13,420 MB` (`90.0%`); `2B` peaks at `4,128 MB` (`128`-tok) / `10,472 MB` (`256`-tok), requiring sequential swap (`shutdown_freed_ratio=0.9984`). Remains **opt-in candidate (`enabled=false`)**; `Qwen3-Reranker-0.6B` deleted.
+## Unified Final Optimization Benchmarks (`runs/final_opt/`)
+
+All runs below executed on **Colab Pro Tesla T4 (`14,912.7 MB`)** (`11.17 CU` total, `194.10 → 182.93 CU`) and are pinned in `runs/final_opt/sha256_manifest.json` (`30` files). Candidate configs: [release_lock_unified_candidate.json](../configs/releases/release_lock_unified_candidate.json) + [runtime_policy_unified_candidate.json](../configs/releases/runtime_policy_unified_candidate.json).
+
+### 1. Joint `OpenViIC + MSVD-Vi` SigLIP-2 Dual-LoRA (`joint_siglip2_report.json`)
+
+Dev selection (`ov_dev=2,006/9,976`, `ms_dev=188/940`): `R0_pretrained` (`0.3789 / 0.5149`), `R2_dual_lora` (`0.4219 / 0.6489`), `J1_warm_text` (`0.4588 / 0.6468`), **`J2_warm_dual` pilot winner** (`0.5094 / 0.6489`, peak `0.6500` @ step 60), `J3_fresh_dual` (`0.5127 / 0.6160`). Continuation `FULL_J2_warm_dual_cont_150` (`step450`, SHA-256 `f376a3bc...`) won cleanly (1 corrupt train JPEG `00000007169.jpg` filtered explicitly; 3 trailing truncated test JPEGs logged).
+
+| Frozen Test (`2,001/10,000` & `175/875`) | `R2_dual_lora` | `FULL_J2` Winner | Paired Δ / 95% Bootstrap CI |
+|---|---:|---:|---|
+| `UIT-OpenViIC` T2I `R@1` | `0.3944` | **`0.5450`** | **`+15.06 pp`** (`[+14.19, +15.96] pp`) |
+| `UIT-OpenViIC` T2I `R@5` | `0.6270` | **`0.7749`** | **`+14.79 pp`** (`[+14.00, +15.56] pp`) |
+| `UIT-OpenViIC` T2I `R@10` | `0.7141` | **`0.8432`** | **`+12.91 pp`** (`[+12.16, +13.65] pp`) |
+| `UIT-OpenViIC` T2I `MRR` / `nDCG@10` | `0.5029 / 0.5465` | **`0.6491 / 0.6913`** | — |
+| `UIT-OpenViIC` I2T `Hit@1` / `Hit@5` / `Hit@10` | `0.5852 / 0.8151 / 0.8886` | **`0.7241 / 0.9190 / 0.9585`** | — |
+| `MSVD-Vi` `4f` `R@1` / `R@5` / `R@10` | `0.6720 / 0.8994 / 0.9349` | **`0.6789 / 0.9063 / 0.9394`** | `R@1 +0.69 pp` (`[-0.92, +2.29] pp`) |
+| `MSVD-Vi` **`8f`** `R@1` / `MRR` / `nDCG@10` | — | **`0.6949 / 0.7834 / 0.8190`** | `16f`: `0.6857 / 0.7799 / 0.8170` |
+
+### 2. `TACoS` Silent Moment Localization (`tacos_opt_results.json`, `tacos_vlm_rerank.json`)
+
+- Val sweep (`16` vids / `80` q): `base_v1` `mIoU=0.1132, R@5@0.5=0.2000`; embedding-space background centering **rejected** (`ctr_a1.0`: `mIoU=0.0974, R@5@0.5=0.1375`). `b1.0_raw` won val (`0.1240`) but regressed test (`0.1028`, CI `[-9.79, -2.42] pp`).
+- Root cause: `100%` of static-camera `TACoS` videos emitted degenerate full-video `[0, duration]` shots bypassing `contrast_beta` (fixed in `_append_shot_proposals()`).
+- Final test (`25` vids / `150` q): `noshot_16_32_48_max_b0.5` + `Qwen3-VL-Reranker-2B` (`3f`, `98k` px, `4,142 MB` VRAM, `1,759.33 s`): **`mIoU=0.1657`** (**`FAIL`** `< 0.20`), **`R@1@0.5=0.1333`**, **`R@5@0.5=0.3000`** (**`PASS`** `≥ 0.30`).
+
+### 3. Balanced QLoRA, Unified RAG & Selector Ablation (`balanced_vqa_pilot_summary.json`, `stage3b/`, `stage3c/`)
+
+- `dev_60` QLoRA pilot (`800` balanced `50/50` rows, `lr=2e-5`, SHA-256 `652d6d5b...`): `ExpA_final` `0.6269` (`S=0.6077, M=0.6461`), `FullCorpus_final` `0.6920` (`S=0.7243, M=0.6597`), **`Balanced_warm_pilot` `0.7105`** (`S=0.7577, M=0.6634, F1=0.7448, EM=0.5833, P95=5,334.9 ms`).
+- `frozen_50` Oracle QA (`32px`, `BAL`): **`ANLS=0.7932`** (`S=0.8845, M=0.7018, F1=0.7874, EM=0.5600, P95=6,804.2 ms`).
+- Retrieval (`BM25(15) ∪ SigLIP(5) + 2B`): **`frozen_50 Ev R@5=0.9400`** (`PASS ≥ 0.93`, `all_r5=0.9000`); `val300_hold Ev R@5=0.7882`.
+- Selector ablation (`dev_60` winner: `BAL_strict_m3_s_prune=0.5998` vs `FC_m3=0.5852`, `BAL_m4=0.5821`, `FC_m4=0.5656`; earlier `intent_prune` rejected due to `plan.is_complex` misrouting):
+
+| Split | Variant | **ANLS** | Paper | F1 | EM | Single | Multi | Fed R / AllR | `avg_k` | P95 (ms) |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `val300_hold (120)` | `FC_strict_m3_s_prune` | `0.5331` | `0.5307` | `0.5474` | `0.3750` | `0.5110` | `0.5518` | `0.7604 / 0.6583` | `3.00` | `5,531.8` |
+| `val300_hold (120)` | **`BAL_strict_m3_s_prune`** | **`0.5467`** | `0.5445` | `0.5478` | `0.3833` | `0.5352` | `0.5564` | `0.7604 / 0.6583` | `3.00` | `5,770.4` |
+| `frozen_50 (50)` | `FC_strict_m3_s_prune` | `0.6389` | `0.6439` | `0.6446` | `0.4000` | `0.7815` | `0.4962` | `0.9133 / 0.8200` | `2.74` | `6,958.1` |
+| `frozen_50 (50)` | **`BAL_strict_m3_s_prune`** | **`0.6769`** | `0.6818` | `0.6639` | `0.3800` | `0.7444` | **`0.6093`** | `0.9133 / 0.8200` | `2.74` | `7,299.8` |
+
+Fresh paired bootstrap `95% CI` (`n_boot=5,000, seed=42`, `BAL - FC`):
+- `val300_hold`: overall **`+1.36 pp`** (`[-2.88, +5.93] pp`), single `+2.42 pp` (`[-3.78, +9.06]`), multi `+0.46 pp` (`[-5.50, +6.42]`).
+- `frozen_50`: overall **`+3.80 pp`** (`[-2.83, +10.46] pp`), single `-3.71 pp` (`[-12.57, +2.01]`), **multi `+11.31 pp` (`[+2.36, +21.72] pp`)**.
+
+### 4. Real-Logprob Selective Gate & Live Single-T4 E2E (`final_t4_e2e.json`)
+
+- `SelectiveAnswerPolicy` fitted on `val_300_cal` (`rerank_top1=2.664, mean_logprob=2.725, ocr_overlap=1.135, bias=-1.422, thr=0.35`): `val300_hold` **`cov=0.858, ref=1.000`** (`selA=0.581`); `frozen_50` `cov=0.940, ref=0.800` (**`FAIL`** `< 0.90`).
+- Live T4 sequential `2B ↔ 8B` swap (`14,912.7 MB`): warm `/internal/embed/text` P95 **`5.15 ms`** (cold `40,725.16 ms`), `/internal/rerank` cold `21,863.27 ms` / swapback `20,364.91 ms` / **warm `209.72 ms`** (gold `c1: 0.8071` vs `c2: 0.3074`), `/internal/qa` cold swap `80,799.42 ms` / **warm P95 `1,226.77 ms`** (`mean_logprob=-0.020933`), peak reserved VRAM **`8,908.0 MB (59.73%)`**, shutdown freed **`99.75%` (`22.0 MB` left)**.

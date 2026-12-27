@@ -2,42 +2,28 @@
 
 from __future__ import annotations
 
+import tempfile
 from dataclasses import replace
+from pathlib import Path
 from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from apps.api.db import Artifact, Segment
+from apps.api.db import AssetVersion, Segment
+from apps.api.services.qa_pipeline.media_loaders import (
+    crop_region_if_present,
+    load_segment_multimodal_texts,
+    sample_video_segment_frames,
+)
 from src.vietmedia.qa.adaptive_rag import assess_evidence_sufficiency, evaluate_claim_grounding
 from src.vietmedia.qa.context_selector import CandidateEvidence, select_budgeted_evidence
 from src.vietmedia.qa.query_planner import QueryPlan, plan_vietnamese_query
-from src.vietmedia.retrieval.reranker_types import RerankerCandidate, rerank_modality_aware
-
-
-def _fetch_segment_texts(db: Session, seg_ids: list[str]) -> dict[str, dict[str, list[str]]]:
-    out: dict[str, dict[str, list[str]]] = {}
-    if not seg_ids:
-        return out
-    rows = db.execute(
-        select(Artifact.segment_id, Artifact.modality, Artifact.text_content).where(
-            Artifact.segment_id.in_(seg_ids),
-            Artifact.text_content.is_not(None),
-        )
-    ).all()
-    for sid, mod, txt in rows:
-        clean = (txt or "").strip()
-        if not clean:
-            continue
-        bucket = out.setdefault(sid, {"ocr": [], "asr": [], "audio_event": [], "caption": []})
-        target_key = "asr" if mod in ("asr", "transcript") else mod
-        if target_key in bucket:
-            bucket[target_key].append(clean)
-    return out
+from src.vietmedia.retrieval.reranker_types import RerankerCandidate
 
 
 def _as_bbox4(raw: Any) -> tuple[float, float, float, float] | None:
-    if isinstance(raw, list) and len(raw) == 4:
+    if isinstance(raw, (list, tuple)) and len(raw) == 4:
         return (float(raw[0]), float(raw[1]), float(raw[2]), float(raw[3]))
     return None
 
@@ -62,27 +48,13 @@ def _seg_attrs(seg: Segment | None, hit: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _text_fields(tx: dict[str, list[str]], hit: dict[str, Any]) -> dict[str, Any]:
+def _resolve_modality_and_text(
+    db: Session, seg: Segment | None, hit: dict[str, Any]
+) -> tuple[str, str, str, tuple[str, ...]]:
+    ocr_txt, asr_txt, audio_labels = load_segment_multimodal_texts(db, seg)
     snippet = str(hit.get("snippet") or "")
-    ocr_list = tx.get("ocr") or ([snippet] if snippet else [])
-    return {
-        "ocr_text": " ".join(ocr_list),
-        "asr_text": " ".join(tx.get("asr") or ()),
-        "audio_events": tuple(tx.get("audio_event") or ()),
-        "caption": " ".join(tx.get("caption") or ()),
-    }
-
-
-def _base_cand_fields(idx: int, hit: dict[str, Any], workspace_id: str, generation: str) -> dict[str, Any]:
     mod = str(hit.get("matched_modality") or hit.get("kind") or "image")
-    return {
-        "evidence_id": f"cand_{idx}",
-        "workspace_id": workspace_id,
-        "modality": mod,
-        "generation": generation,
-        "provenance": mod,
-        "base_score": float(hit.get("ranking_score") or hit.get("score") or 0.0),
-    }
+    return mod, (ocr_txt or snippet), (asr_txt or ""), audio_labels
 
 
 def _build_single_candidate(
@@ -90,41 +62,66 @@ def _build_single_candidate(
     hit: dict[str, Any],
     workspace_id: str,
     generation: str,
+    db: Session,
     seg_rows: dict[str, Segment],
-    texts_by_seg: dict[str, dict[str, list[str]]],
 ) -> CandidateEvidence | None:
     aid = str(hit.get("asset_id") or "")
     if not aid:
         return None
     sid = str(hit.get("segment_id") or "") or None
     seg = seg_rows.get(sid) if sid else None
-    tx = texts_by_seg.get(sid, {}) if sid else {}
+    mod, ocr_txt, asr_txt, audio_labels = _resolve_modality_and_text(db, seg, hit)
     return CandidateEvidence(
+        evidence_id=f"cand_{idx}",
+        workspace_id=workspace_id,
         asset_id=aid,
         segment_id=sid,
-        **_base_cand_fields(idx, hit, workspace_id, generation),
-        **_text_fields(tx, hit),
+        modality=mod,
+        generation=generation,
+        provenance=mod,
+        base_score=float(hit.get("ranking_score") or hit.get("score") or 0.0),
+        ocr_text=ocr_txt,
+        asr_text=asr_txt,
+        audio_events=audio_labels,
         **_seg_attrs(seg, hit),
     )
 
 
 def hydrate_candidate_evidence(
-    db: Session,
-    workspace_id: str,
-    generation: str,
-    hits: list[dict[str, Any]],
+    db: Session, workspace_id: str, generation: str, hits: list[dict[str, Any]]
 ) -> list[CandidateEvidence]:
-    """Hydrate authorized search hits into typed CandidateEvidence without silent substitution."""
+    """Hydrate authorized search hits into typed CandidateEvidence sharing canonical artifact loading."""
     seg_ids = [str(h["segment_id"]) for h in hits if h.get("segment_id")]
     seg_rows = {s.id: s for s in db.scalars(select(Segment).where(Segment.id.in_(seg_ids)))} if seg_ids else {}
-    texts_by_seg = _fetch_segment_texts(db, seg_ids)
-    built = [
-        _build_single_candidate(i, h, workspace_id, generation, seg_rows, texts_by_seg) for i, h in enumerate(hits)
-    ]
+    built = [_build_single_candidate(i, h, workspace_id, generation, db, seg_rows) for i, h in enumerate(hits)]
     return [c for c in built if c is not None]
 
 
-def _to_reranker_candidate(cand: CandidateEvidence, rank: int) -> RerankerCandidate:
+def _load_visual_for_candidate(
+    db: Session, store: Any, cand: CandidateEvidence, tmp_dir: Path, max_frames: int
+) -> tuple[Any, tuple[Any, ...], tuple[int, ...]]:
+    if store is None or cand.asset_version_id is None or cand.modality.startswith("audio"):
+        return None, (), ()
+    ver = db.get(AssetVersion, cand.asset_version_id)
+    if ver is None:
+        return None, (), ()
+    local_path = tmp_dir / f"{cand.evidence_id}{Path(ver.blob_key).suffix or '.jpg'}"
+    store.download_to_file(ver.blob_key, local_path)
+    bbox_list = list(cand.bbox) if cand.bbox is not None else None
+    if cand.modality.startswith("video"):
+        sampled = sample_video_segment_frames(local_path, cand.start_ms, cand.end_ms, num_frames=max_frames)
+        return None, tuple(f for f, _ts in sampled), tuple(ts for _f, ts in sampled)
+    from PIL import Image
+
+    return crop_region_if_present(Image.open(local_path).convert("RGB"), bbox_list), (), ()
+
+
+def _to_reranker_candidate(
+    db: Session, store: Any, cand: CandidateEvidence, rank: int, tmp_dir: Path | None, max_frames: int
+) -> RerankerCandidate:
+    img, frames, frame_ts = (
+        _load_visual_for_candidate(db, store, cand, tmp_dir, max_frames) if tmp_dir is not None else (None, (), ())
+    )
     return RerankerCandidate(
         evidence_id=cand.evidence_id,
         asset_id=cand.asset_id,
@@ -138,16 +135,10 @@ def _to_reranker_candidate(cand: CandidateEvidence, rank: int) -> RerankerCandid
         bbox=cand.bbox,
         base_score=cand.base_score,
         base_rank=rank,
+        image=img,
+        video_frames=frames,
+        frame_timestamps_ms=frame_ts,
     )
-
-
-def _resolve_reranker_adapter(runtime: Any, rk_cfg: Any) -> Any:
-    if rk_cfg is None or not rk_cfg.enabled or not hasattr(runtime, "reranker"):
-        return None
-    try:
-        return runtime.reranker()
-    except Exception:
-        return None
 
 
 def _build_rag_meta(
@@ -155,9 +146,9 @@ def _build_rag_meta(
     pool_size: int,
     selected_count: int,
     rk_meta: dict[str, Any],
-    fb_reason: str | None,
+    fb: str | None,
     suff: Any,
-    dropped_low: int,
+    dropped: int,
 ) -> dict[str, Any]:
     return {
         "intent": plan.intent,
@@ -165,19 +156,61 @@ def _build_rag_meta(
         "candidate_pool_size": pool_size,
         "selected_count": selected_count,
         "rerank_used": bool(rk_meta.get("rerank_used")),
-        "rerank_fallback_reason": fb_reason,
+        "rerank_fallback_reason": fb,
         "rerank_latency_ms": float(rk_meta.get("latency_ms") or 0.0),
         "sufficiency_status": suff.status,
         "sufficiency_reason": suff.reason,
-        "dropped_low_score": dropped_low,
+        "dropped_low_score": dropped,
     }
 
 
-def _resolve_rerank_weights(runtime: Any) -> tuple[Any, float, float]:
+def _rerank_policy_opts(runtime: Any) -> tuple[int, float, float]:
     rk_cfg = runtime.runtime_policy.reranker if runtime.runtime_policy is not None else None
     if rk_cfg is None:
-        return None, 0.75, 0.25
-    return _resolve_reranker_adapter(runtime, rk_cfg), rk_cfg.weight, rk_cfg.base_weight
+        return 4, 0.75, 0.25
+    return int(rk_cfg.max_frames), float(rk_cfg.weight), float(rk_cfg.base_weight)
+
+
+def _index_first_by_asset(hits: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    by_asset: dict[str, dict[str, Any]] = {}
+    for h in hits:
+        aid = str(h.get("asset_id") or "")
+        if aid and aid not in by_asset:
+            by_asset[aid] = h
+    return by_asset
+
+
+def _pick_winning_hits(selected: list[CandidateEvidence], hits: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    by_seg = {(str(h["asset_id"]), str(h.get("segment_id") or "")): h for h in hits if h.get("asset_id")}
+    by_asset = _index_first_by_asset(hits)
+    out: list[dict[str, Any]] = []
+    for c in selected:
+        matched = by_seg.get((c.asset_id, c.segment_id or "")) or by_asset.get(c.asset_id)
+        if matched is not None:
+            out.append(matched)
+    return out
+
+
+def _select_from_ranked_rows(
+    plan: QueryPlan,
+    cands: list[CandidateEvidence],
+    ranked_rows: list[tuple[RerankerCandidate, float, float | None]],
+    rk_meta: dict[str, Any],
+    *,
+    hits: list[dict[str, Any]],
+    max_images: int,
+    use_rerank_pruning: bool,
+) -> tuple[list[dict[str, Any]], Any, int]:
+    by_ev = {c.evidence_id: c for c in cands}
+    enriched = [replace(by_ev[rc.evidence_id], rerank_score=rsc, fused_score=fsc) for rc, fsc, rsc in ranked_rows]
+    sel = select_budgeted_evidence(
+        plan,
+        enriched,
+        max_images=max_images,
+        use_rerank_pruning=use_rerank_pruning and bool(rk_meta.get("rerank_used")),
+    )
+    suff = assess_evidence_sufficiency(plan, sel)
+    return _pick_winning_hits(sel.selected, hits), suff, len(sel.dropped_low_score)
 
 
 def rerank_and_select_hits(
@@ -188,30 +221,23 @@ def rerank_and_select_hits(
     question_vi: str,
     hits: list[dict[str, Any]],
     max_images: int,
+    store: Any = None,
     use_rerank_pruning: bool = True,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    """Run query planning, optional Qwen3-VL-Reranker-2B scoring, and budgeted coverage selection."""
+    """Run query planning, fail-closed Qwen3-VL-Reranker-2B via runtime, and budgeted selection."""
     plan = plan_vietnamese_query(question_vi)
     cands = hydrate_candidate_evidence(db, workspace_id, runtime.active_generation, hits)
-    adapter, w_rk, w_base = _resolve_rerank_weights(runtime)
-    rcands = [_to_reranker_candidate(c, i + 1) for i, c in enumerate(cands)]
-    ranked_rows, fb_reason, rk_meta = rerank_modality_aware(
-        plan.original_query, rcands, adapter, rerank_weight=w_rk, base_weight=w_base
+    max_frames, w_rk, w_base = _rerank_policy_opts(runtime)
+    with tempfile.TemporaryDirectory(prefix="vms_rk_") as td:
+        tmp_dir = Path(td) if store is not None else None
+        rcands = [_to_reranker_candidate(db, store, c, i + 1, tmp_dir, max_frames) for i, c in enumerate(cands)]
+        ranked_rows, fb_reason, rk_meta = runtime.rerank_candidates(
+            query_vi=plan.original_query, candidates=rcands, rerank_weight=w_rk, base_weight=w_base
+        )
+    chosen_hits, suff, dropped = _select_from_ranked_rows(
+        plan, cands, ranked_rows, rk_meta, hits=hits, max_images=max_images, use_rerank_pruning=use_rerank_pruning
     )
-    by_ev = {c.evidence_id: c for c in cands}
-    enriched = [replace(by_ev[rc.evidence_id], rerank_score=rsc, fused_score=fsc) for rc, fsc, rsc in ranked_rows]
-    sel = select_budgeted_evidence(
-        plan,
-        enriched,
-        max_images=max_images,
-        use_rerank_pruning=use_rerank_pruning and bool(rk_meta.get("rerank_used")),
-    )
-    suff = assess_evidence_sufficiency(plan, sel)
-    by_asset = {str(h["asset_id"]): h for h in hits if h.get("asset_id")}
-    chosen_hits = [by_asset[c.asset_id] for c in sel.selected if c.asset_id in by_asset]
-    return chosen_hits, _build_rag_meta(
-        plan, len(hits), len(chosen_hits), rk_meta, fb_reason, suff, len(sel.dropped_low_score)
-    )
+    return chosen_hits, _build_rag_meta(plan, len(hits), len(chosen_hits), rk_meta, fb_reason, suff, dropped)
 
 
 def audit_response_grounding(answer_vi: str, cited_ids: list[str], evidence_items: list[Any]) -> dict[str, Any]:

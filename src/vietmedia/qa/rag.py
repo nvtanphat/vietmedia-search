@@ -118,6 +118,7 @@ def build_selective_signal(
     return {
         "top1_visual": round(float(retrieval_signals.get("top1_visual", 0.0)), 4),
         "visual_margin": round(float(retrieval_signals.get("visual_margin", 0.0)), 4),
+        "rerank_top1": round(float(retrieval_signals.get("rerank_top1", 0.0)), 4),
         "bm25_top1": round(float(retrieval_signals.get("bm25_top1", 0.0)), 4),
         "ocr_overlap": ocr_ov,
         "mean_logprob": mean_logprob,

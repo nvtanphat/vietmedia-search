@@ -94,7 +94,16 @@ function InspectorBody({ asset, onReindex, onDelete }: { asset: AssetDetail; onR
   return (
     <>
       <div className="rounded-lg overflow-hidden border-2 border-selection-accent bg-surface-container">
-        <MediaPreview src={asset.preview_url} kind={asset.kind} alt={asset.filename} maxHeightClass="max-h-[210px]" />
+        <MediaPreview
+          src={asset.preview_url}
+          kind={asset.kind}
+          alt={asset.filename}
+          startMs={asset.segments[0]?.start_ms}
+          endMs={asset.segments[0]?.end_ms}
+          durationMs={asset.duration_ms}
+          bbox={asset.segments[0]?.bbox}
+          maxHeightClass="max-h-[210px]"
+        />
       </div>
       <div className="space-y-1">
         <h2 className="font-headline text-[1.25rem] leading-[1.625rem] font-bold text-on-background break-words">{asset.filename}</h2>
@@ -187,6 +196,22 @@ function filterAssets(items: AssetDetail[], query: string): AssetDetail[] {
   return needle ? items.filter((a) => a.filename.toLowerCase().includes(needle) || a.mime.toLowerCase().includes(needle)) : items;
 }
 
+function segBounds(seg: AssetDetail["segments"][number] | undefined) {
+  if (!seg) return { segment_id: null, start_ms: null, end_ms: null, bbox: null };
+  return { segment_id: seg.id, start_ms: seg.start_ms, end_ms: seg.end_ms, bbox: seg.bbox ?? null };
+}
+
+function toSelectedFromAsset(a: AssetDetail) {
+  const seg = a.segments[0];
+  return {
+    asset_id: a.id,
+    filename: a.filename,
+    kind: a.kind,
+    thumbnail_url: seg?.thumbnail_url || a.preview_url,
+    ...segBounds(seg),
+  };
+}
+
 export default function LibraryPage() {
   const router = useRouter();
   const { activeWs, workspaces, selectedMedia, toggleSelectedMedia, removeSelectedMedia } = useSession();
@@ -199,7 +224,7 @@ export default function LibraryPage() {
 
   const handleReindex = (a: AssetDetail) => { if (activeWs) api.reindexAsset(activeWs, a.id).then(() => void lib.load()).catch((e: unknown) => lib.setError(e instanceof Error ? e.message : "Reindex thất bại.")); };
   const handleDelete = (a: AssetDetail) => { if (activeWs) api.deleteAsset(activeWs, a.id).then(() => { removeSelectedMedia(a.id); if (lib.inspect?.id === a.id) lib.setInspect(null); void lib.load(); }).catch((e: unknown) => lib.setError(e instanceof Error ? e.message : "Xóa media thất bại.")); };
-  const openInQa = (a: AssetDetail) => { if (!selectedMedia.some((m) => m.asset_id === a.id)) toggleSelectedMedia({ asset_id: a.id, filename: a.filename, kind: a.kind, thumbnail_url: a.segments[0]?.thumbnail_url || a.preview_url }); router.push("/"); };
+  const openInQa = (a: AssetDetail) => { if (!selectedMedia.some((m) => m.asset_id === a.id)) toggleSelectedMedia(toSelectedFromAsset(a)); router.push("/"); };
 
   return (
     <div className="min-h-screen grid grid-cols-1 lg:grid-cols-[1fr_22.5rem] xl:grid-cols-[1fr_23.75rem] bg-background">
@@ -209,7 +234,7 @@ export default function LibraryPage() {
           <LibrarySearchBar query={query} onChange={setQuery} />
           <KindTabs kindFilter={kindFilter} count={visible.length} onChange={setKindFilter} onRefresh={lib.load} />
           {lib.error && <div className="rounded border border-error/40 bg-surface-container px-4 py-3 font-body text-[13px] text-error">{lib.error}</div>}
-          <LibraryGridBody loading={lib.loading} visible={visible} activeWs={activeWs} workspaceName={workspaceName} inspectId={lib.inspect?.id} onInspect={(a) => api.getAsset(activeWs, a.id).then(lib.setInspect).catch(() => lib.setInspect(a))} onToggle={(a) => toggleSelectedMedia({ asset_id: a.id, filename: a.filename, kind: a.kind, thumbnail_url: a.segments[0]?.thumbnail_url || a.preview_url })} onDelete={handleDelete} />
+          <LibraryGridBody loading={lib.loading} visible={visible} activeWs={activeWs} workspaceName={workspaceName} inspectId={lib.inspect?.id} onInspect={(a) => api.getAsset(activeWs, a.id).then(lib.setInspect).catch(() => lib.setInspect(a))} onToggle={(a) => toggleSelectedMedia(toSelectedFromAsset(a))} onDelete={handleDelete} />
         </div>
         <footer className="flex items-center justify-between border-t border-outline-variant pt-4">
           <span className="font-label text-[12px] text-on-surface-variant">Dung lượng đã lập chỉ mục: {formatBytes(totalBytes)}</span>

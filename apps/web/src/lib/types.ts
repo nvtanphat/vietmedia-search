@@ -25,8 +25,10 @@ export interface AuthTokenResponse {
 export interface SegmentSummary {
   id: string;
   kind: string;
+  unit_key?: string | null;
   start_ms: number | null;
   end_ms: number | null;
+  bbox?: number[] | null;
   thumbnail_url: string | null;
   feature_state: string;
 }
@@ -103,9 +105,18 @@ export interface SearchResponse {
   latency_ms: { total: number; retrieval: number; rerank: number };
 }
 
+export interface EvidenceRef {
+  asset_id: string;
+  segment_id?: string | null;
+  start_ms?: number | null;
+  end_ms?: number | null;
+  bbox?: number[] | null;
+}
+
 export interface CitationItem {
   evidence_id: string;
   asset_id: string;
+  asset_version_id?: string | null;
   filename: string;
   kind: MediaKind;
   media_type?: string | null;
@@ -113,6 +124,7 @@ export interface CitationItem {
   start_ms: number | null;
   end_ms: number | null;
   bbox?: number[] | null;
+  audio_events?: string[] | null;
 }
 
 export interface QALatencyBreakdown {

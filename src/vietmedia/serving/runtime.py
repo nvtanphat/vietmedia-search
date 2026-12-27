@@ -39,11 +39,15 @@ from src.vietmedia.serving.dispatch import (
     run_bounded,
 )
 from src.vietmedia.serving.loader import (
+    RESIDENCY_BUDGET_MB,
+    acquire_qa_slot,
     build_vl_reranker,
     init_selective_policy,
-    load_verified_qa,
     load_verified_retrieval,
+    release_cuda_cache,
+    run_rerank_with_residency,
 )
+from src.vietmedia.serving.residency import ModelResidencyManager
 from src.vietmedia.serving.scheduler import (
     DeadlineScheduler,
     InferenceQueueFullError,
@@ -103,6 +107,7 @@ class AIRuntime:
         self._retrieval: SiglipRetrievalEncoder | None = None
         self._qa: Qwen3VLAdapter | None = None
         self._reranker: Qwen3VLRerankerAdapter | None = None
+        self._residency = ModelResidencyManager(budget_mb=RESIDENCY_BUDGET_MB, cleanup_fn=release_cuda_cache)
         self._text_cache = TextEmbeddingCache(max_size=512)
         self._tls = threading.local()
 
@@ -135,15 +140,31 @@ class AIRuntime:
 
     def qa_adapter(self) -> Qwen3VLAdapter:
         with self._init_lock:
-            if self._qa is None:
-                self._qa = load_verified_qa(self.settings, self.effective_qa_config)
-            return self._qa
+            return acquire_qa_slot(self)
 
     def reranker(self) -> Qwen3VLRerankerAdapter:
         with self._init_lock:
             if self._reranker is None:
                 self._reranker = build_vl_reranker(self.settings, self.runtime_policy)
             return self._reranker
+
+    def rerank_candidates(self, **kw: Any) -> tuple[list[tuple[Any, float, float | None]], str | None, dict[str, Any]]:
+        cands = kw["candidates"]
+        n_vis = sum(1 for c in cands if getattr(c, "has_visual_evidence", lambda: False)())
+        spec = RequestCostSpec(task_kind="rerank_multimodal", num_images=n_vis)
+        return self._run_bounded(
+            lambda: run_rerank_with_residency(
+                self,
+                query_vi=kw["query_vi"],
+                candidates=cands,
+                instruction=kw.get("instruction"),
+                rerank_weight=kw.get("rerank_weight"),
+                base_weight=kw.get("base_weight"),
+            ),
+            timeout_s=kw.get("timeout_s"),
+            lane="qa",
+            cost_spec=spec,
+        )
 
     def _run_bounded(
         self,
@@ -232,21 +253,7 @@ class AIRuntime:
         )
 
     def answer_qa(
-        self,
-        *,
-        question_vi: str,
-        images: list[Any],
-        evidence: list[EvidenceItem],
-        qa_mode: str = "QA-S",
-        annotated_relevant_sources: set[str] | None = None,
-        timeout_s: float | None = None,
-        offered_at: float | None = None,
-        total_pixel_budget: int | None = None,
-        return_logprobs: bool = False,
-        include_evidence_context: bool = False,
-        allocation_weights: list[float] | None = None,
-        use_selective_citations: bool = False,
-        allow_visual_fallback: bool = False,
+        self, *, question_vi: str, images: list[Any], evidence: list[EvidenceItem], qa_mode: str = "QA-S", **kw: Any
     ) -> QAResponse:
         return dispatch_answer_qa(
             self,
@@ -254,15 +261,15 @@ class AIRuntime:
             images=images,
             evidence=evidence,
             qa_mode=qa_mode,
-            annotated_relevant_sources=annotated_relevant_sources,
-            timeout_s=timeout_s,
-            offered_at=offered_at,
-            total_pixel_budget=total_pixel_budget,
-            return_logprobs=return_logprobs,
-            include_evidence_context=include_evidence_context,
-            allocation_weights=allocation_weights,
-            use_selective_citations=use_selective_citations,
-            allow_visual_fallback=allow_visual_fallback,
+            annotated_relevant_sources=kw.get("annotated_relevant_sources"),
+            timeout_s=kw.get("timeout_s"),
+            offered_at=kw.get("offered_at"),
+            total_pixel_budget=kw.get("total_pixel_budget"),
+            return_logprobs=bool(kw.get("return_logprobs", False)),
+            include_evidence_context=bool(kw.get("include_evidence_context", False)),
+            allocation_weights=kw.get("allocation_weights"),
+            use_selective_citations=bool(kw.get("use_selective_citations", False)),
+            allow_visual_fallback=bool(kw.get("allow_visual_fallback", False)),
         )
 
     def verify_evidence_labels(
@@ -281,6 +288,8 @@ class AIRuntime:
     def shutdown(self) -> None:
         self._shutdown = True
         self._scheduler.shutdown()
+        for slot in ("reranker_vl_2b", "qa_qwen3_vl"):
+            self._residency.release(slot)
         for attr in (self._retrieval, self._qa, self._reranker):
             if attr is not None:
                 attr.unload()

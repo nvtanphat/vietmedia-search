@@ -129,12 +129,30 @@ function TurnView({ turn, thumbMap, onSelectCitation, onDelete }: { turn: QaTurn
   );
 }
 
-function persistCompletedTurn(activeWs: string, wsName: string, turnId: string, q: string, resp: QAResponse) {
-  saveQaSession({ id: resp.request_id || turnId, workspace_id: activeWs, workspace_name: wsName, question: q, response: resp, created_at: new Date().toISOString() });
+function persistCompletedTurn(userId: string, activeWs: string, wsName: string, turnId: string, q: string, resp: QAResponse) {
+  if (!userId) return;
+  saveQaSession({ id: resp.request_id || turnId, user_id: userId, workspace_id: activeWs, workspace_name: wsName, question: q, response: resp, created_at: new Date().toISOString() });
+}
+
+function toEvidenceRef(m: { asset_id: string; segment_id?: string | null; start_ms?: number | null; end_ms?: number | null; bbox?: number[] | null }) {
+  return { asset_id: m.asset_id, segment_id: m.segment_id ?? null, start_ms: m.start_ms ?? null, end_ms: m.end_ms ?? null, bbox: m.bbox ?? null };
+}
+
+function buildAskPayload(
+  activeWs: string,
+  question: string,
+  selectedMedia: { asset_id: string; segment_id?: string | null; start_ms?: number | null; end_ms?: number | null; bbox?: number[] | null }[],
+) {
+  const refs = selectedMedia.map(toEvidenceRef);
+  return { workspace_id: activeWs, question, evidence_refs: refs.length > 0 ? refs : undefined, top_k: 4 };
+}
+
+function resolveWorkspaceName(workspaces: { id: string; name: string }[], activeWs: string): string {
+  return workspaces.find((w) => w.id === activeWs)?.name ?? "Kho hiện tại";
 }
 
 function useAiChat() {
-  const { activeWs, workspaces, selectedMedia, clearSelectedMedia, openAuth } = useSession();
+  const { user, activeWs, workspaces, selectedMedia, clearSelectedMedia, openAuth } = useSession();
   const [question, setQuestion] = useState("");
   const [turns, setTurns] = useState<QaTurn[]>([]);
   const [busy, setBusy] = useState(false);
@@ -148,10 +166,9 @@ function useAiChat() {
     setQuestion(""); setBusy(true);
     setTurns((prev) => [...prev, { id: turnId, question: q, loading: true }]);
     try {
-      const ids = selectedMedia.map((m) => m.asset_id);
-      const resp = await api.askQA({ workspace_id: activeWs, question: q, asset_ids: ids.length > 0 ? ids : undefined, top_k: 4 });
+      const resp = await api.askQA(buildAskPayload(activeWs, q, selectedMedia));
       setTurns((prev) => prev.map((t) => (t.id === turnId ? { ...t, loading: false, response: resp } : t)));
-      persistCompletedTurn(activeWs, workspaces.find((w) => w.id === activeWs)?.name ?? "Kho hiện tại", turnId, q, resp);
+      persistCompletedTurn(user?.id ?? "", activeWs, resolveWorkspaceName(workspaces, activeWs), turnId, q, resp);
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Truy vấn QA thất bại.";
       setTurns((prev) => prev.map((t) => (t.id === turnId ? { ...t, loading: false, error: msg } : t)));

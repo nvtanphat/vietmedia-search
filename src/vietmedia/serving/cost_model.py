@@ -48,6 +48,7 @@ class RequestCostModel:
         "qa_single": 3100.0,
         "qa_multi": 4800.0,
         "qa_verify": 2150.0,
+        "rerank_multimodal": 1200.0,
     }
 
     def __init__(
@@ -89,6 +90,8 @@ class RequestCostModel:
             if spec.max_new_tokens > 64:
                 extra += 14.0 * min(spec.max_new_tokens - 64, 256)
             return extra
+        if spec.task_kind == "rerank_multimodal":
+            return 280.0 * max(0, spec.num_images) + 220.0 * max(0, spec.crop_count)
         if spec.task_kind == "retrieval_image" and spec.num_images > 1:
             return 85.0 * (spec.num_images - 1)
         return 0.0

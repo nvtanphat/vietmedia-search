@@ -51,7 +51,7 @@
     "base_weight": 0.25,
     "timeout_s": 20.0,
     "use_distractor_pruning": true,
-    "fallback_on_error": true
+    "fallback_on_error": false
   },
   "selective": {
     "enabled": false,

@@ -56,12 +56,10 @@ def select_relevant_ocr_context(question_vi: str, ocr_text: str | None, *, max_c
     return _pack_top_segments(segs, _norm_tokens(question_vi), max_chars) if segs else raw[:max_chars]
 
 
-def _base_weight(
-    idx: int, retrieval_scores: list[float] | None, max_sc: float, use_scores: bool, use_rank_decay: bool
-) -> float:
+def _base_weight(idx: int, retrieval_scores: list[float] | None, max_sc: float, use_scores: bool) -> float:
     if use_scores and retrieval_scores:
         return 0.8 + 0.2 * (max(0.0, float(retrieval_scores[idx])) / max_sc)
-    return (1.0 / ((idx + 1) ** 0.5)) if use_rank_decay else 1.0
+    return 1.0
 
 
 def compute_question_aware_allocation_weights(
@@ -71,7 +69,6 @@ def compute_question_aware_allocation_weights(
     *,
     floor_ratio: float = 0.75,
     max_boost: float = 0.35,
-    use_rank_decay: bool = False,
 ) -> list[float]:
     """Compute balanced pixel allocation weights that prevent starving lower-ranked evidence."""
     if not evidence:
@@ -80,7 +77,7 @@ def compute_question_aware_allocation_weights(
     use_scores = bool(retrieval_scores and len(retrieval_scores) == len(evidence))
     max_sc = max([max(0.0, float(s)) for s in (retrieval_scores or [])] + [1e-6])
     raw_weights = [
-        _base_weight(idx, retrieval_scores, max_sc, use_scores, use_rank_decay)
+        _base_weight(idx, retrieval_scores, max_sc, use_scores)
         + min(
             max_boost,
             max_boost * _token_overlap_ratio(q_toks, _norm_tokens(_evidence_text_blob(item)))
@@ -89,7 +86,7 @@ def compute_question_aware_allocation_weights(
         for idx, item in enumerate(evidence)
     ]
     mean_w = sum(raw_weights) / max(1, len(raw_weights))
-    floor_w = mean_w * max(0.0, min(1.0, floor_ratio)) if not use_rank_decay else 0.15
+    floor_w = mean_w * max(0.0, min(1.0, floor_ratio))
     return [round(max(floor_w, w), 4) for w in raw_weights]
 
 

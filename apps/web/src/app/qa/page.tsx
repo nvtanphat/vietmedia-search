@@ -110,18 +110,18 @@ function SessionListBody({ sessions, activeId, onSelect }: { sessions: SavedQaSe
 
 export default function QAPage() {
   const router = useRouter();
-  const { activeWs, selectedMedia, toggleSelectedMedia } = useSession();
+  const { user, activeWs, selectedMedia, toggleSelectedMedia } = useSession();
   const preview = useMediaPreviewModal(activeWs);
   const [sessions, setSessions] = useState<SavedQaSession[]>([]);
   const [activeId, setActiveId] = useState<string>("");
-
-  useEffect(() => { const loaded = loadQaHistory(activeWs); setSessions(loaded); setActiveId(loaded[0]?.id ?? ""); }, [activeWs]);
+  const userId = user?.id ?? "";
+  useEffect(() => { const loaded = loadQaHistory(userId, activeWs); setSessions(loaded); setActiveId(loaded[0]?.id ?? ""); }, [userId, activeWs]);
   const activeSession = sessions.find((s) => s.id === activeId) ?? sessions[0] ?? null;
-  const handleDelete = (id: string) => { const next = removeQaSession(activeWs, id); setSessions(next); setActiveId((prev) => (prev === id ? next[0]?.id ?? "" : prev)); };
-  const handleClearAll = () => { clearQaHistory(activeWs); setSessions([]); setActiveId(""); };
+  const handleDelete = (id: string) => { const next = removeQaSession(userId, activeWs, id); setSessions(next); setActiveId((prev) => (prev === id ? next[0]?.id ?? "" : prev)); };
+  const handleClearAll = () => { clearQaHistory(userId, activeWs); setSessions([]); setActiveId(""); };
   const handleContinue = (s: SavedQaSession) => {
     const existing = new Set(selectedMedia.map((m) => m.asset_id));
-    s.response.citations.forEach((c) => { if (!existing.has(c.asset_id)) toggleSelectedMedia({ asset_id: c.asset_id, filename: c.filename, kind: c.kind, thumbnail_url: null, start_ms: c.start_ms, end_ms: c.end_ms }); });
+    s.response.citations.forEach((c) => { if (!existing.has(c.asset_id)) toggleSelectedMedia({ asset_id: c.asset_id, segment_id: c.segment_id, filename: c.filename, kind: c.kind, thumbnail_url: null, start_ms: c.start_ms, end_ms: c.end_ms, bbox: c.bbox }); });
     router.push("/");
   };
   return (

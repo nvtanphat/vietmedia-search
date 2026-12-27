@@ -2,6 +2,7 @@ import { getStoredToken } from "./storage";
 import type {
   AssetDetail,
   AuthTokenResponse,
+  EvidenceRef,
   JobStatus,
   QAResponse,
   SearchResponse,
@@ -97,7 +98,7 @@ export const api = {
     top_k?: number;
     mode?: "hybrid" | "dense" | "bm25";
   }) => apiFetch<SearchResponse>("/v1/search", { method: "POST", body: JSON.stringify(body) }),
-  askQA: (body: { workspace_id: string; question: string; asset_ids?: string[]; top_k?: number }) =>
+  askQA: (body: { workspace_id: string; question: string; asset_ids?: string[]; evidence_refs?: EvidenceRef[]; top_k?: number }) =>
     apiFetch<QAResponse>("/v1/qa", { method: "POST", body: JSON.stringify(body) }),
 };
 

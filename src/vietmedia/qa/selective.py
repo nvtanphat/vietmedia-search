@@ -88,6 +88,7 @@ class SelectiveAnswerPolicy:
         return {
             "top1_visual": float(signal.get("top1_visual", 0.0)),
             "visual_margin": float(signal.get("visual_margin", 0.0)),
+            "rerank_top1": float(signal.get("rerank_top1", 0.0)),
             "ocr_overlap": float(signal.get("ocr_overlap", 0.0)),
             "bm25_top1_norm": min(1.0, float(signal.get("bm25_top1", 0.0)) / 10.0),
             "mean_logprob": lp_norm,

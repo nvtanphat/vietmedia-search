@@ -8,22 +8,28 @@ import numpy as np
 
 from src.vietmedia.retrieval.temporal import TemporalProposal, temporal_iou
 from src.vietmedia.retrieval.temporal_fusion import (
+    center_frame_embeddings,
     compute_oracle_proposal_recall,
+    compute_window_contrast,
     fuse_temporal_modalities,
     normalize_branch_scores,
+    smooth_temporal_scores,
 )
 
 DEFAULT_WINDOW_SCALES_MS: tuple[int, ...] = (2000, 4000, 8000, 16000)
 
 __all__ = [
     "DEFAULT_WINDOW_SCALES_MS",
+    "center_frame_embeddings",
     "compute_oracle_proposal_recall",
+    "compute_window_contrast",
     "fuse_temporal_modalities",
     "generate_multiscale_windows",
     "normalize_branch_scores",
     "pool_window_scores",
     "refine_proposal_boundaries",
     "retrieve_multiscale_moments",
+    "smooth_temporal_scores",
     "soft_temporal_nms",
 ]
 
@@ -58,6 +64,7 @@ def _append_scale_windows(
     stride_ratio: float,
     pool_method: str,
     top_m: int,
+    contrast_beta: float = 0.0,
 ) -> None:
     stride_ms = max(500, int(round(scale_ms * stride_ratio)))
     start_ms = w_idx = 0
@@ -66,7 +73,9 @@ def _append_scale_windows(
         if end_ms - start_ms >= min(1000, scale_ms // 2) or w_idx == 0:
             idxs = _window_frame_indices(pts_arr, start_ms, end_ms)
             if idxs.size > 0:
-                sc = pool_window_scores(scores_arr[idxs], method=pool_method, top_m=top_m)
+                sc = pool_window_scores(scores_arr[idxs], method=pool_method, top_m=top_m) - compute_window_contrast(
+                    scores_arr, pts_arr, idxs, beta=contrast_beta
+                )
                 out.append(
                     TemporalProposal(
                         video_id,
@@ -84,6 +93,34 @@ def _append_scale_windows(
         w_idx += 1
 
 
+def _append_shot_proposals(
+    out: list[TemporalProposal],
+    video_id: str,
+    shot_spans_ms: list[tuple[int, int]] | None,
+    shot_scores: np.ndarray | None,
+    duration_ms: int = 0,
+) -> None:
+    if not shot_spans_ms or shot_scores is None or len(shot_spans_ms) != len(shot_scores):
+        return
+    has_windows = bool(out)
+    for si, (s_ms, e_ms) in enumerate(shot_spans_ms):
+        span_ms = int(e_ms) - int(s_ms)
+        # On static-camera videos shot detection emits one full-video span; adding it unpenalized defeats localization.
+        if has_windows and duration_ms > 0 and span_ms >= duration_ms * 0.90:
+            continue
+        out.append(
+            TemporalProposal(
+                video_id,
+                int(s_ms),
+                max(int(s_ms) + 500, int(e_ms)),
+                float(shot_scores[si]),
+                f"{video_id}::shot_{si}",
+                "shot",
+                (int(s_ms) + int(e_ms)) // 2,
+            )
+        )
+
+
 def generate_multiscale_windows(
     video_id: str,
     duration_ms: int,
@@ -94,11 +131,14 @@ def generate_multiscale_windows(
     stride_ratio: float = 0.5,
     pool_method: str = "top_m",
     top_m: int = 2,
+    contrast_beta: float = 0.0,
+    smooth_kernel: int = 1,
     shot_spans_ms: list[tuple[int, int]] | None = None,
     shot_scores: np.ndarray | None = None,
 ) -> list[TemporalProposal]:
     """Generate overlapping multi-scale temporal window proposals across the full decoded timeline."""
-    pts_arr, scores_arr = np.asarray(pts_ms, dtype=np.int64), np.asarray(frame_scores, dtype=np.float32)
+    pts_arr = np.asarray(pts_ms, dtype=np.int64)
+    scores_arr = smooth_temporal_scores(np.asarray(frame_scores, dtype=np.float32), kernel_size=smooth_kernel)
     if pts_arr.size == 0 or scores_arr.size != pts_arr.size:
         return []
     safe_dur = max(int(duration_ms), int(pts_arr[-1]) + 1000)
@@ -107,21 +147,9 @@ def generate_multiscale_windows(
         if scale_ms > safe_dur * 2 and out:
             continue
         _append_scale_windows(
-            out, video_id, safe_dur, pts_arr, scores_arr, int(scale_ms), stride_ratio, pool_method, top_m
+            out, video_id, safe_dur, pts_arr, scores_arr, int(scale_ms), stride_ratio, pool_method, top_m, contrast_beta
         )
-    if shot_spans_ms and shot_scores is not None and len(shot_spans_ms) == len(shot_scores):
-        for si, (s_ms, e_ms) in enumerate(shot_spans_ms):
-            out.append(
-                TemporalProposal(
-                    video_id,
-                    int(s_ms),
-                    max(int(s_ms) + 500, int(e_ms)),
-                    float(shot_scores[si]),
-                    f"{video_id}::shot_{si}",
-                    "shot",
-                    (int(s_ms) + int(e_ms)) // 2,
-                )
-            )
+    _append_shot_proposals(out, video_id, shot_spans_ms, shot_scores, duration_ms=safe_dur)
     return out
 
 
@@ -245,6 +273,8 @@ def retrieve_multiscale_moments(
         scales_ms=opts.get("scales_ms", DEFAULT_WINDOW_SCALES_MS),  # type: ignore[arg-type]
         pool_method=str(opts.get("pool_method", "top_m")),
         top_m=int(opts.get("top_m", 2)),  # type: ignore[call-overload]
+        contrast_beta=float(opts.get("contrast_beta", 0.0)),  # type: ignore[arg-type]
+        smooth_kernel=int(opts.get("smooth_kernel", 1)),  # type: ignore[call-overload]
         shot_spans_ms=opts.get("shot_spans_ms"),  # type: ignore[arg-type]
         shot_scores=opts.get("shot_scores"),  # type: ignore[arg-type]
     )

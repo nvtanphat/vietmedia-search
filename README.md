@@ -5,133 +5,93 @@
 [![Next.js 15.5](https://img.shields.io/badge/Next.js-15.5.12-000000?logo=next.js&logoColor=white)](apps/web/package.json)
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 
-Self-hosted Vietnamese multimodal search and citation-grounded Visual QA for images, infographics, and short video clips. Runs both `SigLIP-2` (retrieval) and 4-bit `Qwen3-VL-8B` (Visual QA) concurrently on a single 16 GB GPU (NVIDIA Tesla T4) with workspace-level isolation and no external inference APIs.
+Self-hosted Vietnamese multimodal media search and citation-grounded QA engine for **images, infographics, video clips/moments, and audio**. Built around open-weight models (`<= 8B`), zero paid external inference APIs, strict workspace multi-tenancy, and a flat editorial **Evidence Studio** frontend.
 
-## Capabilities
+## Problem & Value
 
-- **Multimodal Vietnamese Retrieval:** Text-to-image, image-to-text, and clip-level text-to-video search using fine-tuned `SigLIP-2` dual-tower embeddings (`dim=1152`) combined with Vietnamese-aware Okapi BM25 and Reciprocal Rank Fusion (RRF).
-- **Grounded Visual QA:** Single- and multi-image question answering over selected assets or workspace-wide retrieval-augmented context using 4-bit quantized `Qwen3-VL-8B-Instruct` with dynamic resolution (`1.2M` pixel budget aligned to Qwen3-VL's `32px` spatial grid) and clean `EasyOCR` text indexing.
-- **Selective Answering:** Calibrated logistic verification gate combining visual similarity, lexical confidence, OCR overlap, generation log-probability, source coverage, and base-model sufficiency/verification checks to abstain when evidence is insufficient.
-- **Multi-Tenant Media Operations:** JWT authentication, workspace-scoped authorization, checksum-verified idempotent uploads, asynchronous CPU ingestion, reindexing, fenced retry/lease recovery, transactional outbox dispatch, and orphan-free deletion across PostgreSQL, Qdrant, and MinIO.
-- **Single-GPU-Owner Serving:** Dedicated `ai-service` owns both locked models once per host behind a cost-aware deadline scheduler (`cost_aware_deadline`) with bounded queues, cooperative cancellation, exact processor/tokenizer cost estimation, SHA-256 adapter verification, and fail-closed policy loading.
+Journalists, analysts, and researchers working with Vietnamese visual and multimedia archives face fragmented workflows: finding exact charts, text-dense infographics, video moments, or spoken evidence across thousands of files, then answering numeric or comparative questions with verifiable citations. VietMedia Search unifies retrieval and grounded QA inside one self-hosted stack compatible with a single `16 GB` GPU (NVIDIA Tesla T4).
 
-## System Architecture & AI Pipeline
+## Architecture
 
 ![VietMedia Search System Architecture](docs/assets/architecture.svg)
 
-- **Retrieval pipeline:** Queries are NFC-normalized and lowercased; visual encoding uses `google/siglip2-so400m-patch14-384` (`max_length=64`, `float16`, `4`-frame mean pooling for videos). Lexical infographic search indexes clean `EasyOCR` text with Vietnamese Okapi BM25 (`top-3` evidence selection).
-- **QA & grounding pipeline:** `Qwen/Qwen3-VL-8B-Instruct` (4-bit NF4, FP16 compute, `sdpa`, language-only LoRA) answers deterministically (`temperature=0.0`) with verifiable `evidence_id` citations referencing retrieved source images or video segments.
-- **Production/offline separation:** `src/vietmedia/` never imports `apps/` or `offline/`, `apps/` never imports `offline/`, and production Docker images exclude `offline/` completely.
+- **Web UI (`apps/web`):** Evidence Studio (`Next.js 15.5.12`, `React 19`, `TypeScript`), warm ivory editorial palette, 3-column split workspace across `/`, `/library`, `/upload`, and `/qa`, passing explicit `evidence_refs` (`segment_id`, `start_ms`, `end_ms`, `bbox`) and isolating saved QA history by `(user_id, workspace_id)`.
+- **Control Plane (`apps/api`, `apps/worker`):** FastAPI REST API, JWT auth, workspace ACL, idempotent SHA-256 presigned uploads to MinIO, PostgreSQL 16 + Alembic migrations, Redis 7 + Celery CPU workers with monotonic fencing tokens and purge cleanup.
+- **Single-GPU AI Service (`src/vietmedia/serving`):** Dedicated `ai-service` owns `SigLIP-2`, `Qwen3-VL-8B`, and opt-in `Qwen3-VL-Reranker-2B` behind `DeadlineScheduler` and `ModelResidencyManager` (`14,500 MB` budget, sequential swap on `16 GB` T4). `AIRuntime` and `RemoteAIRuntime` share `RuntimeProtocol` with zero silent fallback when reranking is enabled (`HTTP 503`).
+- **Strict Boundaries:** `src/vietmedia/` never imports `apps/` or `offline/`; `apps/` never imports `offline/`; production Docker images exclude `offline/`.
 
-See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [docs/AI_PIPELINE.md](docs/AI_PIPELINE.md) for full details.
+## Multimodal Pipelines
 
-## Technology Stack
+| Modality / Stage | Production Default (`runtime_policy.json`) | Opt-In Candidate Extensions |
+|---|---|---|
+| **Image Retrieval (T2I / I2T)** | `SigLIP-2 SO400M Dual-LoRA` (`1152`-d `visual_vi`) | Region/crop `I2` fusion (`0.6` global + `0.4` best region) & crop I2I |
+| **Infographic Text Search** | Clean `EasyOCR` (`lang=vi`) + Vietnamese Okapi BM25 | Polygon span provenance (`spans_json`) |
+| **Video Retrieval** | `SigLIP-2` 4-frame uniform mean pooling | Full-video PTS streaming + multi-scale `8/16/32/64s` windows + Top-m + Soft-NMS |
+| **Audio Intelligence** | Upload/playback schema ready | `Whisper Large V3 Turbo` (PyTorch FP16) + `LAION-CLAP` (`512`-d separate `audio_clap` space + offline VI→EN map) |
+| **RAG Reranking** | Disabled by default | **`Qwen/Qwen3-VL-Reranker-2B`** (inference-only binary head, `/internal/rerank`, fail-closed `HTTP 503`) |
+| **Grounded QA** | `Qwen3-VL-8B-Instruct` NF4 (`FullCorpus_final`, `1.2M`, `32px` grid) | **`Balanced_warm_pilot`** (`800` rows `50/50`) + `strict_m3_s_prune` + calibrated `rerank_top1` selective gate |
 
-| Layer | Technologies |
-|---|---|
-| **AI & Serving** | PyTorch, Transformers, PEFT, bitsandbytes (4-bit NF4), `SigLIP-2 SO400M`, `Qwen3-VL-8B-Instruct`, `EasyOCR`, FastAPI (`ai-service`) |
-| **Backend & Async** | FastAPI, Pydantic, SQLAlchemy 2, Alembic, PostgreSQL 16, Celery, Redis 7 |
-| **Search & Storage** | Qdrant `v1.12.4` (versioned vector collections), MinIO (`cgr.dev/chainguard/minio`), custom Vietnamese BM25 + RRF |
-| **Frontend** | Next.js `15.5.12`, React 19, TypeScript |
-| **Packaging & CI** | Docker, Docker Compose (`--profile gpu` / CPU-only), GitHub Actions (lint, tests, frontend build, CPU/GPU image builds) |
+## Models, Datasets & Checkpoints
 
-## Benchmarks & Scope
+- **Historical Locked Defaults ([configs/releases/release_lock.json](configs/releases/release_lock.json)):**
+  - `google/siglip2-so400m-patch14-384` + `R2_dual_lora` (`ba3d0cee...`)
+  - `Qwen/Qwen3-VL-8B-Instruct` + `FullCorpus_final` (`7a76c467...`), rollback `ExpA_final` (`a47564ae...`)
+- **Unified Candidate ([configs/releases/release_lock_unified_candidate.json](configs/releases/release_lock_unified_candidate.json) + [runtime_policy_unified_candidate.json](configs/releases/runtime_policy_unified_candidate.json)):**
+  - Retrieval: `SigLIP-2` + **`FULL_J2_warm_dual_cont_150`** (`f376a3bc...`, `8f` clip / `4f` compatible)
+  - Reranker: `Qwen/Qwen3-VL-Reranker-2B` (`4bd860ac...`, Apache-2.0; replaces deleted `0.6B`)
+  - QA Reader: `Qwen3-VL-8B-Instruct` NF4 + **`Balanced_warm_pilot`** (`652d6d5b...`)
+- **Datasets:** `UIT-OpenViIC`, `MSVD-Vi` (no audio tracks), `ViInfographicVQA` (disjoint `val_300` `120/60/120`, `dev_60`, `frozen_50`), plus extension benchmarks `TACoS`, `FLEURS vi_vn`, and `ESC-50`. See [docs/DATASETS.md](docs/DATASETS.md) and [docs/TRAINING.md](docs/TRAINING.md).
 
-All evaluations follow strict split isolation and identical production-serving preprocessing. Full protocols, ablations, and artifact provenance are documented in [docs/EVALUATION.md](docs/EVALUATION.md).
+## Verified Benchmarks & Honest Status
 
-### Retrieval & Visual QA
+All numbers come from SHA-256-verified runs on Tesla T4 (`runs/final_opt/sha256_manifest.json` + historical run IDs). Historical default policy stays immutable `2.1.0`; unified candidate decision is **`PROMOTE_CANDIDATE_WITH_EXPLICIT_GAPS`** (see [docs/RELEASE_DECISION.md](docs/RELEASE_DECISION.md)).
 
-| Benchmark | Pretrained Baseline | Production Configuration | Measured Gain |
-|---|---|---|---|
-| `MSVD-Vi` test (`175` clips / `875` queries) | `R@1=0.5566`, `R@5=0.7943`, `MRR=0.6664` | `SigLIP-2` Dual-LoRA: `R@1=0.6720`, `R@5=0.8983`, `R@10=0.9349`, `MRR=0.7718` | `+11.54 pp R@1` |
-| `UIT-OpenViIC` test (`2,001` imgs / `10,000` queries, zero-shot) | `T2I R@1=0.3488`, `I2T Hit@1=0.5637` | `SigLIP-2` Dual-LoRA: `T2I R@1=0.3948`, `R@5=0.6274`, `I2T Hit@1=0.5847` | `+4.60 pp T2I R@1` |
-| `ViInfographicVQA` Oracle QA (`32px` grid) | — | `Qwen3-VL-8B` QLoRA: `ANLS=0.7537`, `Paper=0.7620` (`Single=0.9019`, `Multi=0.6055`) | — |
-| `ViInfographicVQA` RAG (`k=3`) | Visual-only `ANLS=0.5255` | `OCR-BM25` + `Qwen3-VL-8B` QLoRA: `Evidence R@5=0.8767`, `ANLS=0.5704` (`Single=0.6949`, `Multi=0.4458`) | `+4.49 pp ANLS` |
-| Selective answering (holdout) | — | Calibrated logistic gate: Coverage `90.00%`, verified negative refusal `100.00%` | — |
+| Subsystem / Metric | Locked V2.1 Base | Unified Candidate | Gate / Reference | Status |
+|---|---:|---:|---|---|
+| `UIT-OpenViIC` test T2I (`2,001/10,000`) | `R@1=0.3944`, `R@5=0.6270`, `R@10=0.7141` | **`R@1=0.5450`, `R@5=0.7749`, `R@10=0.8432`** | `+15.06 pp R@1` (`CI95=[+14.19, +15.96] pp`) | **`PASS`** |
+| `MSVD-Vi` test (`175/875`) | `4f R@1=0.6720`, `R@5=0.8994` | **`4f=0.6789` / `8f=0.6949`**, `MRR=0.7834` | `≤ 1 pp` drop vs locked | **`PASS`** |
+| `TACoS` silent moment test (`25` vids / `150` q) | `mIoU=0.1645`, `R@5@0.5=0.2200` | **`mIoU=0.1657`**, **`R@5@0.5=0.3000`** | `R@5@0.5 ≥ 0.30` pass; `mIoU < 0.20` | **`PARTIAL_PASS`** |
+| `FLEURS vi_vn` ASR (`Whisper Turbo` FP16) | `WER=0.1534` | `WER=0.1534`, `RTF=0.0903`, `1,966 MB` | No regression (opt-in) | **`PASS`** *(opt-in)* |
+| `ESC-50` `LAION-CLAP` (VI→EN map) | — | `MRR=0.4295` (raw VI `0.0916`, EN `0.8912`) | Requires VI→EN map (opt-in) | **`PASS`** *(opt-in)* |
+| `ViInfographicVQA` Oracle (`frozen_50`, `32px`) | `ANLS=0.7537` (`M=0.6055`) | **`ANLS=0.7932` (`S=0.8845, M=0.7018`)** | `≥ 0.7537` | **`PASS`** |
+| `frozen_50` RAG `Evidence R@5` | `0.8767` | **`0.9400`** (`BM25(15) ∪ SigLIP(5) + 2B`) | `≥ 0.93` | **`PASS`** |
+| `frozen_50` E2E RAG `ANLS` | `0.5704` (`M=0.4458`) | **`0.6769`** (`paper=0.6818`, **`M=0.6093`**) | `Multi ≥ 0.60` pass; `ANLS -0.31 pp` vs `0.68` | **`PARTIAL_PASS`** |
+| `val300_hold` (`120`) E2E RAG `ANLS` | `0.4561` | **`0.5467`** (`S=0.5352, M=0.5564`) | `+9.06 pp` vs V3.1; `+1.36 pp` vs `FC` | **`IMPROVED`** |
+| Selective gate (real logprobs, `thr=0.35`) | `cov=0.7333` *(V3.2)* | `hold`: **`cov=0.858, ref=1.000`**; `f50`: `0.940 / 0.800` | `cov ≥ 0.85, ref ≥ 0.90` | **`PARTIAL_PASS`** |
+| Single-T4 live runtime (`final_t4_e2e.json`) | Search `24.74 ms`, `69.7%` VRAM | Embed **`5.15 ms`**, QA warm **`1,227 ms`**, `59.73%` VRAM, `99.75%` freed | Cold `2B↔8B` swap `20.4s / 80.8s` | **`PASS`** *(warm)* |
+| `semantic_claim_support` / Dynamic Video-RAG / Full Audio-RAG / Live Docker GPU E2E / post-refactor interactive browser E2E | — | — | Unannotated / not executed on Docker GPU host | **`NOT_EVALUATED`** |
 
-### Single-T4 Serving & Runtime
-
-| Metric | Measured Result |
-|---|---|
-| Live Qdrant `ANN Recall@10` vs. exact (`2,001` imgs / `200` queries) | `1.0000` |
-| Warm HTTP search `P95` / Selected-image QA (`c=1`) HTTP `P95` | `24.74 ms` / `9,341.51 ms` |
-| Sustained mixed stress (`c=4`, `15 min`, live HTTP) | `324/324` (`100.0%`), peak VRAM `69.69%`, memory growth `4.12%` |
-| Shutdown VRAM release / schema & citation validity | `100.0%` freed (`0 MB` remaining) / `100.0%` valid |
-| CPU-only Docker Compose footprint (UI, API, Postgres, Qdrant, MinIO, Celery) | `~464 MiB` total RAM; AI endpoints return HTTP `503` when GPU service is absent |
-
-### Scope & Requirements
-
-- **GPU requirement:** Full AI inference (`SigLIP-2` + `Qwen3-VL-8B` 4-bit) requires an NVIDIA GPU with `>= 16 GB` VRAM and NVIDIA Container Toolkit (`--profile gpu`). On CPU-only hosts, media management, authentication, and storage run normally while AI endpoints return `503`.
-- **Visual & OCR focus:** Video retrieval and QA operate on visual keyframes and extracted OCR text (`MSVD-Vi` clips contain no audio track, so ASR is not benchmarked for Vietnamese WER).
-- **Multi-image infographic reasoning:** Single-image infographic QA is strong (`ANLS=0.9019`), whereas cross-image reasoning across dense infographics remains more challenging (`Multi=0.4458` in end-to-end RAG).
-
-## Repository Structure
-
-```text
-apps/
-  api/          # FastAPI routes, SQLAlchemy models, Alembic migrations, S3/Qdrant adapters, services
-  worker/       # Thin Celery CPU worker (ingest, purge, outbox dispatch, lease recovery)
-  web/          # Next.js 15.5.12 + React 19 + TypeScript UI
-src/vietmedia/  # Canonical production AI runtime (zero apps/ or offline/ imports)
-  config/       # Typed ReleaseLock, RuntimePolicy domain schemas, fail-closed policy loader
-  grounding.py  # EvidenceItem, QAClaim, GroundingAudit, citation checks
-  perception/   # Media probing, shot detection, keyframes, EasyOCR/PaddleOCR, ASR
-  retrieval/    # SigLIP-2 encoder, exact top-k, Vietnamese BM25, RRF, routing
-  qa/           # Qwen3-VL adapter, dynamic resolution, direct-answer wrapper, RAG & selective policy
-  serving/      # DeadlineScheduler, model loader, bounded dispatch, AIRuntime, internal FastAPI app
-offline/        # Research, training, evaluation, release & Kaggle CLI (excluded from prod images)
-  datasets/     # Dataset audit and corpus builders
-  training/     # Unified SigLIP-2 & Qwen3-VL QLoRA trainers and checkpoint resume
-  evaluation/   # Shared evaluators and modular validation suites
-  release/      # Portable release bundle packager/verifier
-  kaggle/       # Kaggle CLI controller and thin remote entrypoints
-configs/        # models.json, datasets.plan.json, stages.json, releases/{release_lock,runtime_policy}.json
-deployment/     # docker-compose.yml, Dockerfile.{api,worker,web}
-tests/          # unit/{ai,data,infra}/ and integration/
-docs/           # ARCHITECTURE, AI_PIPELINE, EVALUATION, DEPLOYMENT, API
-```
-
-## Installation, Configuration & Usage
-
-### Local Verification (CPU)
+## Quickstart & Local Checks
 
 ```bash
-ruff check apps src offline tests
+# Copy environment config and run CPU-only Docker stack (~464 MiB RAM; AI endpoints return 503):
+cp .env.example .env
+docker compose --env-file .env -f deployment/docker-compose.yml up --build -d
+
+# Full stack with single-GPU-owner ai-service (>= 16 GB NVIDIA VRAM):
+docker compose --env-file .env -f deployment/docker-compose.yml --profile gpu up --build -d
+
+# Run CI quality gates locally
 ruff format --check apps src offline tests
+ruff check apps src offline tests
 python -m offline.check_code_quality
 vulture apps src offline --min-confidence 80 --exclude "*/migrations/*,*/__pycache__/*"
 mypy --config-file pyproject.toml --follow-imports=skip src/vietmedia apps/api apps/worker
-python -m compileall -q apps src offline tests
-python -m unittest discover -s tests -q
-
-# Frontend checks (apps/web)
-npm --prefix apps/web run typecheck
-npm --prefix apps/web run lint
-npm --prefix apps/web run build
+python -m unittest discover -s tests
+npm --prefix apps/web run typecheck && npm --prefix apps/web run lint && npm --prefix apps/web run build
 ```
 
-### Docker Compose Deployment
+## Documentation
 
-Copy `.env.example` to `.env`, set strong secrets (`POSTGRES_PASSWORD`, `VMS_S3_ACCESS_KEY`, `VMS_S3_SECRET_KEY`, `VMS_AUTH_JWT_SECRET`, `VMS_AI_SERVICE_TOKEN`), and place the locked release bundle at the path configured by `VMS_RELEASE_BUNDLE_HOST_DIR`. Resource limits (`mem_limit`, `cpus`), `VMS_AI_GPU_CONCURRENCY=1`, and lazy model loading (`VMS_AI_PRELOAD_MODELS=false`) are configured by default in [deployment/docker-compose.yml](deployment/docker-compose.yml).
+- [ARCHITECTURE.md](docs/ARCHITECTURE.md) — System topology, service boundaries, data flows, security
+- [DATASETS.md](docs/DATASETS.md) — Approved datasets, disjoint splits, licenses, audits
+- [AI_PIPELINE.md](docs/AI_PIPELINE.md) — Unified retrieval stack, `Qwen3-VL-Reranker-2B`, grounding, selective answering
+- [TRAINING.md](docs/TRAINING.md) — Locked & candidate checkpoints, Joint SigLIP-2 & Balanced QLoRA pipelines
+- [EVALUATION.md](docs/EVALUATION.md) — Protocols, immutable thresholds, verified results & CIs
+- [API.md](docs/API.md) — Public REST API and internal `ai-service` contracts
+- [DEPLOYMENT.md](docs/DEPLOYMENT.md) — Docker Compose, single-T4 sequential swap, remote GPU demos
+- [DEVELOPMENT.md](docs/DEVELOPMENT.md) — Naming rules, code quality gates, local dev workflow
+- [RELEASE_DECISION.md](docs/RELEASE_DECISION.md) — Final promotion verdict, gate matrix, and open gaps
+- Historical experiment reports live in [docs/experiments/](docs/experiments/).
 
-```bash
-cp .env.example .env
-
-# Full stack with single-GPU-owner ai-service (requires >= 16 GB NVIDIA VRAM):
-docker compose --env-file .env -f deployment/docker-compose.yml --profile gpu up --build -d
-
-# Resource-saving CPU-only stack (UI, Auth, Upload, MinIO, Postgres, Qdrant, Celery; AI endpoints return 503):
-docker compose --env-file .env -f deployment/docker-compose.yml up --build -d
-```
-
-Default ports: Web UI `3000`, API `8000`, Qdrant `6333`, MinIO API/Console `9000`/`9001`.
-
-### Documentation
-
-- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — System architecture, data flows, concurrency, and security boundaries.
-- [docs/AI_PIPELINE.md](docs/AI_PIPELINE.md) — Retrieval, OCR, Visual QA, selective answering, training, and serving internals.
-- [docs/EVALUATION.md](docs/EVALUATION.md) — Evaluation protocols, verified benchmarks, ablations, and artifact provenance.
-- [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) — Environment configuration, deployment, operations, and Kaggle CLI execution.
-- [docs/API.md](docs/API.md) — Public REST API and internal `ai-service` contracts.
-
-Secrets, `.env`, `runs/`, `data/`, `releases/`, and `*.safetensors` are excluded from Git. Released under the [Apache License 2.0](LICENSE).
+Secrets, `.env`, `runs/`, `data/`, `releases/`, and `*.safetensors` are excluded from Git. Released under [Apache License 2.0](LICENSE).

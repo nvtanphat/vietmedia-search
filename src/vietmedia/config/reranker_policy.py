@@ -23,7 +23,7 @@ class RerankerPolicyConfig:
     base_weight: float = 0.25
     timeout_s: float = 20.0
     use_distractor_pruning: bool = True
-    fallback_on_error: bool = True
+    fallback_on_error: bool = False
 
     @classmethod
     def from_dict(cls, raw: Any) -> RerankerPolicyConfig:
@@ -45,7 +45,7 @@ class RerankerPolicyConfig:
             base_weight=float(raw.get("base_weight", 0.25)),
             timeout_s=float(raw.get("timeout_s", 20.0)),
             use_distractor_pruning=bool(raw.get("use_distractor_pruning", True)),
-            fallback_on_error=bool(raw.get("fallback_on_error", True)),
+            fallback_on_error=bool(raw.get("fallback_on_error", False)),
         )
 
     def validate(self) -> None:

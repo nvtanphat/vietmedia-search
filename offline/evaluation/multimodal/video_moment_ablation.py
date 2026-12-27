@@ -200,9 +200,9 @@ def _resolve_moment_inputs(
 
 
 def _write_video_outputs(out_dir: Path, split: str, payload: dict[str, Any], moment_res: dict[str, Any]) -> None:
-    write_v3_report(out_dir, f"v31_video_{split}.json", payload)
+    write_v3_report(out_dir, f"video_{split}.json", payload)
     if "per_query" in moment_res:
-        (out_dir / f"v31_video_{split}_preds.jsonl").write_text(
+        (out_dir / f"video_{split}_preds.jsonl").write_text(
             "\n".join(json.dumps(r, ensure_ascii=False) for r in moment_res["per_query"]) + "\n", encoding="utf-8"
         )
 

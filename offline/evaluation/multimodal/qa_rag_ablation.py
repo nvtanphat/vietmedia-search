@@ -26,7 +26,7 @@ _VARIANTS = ("Q0", "Q1", "Q2")
 def _infer_row(
     adapter: Qwen3VLAdapter, q: str, imgs: list[Any], evs: list[EvidenceItem], variant: str, qa_mode: str
 ) -> Any:
-    weights = compute_question_aware_allocation_weights(q, evs, use_rank_decay=False) if variant != "Q0" else None
+    weights = compute_question_aware_allocation_weights(q, evs) if variant != "Q0" else None
     return adapter.answer(
         q,
         imgs,
@@ -99,11 +99,11 @@ def _execute_qa_variants(
         for v in variants:
             op = _run_oracle_variant(adapter, rows, img_dir, ocr_map, v)
             o_preds[v], o_res[v] = op, summarize_qa_rows(op)
-            shas[f"oracle_{v}"] = write_preds_jsonl(out_dir, f"v31_qa_{tag}_oracle_{v}.jsonl", op)
+            shas[f"oracle_{v}"] = write_preds_jsonl(out_dir, f"qa_{tag}_oracle_{v}.jsonl", op)
             if bm25_idx is not None:
                 rp = _run_rag_variant(adapter, rows, img_dir, ocr_map, bm25_idx, v, top_k=rag_top_k)
                 r_preds[v], r_res[v] = rp, summarize_qa_rows(rp, has_retrieval=True)
-                shas[f"rag_{v}"] = write_preds_jsonl(out_dir, f"v31_qa_{tag}_rag_{v}.jsonl", rp)
+                shas[f"rag_{v}"] = write_preds_jsonl(out_dir, f"qa_{tag}_rag_{v}.jsonl", rp)
         meta = {"adapter_active": adapter.adapter_active, "adapter_sha256": adapter.loaded_adapter_sha256}
         return o_res, r_res, compute_ci_block(o_preds, r_preds), shas, meta, peak_vram_mb(torch_mod)
     finally:
@@ -160,7 +160,7 @@ def run_v3_qa_rag_ablation(
     t0, tag = time.perf_counter(), str(opts.get("tag", "dev60"))
     if eval_jsonl is None or not eval_jsonl.is_file():
         payload = {"gate": "V3.1-QA", "status": "blocked_missing_eval_jsonl", "elapsed_s": 0.0}
-        write_v3_report(out_dir, f"v31_qa_{tag}.json", payload)
+        write_v3_report(out_dir, f"qa_{tag}.json", payload)
         return payload
     lock, img_dir, ocr_map, bm25_idx = _prepare_qa_context(lock_path, base_dir, out_dir, eval_jsonl, opts)
     rows = load_eval_rows(eval_jsonl, opts.get("max_samples"))
@@ -189,5 +189,5 @@ def run_v3_qa_rag_ablation(
         res[5],
         time.perf_counter() - t0,
     )
-    write_v3_report(out_dir, f"v31_qa_{tag}.json", payload)
+    write_v3_report(out_dir, f"qa_{tag}.json", payload)
     return payload

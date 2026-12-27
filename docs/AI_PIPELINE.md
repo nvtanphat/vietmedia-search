@@ -1,65 +1,74 @@
-# AI Pipeline
+# AI Pipeline: Retrieval, Multimodal RAG & Grounded QA
 
-Production inference and offline evaluation share the exact same runtime implementation under `src/vietmedia/`. Model revisions, adapter checksums, preprocessing contracts, and scheduling limits are pinned across two files:
+This document unifies VietMedia Search's canonical retrieval stack, multimodal reranking, grounded QA reader, and selective-answering pipeline. Machine-readable locks:
+- Immutable historical baseline: [configs/releases/release_lock.json](../configs/releases/release_lock.json) + [configs/releases/runtime_policy.json](../configs/releases/runtime_policy.json)
+- Subsystem architecture lock: [configs/releases/retrieval_architecture_lock.json](../configs/releases/retrieval_architecture_lock.json)
+- Promoted unified candidate: [configs/releases/release_lock_unified_candidate.json](../configs/releases/release_lock_unified_candidate.json) + [configs/releases/runtime_policy_unified_candidate.json](../configs/releases/runtime_policy_unified_candidate.json)
 
-- [configs/releases/release_lock.json](../configs/releases/release_lock.json) — immutable baseline provenance and locked checkpoints.
-- [configs/releases/runtime_policy.json](../configs/releases/runtime_policy.json) — effective runtime policy (`vms-runtime-v1-dev60-locked`), loaded **fail-closed** by `load_runtime_policy()` (`src/vietmedia/config.py`). Missing files, schema mismatches, or SHA-256 mismatches raise immediately with zero silent fallback.
-- [configs/evaluation_protocol.json](../configs/evaluation_protocol.json) — immutable evaluation baselines and acceptance thresholds (loaded fail-closed by `offline/evaluation/validation/common.py`).
-- `apps/api/config.py:Settings` derives all serving defaults directly from `src/vietmedia/serving/runtime.py:ServingSettings`, and both `AIRuntime` and `RemoteAIRuntime` conform to `RuntimeProtocol`.
+## 1. Unified Pipeline Architecture
 
-## Locked Models & Effective Contract
+```text
+Authorized Workspace Query / Upload
+  │
+  ├─ Ingestion (CPU Worker):
+  │    ffprobe/OpenCV PTS stream (internal gap check, dedup_delta=0.0)
+  │    -> Multi-segment identity (unit_key, parent_segment_id, bbox_json)
+  │    -> Clean EasyOCR (lang=vi, polygons in spans_json)
+  │    -> SigLIP-2 embeddings (1152-d visual_vi) & optional LAION-CLAP (512-d audio_clap)
+  │    -> Atomic Qdrant batch upsert fenced by worker_id:attempt
+  │
+  ├─ Standalone Search (/v1/search — no 2B/8B model load):
+  │    Vietnamese query / reference image / crop bbox
+  │    -> SigLIP-2 cosine search + OCR/ASR Okapi BM25
+  │    -> Rank-space fusion (RRF / weighted RRF; never raw SigLIP+CLAP sum)
+  │    -> Winning child-segment dedup (preserves segment_id, start_ms, end_ms, bbox)
+  │
+  └─ Multimodal RAG & Grounded QA (/v1/qa):
+       [1] Vietnamese Query Planner (src/vietmedia/qa/query_planner.py)
+       [2] Candidate Pool: BM25(15) ∪ SigLIP-2(5) (decoupled from VLM image cap)
+       [3] Qwen3-VL-Reranker-2B (src/vietmedia/retrieval/vl_reranker.py -> /internal/rerank)
+           - Image: 32px-aligned PIL + OCR (pixel-hashed cache, fail-closed HTTP 503)
+           - Video: ordered timestamped frames + OCR/ASR (skips >=90% full-video shots)
+           - Audio/Text: Whisper transcript + CLAP acoustic labels (zero fake images)
+       [4] Evidence Selection (strict_m3_s_prune candidate / fixed_k3 default):
+           - Strict multi-source cues (not plan.is_complex) allow k=3..4
+           - Single-source tight prune (rk >= max(0.35, 0.65 * top_rk)) keeps high pixel density
+           - Uniform dynamic resolution preserved (1.2M px, 32px grid, NO rank-decay)
+       [5] Qwen3-VL-8B-Instruct NF4 Reader (/internal/qa, sequential T4 swap)
+           - Clean visual prompt for infographics (raw OCR injection rejected: -3.72 pp)
+           - Untrusted ASR/CLAP text-proxy prompt for audio/video evidence
+       [6] Grounded Citation Audit & Selective Answering:
+           - Separates reference validity, lexical support, and unannotated semantic support
+           - Calibrated logistic gate (rerank_top1 + mean_logprob + ocr_overlap)
+```
 
-| Role | Base Model & Revision | Adapter / Artifact | SHA-256 | Effective Settings |
-|---|---|---|---|---|
-| **Retrieval (default)** | `google/siglip2-so400m-patch14-384` @ `e8e487298228002f3d8a82e0cd5c8ea9c567f57f` | `R2_dual_lora` | `ba3d0ceeb0529ac1c18326e8970f9bf4c8a8df2619a692d3d72b101177c08386` | `dim=1152`, `max_length=64`, `lowercase=True`, NFC, `float16`, `4`-frame mean pooling for video, `cosine_exact` |
-| **Visual QA (default)** | `Qwen/Qwen3-VL-8B-Instruct` @ `0c351dd01ed87e9c1b53cbc748cba10e6187ff3b` | `FullCorpus_final` (`16,119` QA) | `7a76c467108ee69ab344c1930a6444323f669aacb981ebdf0ff13d7dc83698e8` | 4-bit NF4, double quant, `float16` compute, `sdpa`, language-only LoRA (`r=16, alpha=32`), `1.2M` dynamic res, `32px` grid, `temperature=0.0`, `option_c_direct_wrapper` |
-| **Visual QA (rollback)** | `Qwen/Qwen3-VL-8B-Instruct` | `ExpA_final` (`4,800` balanced QA) | `a47564ae1f3814f2b18e3a7b9e919fc194a7b81d6f6fc0de8df6a3e915b43834` | Retained in release bundle for multi-image-heavy workloads |
-| **Retrieval (candidate, unpromoted)** | `SigLIP-2` @ `e8e48729...` | `R2+InfoE2` text-LoRA | `88334f528d63a55069abb0e3ac2e256c4b712cb7c307ea6729dd18a582b11ee7` | Frozen vision tower + text-tower LoRA (`r=16`); unpromoted due to unmet infographic gates |
+## 2. Retrieval Subsystems
 
-> `release_lock.json` retains `patch_multiple=28` as historical provenance. `runtime_policy.json` reconciles production inference to Qwen3-VL's true spatial factor `32` (`patch_size=16 × spatial_merge_size=2`).
+| Subsystem | Historical Default (`2.1.0`) | Unified Candidate | Status |
+|---|---|---|---|
+| **Text-to-Image / I2T** | `SigLIP-2` + `R2_dual_lora` (`ba3d0cee...`) | `SigLIP-2` + **`FULL_J2_warm_dual_cont_150`** (`f376a3bc...`) | Candidate beats default `+15.06 pp` OpenViIC R@1 |
+| **Image-to-Image / Region** | Disabled | Mode `I2` (`0.6` global + `0.4` best region) | Opt-in subset |
+| **Infographic Text Search** | Clean `EasyOCR` + Okapi BM25 (`k1=1.5, b=0.75`) | Clean `EasyOCR` + BM25 (`orig` diacritics kept) | **`production_default`** |
+| **Video Clip Retrieval** | `SigLIP-2` `4f` mean pooling | `FULL_J2_warm_dual_cont_150` **`8f` mean** (`4f` compatible) | Candidate `+2.29 pp` MSVD-Vi R@1 (`8f`) |
+| **Video Moment Localization** | Full-video PTS + `8/16/32/64s` + `top_m` | Shot-free `16/32/48s` `max` (`beta=0.5`) + `2B` rerank (`w=0.80`) | `R@5@0.5=0.3000`, `mIoU=0.1657` (`TACoS` only) |
+| **Speech Retrieval** | Schema ready | `Whisper Large V3 Turbo` (PyTorch FP16) | Opt-in (`FLEURS WER=0.1534`) |
+| **Audio Event Retrieval** | Schema ready | `LAION-CLAP` (`512`-d `audio_clap` + VI→EN map) | Opt-in (`ESC-50 MRR=0.4295`) |
 
-## Retrieval & Perception (`src/vietmedia/retrieval/`, `src/vietmedia/perception.py`)
+## 3. Critical Engineering Fixes Applied
 
-- **Text normalization:** Vietnamese Unicode NFC normalization and lowercasing before tokenization (`normalize_query_vi`).
-- **Image & video encoding:** Images are L2-normalized (`dim=1152`). Videos sample `4` uniform frames and aggregate with L2-normalized mean pooling (`aggregate_frame_embeddings`).
-- **OCR indexing:** Clean `EasyOCR` (`lang=vi`, `min_confidence=0.25`, `max_chars=2400`) is stored without UUID prefixes so BM25 scoring matches offline evaluation identically. `PaddleOCR 3.x` was excluded after hitting a CPU PIR/oneDNN `NotImplementedError`.
-- **Vietnamese BM25 & RRF:** `VietnameseBM25Index` tokenizes diacritics, numbers, and units (`tokenize_vi`). General workspace search supports dense, lexical, or RRF hybrid mode (`rrf_k=60`); workspace infographic RAG defaults to `r1_ocr_bm25` with `fixed_k3` per the active `RuntimePolicy`.
-- **Embedding generation isolation:** `compute_active_generation()` derives a deterministic tag (`siglip2_r2_e0_ba3d0cee` for default) from the active adapter SHA-256 and preprocessing config. Qdrant queries and caches are isolated by generation so changing an adapter triggers clean reindexing rather than mixing incompatible vectors.
+- **Static-camera degenerate shot fix (`src/vietmedia/retrieval/temporal_multiscale.py`):** `_append_shot_proposals` skips shots covering `>= 90%` of video duration when multiscale windows exist (`100%` of `TACoS` videos had `[0, duration]` shots that unfairly bypassed `contrast_beta`).
+- **Internal timestamp gap detection (`src/vietmedia/perception/video_stream.py`):** `_find_coverage_gaps()` detects missing internal segments and deducts them from `coverage_ratio`.
+- **Fail-closed reranker & pixel cache key (`src/vietmedia/retrieval/vl_reranker.py`):** `fallback_on_error` defaults to `False` (HTTP `503`), `FrameTimestamps` are included in document text, and `_candidate_cache_key` hashes actual resized pixel content + `asset_id` + `bbox`/`frame_timestamps_ms`.
+- **Out-of-range video seeking guard (`apps/api/services/qa_pipeline/media_loaders.py`):** Reuses one `cv2.VideoCapture` handle and returns `[]` instead of fabricating whole-video uniform frames when seeking fails.
+- **No rank-decay starvation (`src/vietmedia/qa/grounding_context.py`):** Deleted rejected `use_rank_decay` branch; uniform `1.2M` px dynamic resolution (`32px` grid) is enforced across all QA modes.
+- **Winning-segment & `evidence_refs` parity:** `apps/api/services/qa.py` preserves highest-ranked `(asset_id, segment_id)` instead of lower-ranked overwrites; `apps/web` forwards exact `segment_id`, `start_ms`, `end_ms`, `bbox`; browser QA history isolates by `(user_id, workspace_id)`.
+- **Single-T4 sequential residency (`src/vietmedia/serving/loader.py`):** `ModelResidencyManager` (`14,500 MB` budget) automatically evicts `reranker_vl_2b` (`4,200 MB` @ `131k` px) and `qa_qwen3_vl` (`13,420 MB`) sequentially. Verified peak reserved VRAM: `8,908 MB / 14,912.7 MB (59.73%)`, shutdown freed `99.75%`.
+- **Selective-answering `rerank_top1` feature (`src/vietmedia/qa/selective.py`, `rag.py`):** Backward-compatible `rerank_top1` signal separates positive vs negative queries (`0.708 vs 0.010` on `val_300_cal`, `0.704 vs 0.039` on `val_300_hold`).
 
-## Visual QA & Grounding (`src/vietmedia/qa/`, `src/vietmedia/grounding.py`)
+## 4. Negative Findings (Do Not Re-Enable Without New Mechanism)
 
-- **Dynamic resolution:** `allocate_dynamic_image_sizes` fits 1–4 supplied images inside `total_pixel_budget=1,200,000` (`per_image_min_pixels=200,704`, `per_image_max_pixels=1,003,520`) snapped to the model-derived `32px` grid.
-- **Exact visual token estimation:** Processor/tokenizer-derived token counts feed directly into the scheduler cost model (`delta=0` vs actual forward passes).
-- **Direct-answer wrapping (`option_c_direct_wrapper`):** Separates answer generation from schema assembly. Supplied `EvidenceItem` provenance is preserved verbatim without fabricating claim-level spans. When evidence is empty, the runtime refuses immediately with `status="insufficient_evidence"`.
-- **Honest grounding status:** Because `ViInfographicVQA` lacks claim-level span annotations, `semantic_claim_support_status` is explicitly reported as `unannotated_not_evaluated` and never conflated with `citation_reference_validity`.
-
-## Selective Answering (`A2_full`)
-
-`SelectiveAnswerPolicy` (`src/vietmedia/qa/rag.py`) applies a calibrated 12-feature logistic gate (`threshold=0.7755`, `policy_sha256=df15c3d9...`):
-
-- **Retrieval & OCR signals:** `top1_visual`, `visual_margin`, `ocr_overlap`, `bm25_top1_norm`, `source_coverage`, `evidence_agreement`.
-- **Generation signal:** `mean_logprob` returned directly by `Qwen3VLAdapter` and forwarded through `/internal/qa` and `RemoteAIRuntime`.
-- **Base-model verification (`disable_adapter()`):** `AIRuntime.verify_evidence_labels` reuses the already-loaded Qwen3-VL base weights (zero duplicate VRAM) for sufficiency (`sufficient` / `insufficient`) and answer verification (`supported` / `contradicted` / `insufficient`).
-
-## Single-T4 Serving & Scheduling (`src/vietmedia/serving/`)
-
-- **Single GPU ownership:** `ai-service` owns both models inside one process (`VMS_AI_PRELOAD_MODELS=true` optionally verifies and warms both adapters before readiness). `RemoteAIRuntime.ready()` verifies `config_hash`, `runtime_policy_checksum`, and `active_generation`.
-- **Cost-aware deadline scheduler (`cost_aware_deadline`):** Separates retrieval and QA lanes with anti-starvation (`anti_starvation_max_retrieval=4`), bounded queue (`max_queue=8`), single active GPU slot (`max_concurrency=1`), deadline-aware admission control, cooperative generation cancellation, and real GPU OOM recovery without slot leaks.
-
-## Offline Training Pipelines (`offline/training/`)
-
-- **Retrieval (`msvd_siglip2.py`):** Dual-tower LoRA training (`R2_dual_lora`) over `MSVD-Vi` clips with exact checkpoint resume (optimizer, scheduler, RNG, sampler state).
-- **Infographic retrieval (`infographic_{data,mining,trainer,checkpoint}.py`):** Frozen vision tower + text-tower LoRA with multi-positive sigmoid loss, `MSVD-Vi` replay, and cached semantic/lexical hard-negative mining.
-- **Visual QA (`qwen_qlora.py`, `qlora.py`):** 4-bit NF4 QLoRA language-only fine-tuning (`FullCorpus_final`, `16,119` QA; `ExpA_final` rollback).
-- **Offline multi-hop RAG ablations (`offline/evaluation/validation/multihop_*.py`):** Isolated outside `src/vietmedia/` for reproducibility because none were promoted over the locked baseline.
-
-## Opt-In Multimodal Extensions (Candidate Policy)
-
-Separate candidate manifests live in [configs/releases/multimodal_candidate_lock.json](../configs/releases/multimodal_candidate_lock.json) and [configs/releases/runtime_policy_candidate.json](../configs/releases/runtime_policy_candidate.json); default production locks remain untouched and opt-in feature flags remain `false`:
-
-- **Region & I2I Retrieval (`src/vietmedia/perception/regions.py`, `src/vietmedia/retrieval/region_search.py`):** Multi-scale overlapping region crops, optional reference-image + `bbox` multimodal query composition, and global/region ranking.
-- **Hierarchical Video Moments (`src/vietmedia/perception/video_moments.py`, `src/vietmedia/retrieval/temporal.py`):** VFR-safe PTS frame decoding, zero-dropped-shot hierarchy preserving 4-frame global clip pooling, temporal NMS, local aggregation, and sequential event DP search.
-- **Audio Intelligence (`src/vietmedia/perception/audio_asr.py`, `src/vietmedia/perception/audio_clap.py`):** FFmpeg 16 kHz extraction (handling `no_audio_stream`, `silence`, `decode_error`), unified ASR adapter (`openai/whisper-large-v3-turbo` FP16), and 512-d `LAION-CLAP` in its own `audio_clap` vector space (never summed with SigLIP cosine scores).
-- **Grounded Context & Selective Citations (`src/vietmedia/qa/grounding_context.py`):** Question-aware `allocation_weights`, compact multimodal context (visual refs, timestamps, `bbox`, OCR, ASR, audio events), and selective citation picking.
-- **Unified Router & Rank-Space Fusion (`src/vietmedia/retrieval/router.py`, `src/vietmedia/retrieval/fusion.py`):** 6-intent selective branch routing and rank-space fusion (`rrf`, `weighted_rrf`, `query_adaptive`).
-- **Single-T4 Residency Manager (`src/vietmedia/serving/residency.py`):** Thread-safe VRAM budget tracking (`budget_mb=14500`) protecting `pinned` core models while LRU-evicting `evictable` auxiliary models.
+- Embedding-space background centering (`center_frame_embeddings`, `alpha=0.8..1.0`) degraded `TACoS val` (`mIoU 0.1132 → 0.0974`).
+- Diacritic-folded BM25 (`val_300 R@10: 0.8236 → 0.7869`) and conjunction-split query BM25 (`0.8236 → 0.8225`) hurt vs original Vietnamese BM25.
+- Raw `EasyOCR` prompt injection degraded `Qwen3-VL` infographic QA (`-3.72 pp`).
+- `Qwen3-Reranker-0.6B` (text-only) was outperformed by `Qwen3-VL-Reranker-2B` and deleted from the repository.
+- Routing `plan.is_complex` to `k=4` misclassified `17/30` single-image `dev_60` queries, hurting single-image accuracy (`0.8215 → 0.6961` on `frozen_50`).

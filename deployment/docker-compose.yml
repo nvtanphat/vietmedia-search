@@ -21,12 +21,13 @@ x-common-env: &common-env
   VMS_CORS_ORIGINS: ${VMS_CORS_ORIGINS:-http://localhost:3000}
   VMS_RELEASE_LOCK_PATH: /release/release_lock.json
   VMS_RELEASE_BASE_DIR: /release
+  VMS_RUNTIME_POLICY_PATH: ${VMS_RUNTIME_POLICY_PATH:-/config/runtime_policy.json}
   VMS_AI_SERVICE_URL: ${VMS_AI_SERVICE_URL:-http://ai-service:8100}
   VMS_AI_SERVICE_TOKEN: ${VMS_AI_SERVICE_TOKEN:-}
   VMS_AI_INFERENCE_TIMEOUT_S: ${VMS_AI_INFERENCE_TIMEOUT_S:-60}
   VMS_AI_GPU_CONCURRENCY: ${VMS_AI_GPU_CONCURRENCY:-1}
   VMS_AI_QUEUE_MAX_SIZE: ${VMS_AI_QUEUE_MAX_SIZE:-8}
-  VMS_ENABLE_OCR: ${VMS_ENABLE_OCR:-false}
+  VMS_ENABLE_OCR: ${VMS_ENABLE_OCR:-true}
 
 services:
   postgres:
@@ -144,6 +145,7 @@ services:
     environment:
       VMS_RELEASE_LOCK_PATH: /release/release_lock.json
       VMS_RELEASE_BASE_DIR: /release
+      VMS_RUNTIME_POLICY_PATH: ${VMS_RUNTIME_POLICY_PATH:-/config/runtime_policy.json}
       VMS_AI_DEVICE: ${VMS_AI_DEVICE:-cuda}
       VMS_AI_ENABLE_LOCAL_LOAD: "true"
       VMS_AI_VERIFY_ADAPTER_FILES: "true"
@@ -154,6 +156,7 @@ services:
       VMS_AI_QUEUE_MAX_SIZE: ${VMS_AI_QUEUE_MAX_SIZE:-8}
     volumes:
       - ${VMS_RELEASE_BUNDLE_HOST_DIR:-../releases/vms-v2.1-g4-locked-fullcorpus-16119}:/release:ro
+      - ${VMS_RUNTIME_POLICY_HOST_FILE:-../configs/releases/runtime_policy.json}:/config/runtime_policy.json:ro
       - hf_cache:/home/vms/.cache/huggingface
     deploy:
       resources:
@@ -181,6 +184,7 @@ services:
       - "127.0.0.1:8000:8000"
     volumes:
       - ${VMS_RELEASE_BUNDLE_HOST_DIR:-../releases/vms-v2.1-g4-locked-fullcorpus-16119}:/release:ro
+      - ${VMS_RUNTIME_POLICY_HOST_FILE:-../configs/releases/runtime_policy.json}:/config/runtime_policy.json:ro
     depends_on:
       migrate:
         condition: service_completed_successfully
@@ -208,6 +212,7 @@ services:
     environment: *common-env
     volumes:
       - ${VMS_RELEASE_BUNDLE_HOST_DIR:-../releases/vms-v2.1-g4-locked-fullcorpus-16119}:/release:ro
+      - ${VMS_RUNTIME_POLICY_HOST_FILE:-../configs/releases/runtime_policy.json}:/config/runtime_policy.json:ro
     depends_on:
       migrate:
         condition: service_completed_successfully

@@ -95,6 +95,17 @@ class RuntimeProtocol(Protocol):
         mean_logprob: float | None = None,
     ) -> dict[str, Any]: ...
 
+    def rerank_candidates(
+        self,
+        *,
+        query_vi: str,
+        candidates: list[Any],
+        instruction: str | None = None,
+        rerank_weight: float | None = None,
+        base_weight: float | None = None,
+        timeout_s: float | None = None,
+    ) -> tuple[list[tuple[Any, float, float | None]], str | None, dict[str, Any]]: ...
+
 
 def resolve_effective_configs(
     lock_spec: ReleaseLock,

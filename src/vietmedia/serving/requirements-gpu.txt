@@ -1,12 +1,11 @@
-# CUDA 12.6 / Ubuntu 24.04 (Python 3.12) Docker serving stack (pinned).
-# Note: G4 Kaggle T4 measurements used python 3.13.16 / torch 2.11.0+cu130 / transformers 5.20.2 /
-# bitsandbytes 0.51.0 / peft 0.21.2 (see configs/releases/release_lock.json#dependencies_lock).
-# Re-verify T4/local serving parity on Docker build during G6.
+# CUDA 12.6 / Ubuntu 24.04 (Python 3.12) Docker serving stack (pinned to G4 verified releases).
+# Verified runtime: configs/releases/release_lock.json#dependencies_lock (transformers 5.20.2,
+# bitsandbytes 0.51.0, peft 0.21.2); also smoke-tested on Colab T4 with transformers 5.24.1 / peft 0.22.0.
 -r requirements.txt
-transformers==4.57.3
-bitsandbytes==0.45.5
-accelerate==1.5.2
-peft==0.14.0
-huggingface-hub==0.34.4
+transformers==5.20.2
+bitsandbytes==0.51.0
+accelerate>=1.5.2,<2.0.0
+peft==0.21.2
+huggingface-hub>=0.34.4,<2.0.0
 sentencepiece==0.2.0
-qwen-vl-utils==0.0.8
+qwen-vl-utils>=0.0.8,<1.0.0

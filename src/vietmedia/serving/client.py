@@ -41,6 +41,27 @@ def _serialize_evidence_item(e: EvidenceItem) -> dict[str, Any]:
     }
 
 
+def _serialize_rerank_candidate(c: Any) -> dict[str, Any]:
+    return {
+        "evidence_id": c.evidence_id,
+        "asset_id": c.asset_id,
+        "modality": c.modality,
+        "ocr_text": c.ocr_text,
+        "asr_text": c.asr_text,
+        "audio_events": list(c.audio_events),
+        "caption": c.caption,
+        "metadata_text": c.metadata_text,
+        "timestamp_ms": c.timestamp_ms,
+        "end_timestamp_ms": c.end_timestamp_ms,
+        "bbox": list(c.bbox) if c.bbox is not None else None,
+        "base_score": float(c.base_score),
+        "base_rank": int(c.base_rank),
+        "image_b64": _encode_pil_png_b64(c.image) if c.image is not None else None,
+        "video_frames_b64": [_encode_pil_png_b64(f) for f in c.video_frames],
+        "frame_timestamps_ms": list(c.frame_timestamps_ms),
+    }
+
+
 def _encode_pil_png_b64(img: Any) -> str:
     buf = io.BytesIO()
     img.convert("RGB").save(buf, format="PNG")
@@ -88,9 +109,12 @@ class RemoteAIRuntime:
     def release_id(self) -> str:
         return self.lock_spec.release_id
 
-    def _post(self, path: str, payload: dict[str, Any]) -> dict[str, Any]:
+    def _post(self, path: str, payload: dict[str, Any], *, timeout_s: float | None = None) -> dict[str, Any]:
         try:
-            resp = self._client.post(path, json=payload)
+            req_kw: dict[str, Any] = {"json": payload}
+            if timeout_s is not None:
+                req_kw["timeout"] = float(timeout_s)
+            resp = self._client.post(path, **req_kw)
         except httpx.TimeoutException as exc:
             raise InferenceTimeoutError(f"ai-service request timed out: {path}") from exc
         except httpx.HTTPError as exc:
@@ -206,6 +230,30 @@ class RemoteAIRuntime:
             "mean_logprob": mean_logprob,
         }
         return self._post("/internal/selective", payload)
+
+    def rerank_candidates(
+        self,
+        *,
+        query_vi: str,
+        candidates: list[Any],
+        instruction: str | None = None,
+        rerank_weight: float | None = None,
+        base_weight: float | None = None,
+        timeout_s: float | None = None,
+    ) -> tuple[list[tuple[Any, float, float | None]], str | None, dict[str, Any]]:
+        payload = {
+            "query_vi": query_vi,
+            "candidates": [_serialize_rerank_candidate(c) for c in candidates],
+            "instruction": instruction,
+            "rerank_weight": rerank_weight,
+            "base_weight": base_weight,
+        }
+        data = self._post("/internal/rerank", payload, timeout_s=timeout_s)
+        by_id = {c.evidence_id: c for c in candidates}
+        rows = [
+            (by_id[r["evidence_id"]], float(r["fused_score"]), r.get("rerank_score")) for r in data.get("ranked", [])
+        ]
+        return rows, data.get("fallback_reason"), dict(data.get("meta") or {})
 
     def metadata(self) -> dict[str, Any]:
         resp = self._client.get("/internal/meta", timeout=5.0)

@@ -127,6 +127,7 @@ function WorkspaceFooterPill() {
 interface UnifiedItem {
   key: string;
   assetId: string;
+  segmentId?: string | null;
   title: string;
   kind: AssetDetail["kind"];
   thumbnailUrl: string | null;
@@ -140,15 +141,20 @@ interface UnifiedItem {
 
 function toUnifiedFromResults(resp: SearchResponse): UnifiedItem[] {
   return resp.results.map((h: SearchResultItem) => ({
-    key: `${h.asset_id}-${h.segment_id ?? "root"}`, assetId: h.asset_id, title: h.filename, kind: h.kind,
+    key: `${h.asset_id}-${h.segment_id ?? "root"}`, assetId: h.asset_id, segmentId: h.segment_id, title: h.filename, kind: h.kind,
     thumbnailUrl: h.thumbnail_url, startMs: h.start_ms, endMs: h.end_ms, snippet: h.snippet, matchedModality: h.matched_modality, bbox: h.bbox,
   }));
 }
 
+function assetSegFields(seg: AssetDetail["segments"][number] | undefined, fallbackUrl: string | null) {
+  if (!seg) return { segmentId: null, thumbnailUrl: fallbackUrl, startMs: null, endMs: null, bbox: null };
+  return { segmentId: seg.id, thumbnailUrl: seg.thumbnail_url || fallbackUrl, startMs: seg.start_ms, endMs: seg.end_ms, bbox: seg.bbox ?? null };
+}
+
 function toUnifiedFromAssets(assets: AssetDetail[]): UnifiedItem[] {
   return assets.map((a) => ({
-    key: a.id, assetId: a.id, title: a.filename, kind: a.kind,
-    thumbnailUrl: a.segments[0]?.thumbnail_url || a.preview_url, durationMs: a.duration_ms,
+    key: a.id, assetId: a.id, title: a.filename, kind: a.kind, durationMs: a.duration_ms,
+    ...assetSegFields(a.segments[0], a.preview_url),
   }));
 }
 
@@ -244,7 +250,7 @@ export default function SearchPage() {
   const items = s.resp ? toUnifiedFromResults(s.resp) : toUnifiedFromAssets(s.initialAssets);
   const thumbMap = Object.fromEntries(items.map((it) => [it.assetId, it.thumbnailUrl]));
   const openItem = (it: UnifiedItem) => void preview.openAsset({ assetId: it.assetId, title: it.title, kind: it.kind, startMs: it.startMs, endMs: it.endMs, bbox: it.bbox });
-  const toggleItem = (it: UnifiedItem) => toggleSelectedMedia({ asset_id: it.assetId, filename: it.title, kind: it.kind, thumbnail_url: it.thumbnailUrl, start_ms: it.startMs, end_ms: it.endMs });
+  const toggleItem = (it: UnifiedItem) => toggleSelectedMedia({ asset_id: it.assetId, segment_id: it.segmentId, filename: it.title, kind: it.kind, thumbnail_url: it.thumbnailUrl, start_ms: it.startMs, end_ms: it.endMs, bbox: it.bbox });
 
   return (
     <div className="min-h-screen grid grid-cols-1 lg:grid-cols-[1fr_22.5rem] xl:grid-cols-[1fr_23.75rem] bg-background">

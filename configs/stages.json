@@ -97,6 +97,14 @@
       "entrypoint": "offline/kaggle/kernels/training/msvd_siglip2.py",
       "description": "Unified G3/G4 SigLIP-2 dual-tower LoRA trainer & R1-vs-R2 pilot (produced locked R2 adapter 4081c1525ab14172)"
     },
+    "joint-retrieval-ft": {
+      "state": "implemented",
+      "gate": "G3",
+      "device": "t4",
+      "internet": true,
+      "entrypoint": "offline/kaggle/kernels/training/joint_siglip2.py",
+      "description": "Joint OpenViIC + MSVD-Vi SigLIP-2 Dual-LoRA pilots (warm_text, warm_dual, fresh_dual), full-train winner, and frozen test (4/8/16f)"
+    },
     "infographic-retrieval-ft": {
       "state": "implemented",
       "gate": "G5",

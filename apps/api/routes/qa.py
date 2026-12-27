@@ -34,6 +34,7 @@ def ask_visual_qa(
             workspace_id=body.workspace_id,
             question_vi=body.question,
             asset_ids=body.asset_ids,
+            evidence_refs=[r.model_dump() for r in body.evidence_refs] if body.evidence_refs else None,
             top_k=body.top_k,
         )
     except InferenceQueueFullError as exc:
@@ -45,9 +46,12 @@ def ask_visual_qa(
     except InferenceTimeoutError as exc:
         raise HTTPException(status_code=status.HTTP_504_GATEWAY_TIMEOUT, detail=str(exc)) from exc
     except RuntimeError as exc:
-        if "ai-service unavailable" in str(exc):
+        msg = str(exc)
+        if "ai-service unavailable" in msg:
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="ai_service_unreachable"
             ) from exc
+        if "reranker_unavailable" in msg:
+            raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=msg) from exc
         raise
     return QAResponseOut(**res)

@@ -29,8 +29,10 @@ def _serialize_segment_row(store: ObjectStore, seg: Segment) -> dict[str, Any]:
     return {
         "id": seg.id,
         "kind": seg.kind,
+        "unit_key": seg.unit_key,
         "start_ms": seg.start_ms,
         "end_ms": seg.end_ms,
+        "bbox": seg.bbox_json,
         "thumbnail_url": store.presign_get(seg.thumbnail_key) if seg.thumbnail_key else None,
         "feature_state": seg.feature_state,
     }

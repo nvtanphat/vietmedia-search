@@ -96,42 +96,42 @@ def _resolve_rag_plan_and_pool(runtime: RuntimeProtocol, question_vi: str, eff_t
     return use_rk, pool_size, lex_ocr_only
 
 
+def _index_first_hits_by_asset(hits: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    by_asset: dict[str, dict[str, Any]] = {}
+    for h in hits:
+        if aid := str(h.get("asset_id") or ""):
+            by_asset.setdefault(aid, h)
+    return by_asset
+
+
 def _retrieve_workspace_assets(
     db: Session,
     store: ObjectStore,
     qdrant: QdrantStore,
     runtime: RuntimeProtocol,
-    *,
-    workspace_id: str,
-    question_vi: str,
-    ret_cfg: RetrievalPolicyConfig,
-    eff_top_k: int,
-    need_selective_cfg: bool,
+    **kw: Any,
 ) -> tuple[list[Asset], dict[str, float], dict[str, dict[str, Any]]]:
-    use_rk, pool_size, lex_ocr_only = _resolve_rag_plan_and_pool(runtime, question_vi, eff_top_k)
-    search_res = execute_search(
-        db,
-        store,
-        qdrant,
-        runtime,
-        workspace_id=workspace_id,
-        query_vi=question_vi,
-        top_k=pool_size,
-        mode=ret_cfg.mode,
-        lexical_only_ocr=lex_ocr_only,
-    )
+    ws, q_vi, ret_cfg, eff_top_k = kw["workspace_id"], kw["question_vi"], kw["ret_cfg"], kw["eff_top_k"]
+    use_rk, pool_size, lex_ocr_only = _resolve_rag_plan_and_pool(runtime, q_vi, eff_top_k)
+    search_opts = {
+        "workspace_id": ws,
+        "query_vi": q_vi,
+        "top_k": pool_size,
+        "mode": ret_cfg.mode,
+        "lexical_only_ocr": lex_ocr_only,
+    }
+    search_res = execute_search(db, store, qdrant, runtime, **search_opts)
     signals = {k: float(v) for k, v in (search_res.get("retrieval_signals") or {}).items()}
-    if need_selective_cfg and ret_cfg.mode == "bm25":
-        vs = compute_visual_retrieval_signals(db, qdrant, runtime, workspace_id=workspace_id, query_vi=question_vi)
+    if kw["need_selective_cfg"] and ret_cfg.mode == "bm25":
+        vs = compute_visual_retrieval_signals(db, qdrant, runtime, workspace_id=ws, query_vi=q_vi)
         signals["top1_visual"], signals["visual_margin"] = float(vs["top1_visual"]), float(vs["visual_margin"])
     hits = list(search_res["results"])
-    hit_meta = {str(h["asset_id"]): h for h in hits if h.get("asset_id")}
+    hit_meta = _index_first_hits_by_asset(hits)
     if use_rk and hits:
-        chosen_hits, _rag_meta = rerank_and_select_hits(
-            db, runtime, workspace_id=workspace_id, question_vi=question_vi, hits=hits, max_images=eff_top_k
-        )
-        return _resolve_live_assets(db, workspace_id, chosen_hits), signals, hit_meta
-    return _select_candidate_assets(db, workspace_id, hits, ret_cfg, question_vi, eff_top_k), signals, hit_meta
+        rk_opts = {"workspace_id": ws, "question_vi": q_vi, "hits": hits, "max_images": eff_top_k, "store": store}
+        chosen, _meta = rerank_and_select_hits(db, runtime, **rk_opts)
+        return _resolve_live_assets(db, ws, chosen), signals, _index_first_hits_by_asset(chosen) or hit_meta
+    return _select_candidate_assets(db, ws, hits, ret_cfg, q_vi, eff_top_k), signals, hit_meta
 
 
 def _infer_and_finalize(
@@ -139,33 +139,34 @@ def _infer_and_finalize(
     images: list[Any],
     evidence: list[Any],
     citation_meta: dict[str, dict[str, Any]],
-    *,
-    request_id: str,
-    qa_mode: str,
-    question_vi: str,
-    need_selective: bool,
-    retrieval_signals: dict[str, float],
-    model_version: str,
-    adapter_sha: str | None,
-    timings: QATimings,
+    **kw: Any,
 ) -> dict[str, Any]:
+    timings, need_sel = kw["timings"], kw["need_selective"]
     t_qa0 = time.perf_counter()
     resp = runtime.answer_qa(
-        question_vi=question_vi,
+        question_vi=kw["question_vi"],
         images=images,
         evidence=evidence,
-        qa_mode=qa_mode,
+        qa_mode=kw["qa_mode"],
         annotated_relevant_sources=None,
-        return_logprobs=need_selective,
+        return_logprobs=need_sel,
     )
     timings.qa_inference_ms = max((time.perf_counter() - t_qa0) * 1000.0, float(resp.latency_ms or 0.0))
     out_status, out_answer = resp.status, resp.answer_vi
-    if resp.status == "answered" and need_selective:
+    if resp.status == "answered" and need_sel:
         out_status, out_answer = apply_selective_gate(
-            runtime, question_vi, resp, images, evidence, retrieval_signals, timings, _MSG_LOW_CONFIDENCE
+            runtime, kw["question_vi"], resp, images, evidence, kw["retrieval_signals"], timings, _MSG_LOW_CONFIDENCE
         )
     return finalize_qa_payload(
-        request_id, qa_mode, resp, citation_meta, out_status, out_answer, model_version, adapter_sha, timings
+        kw["request_id"],
+        kw["qa_mode"],
+        resp,
+        citation_meta,
+        out_status,
+        out_answer,
+        kw["model_version"],
+        kw["adapter_sha"],
+        timings,
     )
 
 
@@ -174,14 +175,13 @@ def _run_qa_inference_stage(
     store: ObjectStore,
     runtime: RuntimeProtocol,
     resolved_assets: list[Asset],
-    ctx: tuple[str, str, str, bool, dict[str, float], dict[str, dict[str, Any]], str, str | None],
+    ctx: dict[str, Any],
     timings: QATimings,
 ) -> dict[str, Any]:
-    request_id, qa_mode, question_vi, need_selective, retrieval_signals, hit_meta, model_version, adapter_sha = ctx
     with tempfile.TemporaryDirectory(prefix="vms_qa_") as td:
         t_media0 = time.perf_counter()
         images, evidence, citation_meta = load_evidence_items(
-            db, store, resolved_assets, runtime.active_generation, Path(td), hit_meta_by_asset=hit_meta
+            db, store, resolved_assets, runtime.active_generation, Path(td), hit_meta_by_asset=ctx["hit_meta"]
         )
         timings.media_load_ms = (time.perf_counter() - t_media0) * 1000.0
         has_text_ev = any(
@@ -189,53 +189,79 @@ def _run_qa_inference_stage(
         )
         if not evidence or (not images and not has_text_ev):
             return build_insufficient_qa_payload(
-                request_id, qa_mode, _MSG_NO_VALID_IMAGES, model_version, adapter_sha, timings
+                ctx["request_id"],
+                ctx["qa_mode"],
+                _MSG_NO_VALID_IMAGES,
+                ctx["model_version"],
+                ctx["adapter_sha"],
+                timings,
             )
-        return _infer_and_finalize(
-            runtime,
-            images,
-            evidence,
-            citation_meta,
-            request_id=request_id,
-            qa_mode=qa_mode,
-            question_vi=question_vi,
-            need_selective=need_selective,
-            retrieval_signals=retrieval_signals,
-            model_version=model_version,
-            adapter_sha=adapter_sha,
-            timings=timings,
-        )
+        return _infer_and_finalize(runtime, images, evidence, citation_meta, timings=timings, **ctx)
 
 
 def _resolve_qa_candidates(
+    db: Session, store: ObjectStore, qdrant: QdrantStore, runtime: RuntimeProtocol, **kw: Any
+) -> tuple[list[Asset], str, dict[str, float], dict[str, dict[str, Any]]]:
+    ws = kw["workspace_id"]
+    if refs := kw.get("evidence_refs"):
+        assets = _resolve_explicit_assets(db, ws, [str(r["asset_id"]) for r in refs if r.get("asset_id")])
+        hit_meta: dict[str, dict[str, Any]] = {}
+        for ref in refs:
+            if (aid := str(ref.get("asset_id") or "")) and aid not in hit_meta:
+                hit_meta[aid] = dict(ref)
+        return assets, "QA-S", {}, hit_meta
+    if asset_ids := kw.get("asset_ids"):
+        return _resolve_explicit_assets(db, ws, asset_ids), "QA-S", {}, {}
+    t_ret0 = time.perf_counter()
+    resolved_assets, signals, hit_meta = _retrieve_workspace_assets(db, store, qdrant, runtime, **kw)
+    kw["timings"].retrieval_ms = (time.perf_counter() - t_ret0) * 1000.0
+    return resolved_assets, "QA-C0", signals, hit_meta
+
+
+def _make_qa_ctx(
+    request_id: str,
+    qa_mode: str,
+    question_vi: str,
+    need_selective: bool,
+    signals: dict[str, float],
+    hit_meta: dict[str, dict[str, Any]],
+    model_ver: str,
+    adapter_sha: str | None,
+) -> dict[str, Any]:
+    return {
+        "request_id": request_id,
+        "qa_mode": qa_mode,
+        "question_vi": question_vi,
+        "need_selective": need_selective,
+        "retrieval_signals": signals,
+        "hit_meta": hit_meta,
+        "model_version": model_ver,
+        "adapter_sha": adapter_sha,
+    }
+
+
+def _resolve_and_run_qa(
     db: Session,
     store: ObjectStore,
     qdrant: QdrantStore,
     runtime: RuntimeProtocol,
-    workspace_id: str,
-    question_vi: str,
-    asset_ids: list[str] | None,
-    ret_cfg: RetrievalPolicyConfig,
-    eff_top_k: int,
-    need_selective_cfg: bool,
+    request_id: str,
     timings: QATimings,
-) -> tuple[list[Asset], str, dict[str, float], dict[str, dict[str, Any]]]:
-    if asset_ids:
-        return _resolve_explicit_assets(db, workspace_id, asset_ids), "QA-S", {}, {}
-    t_ret0 = time.perf_counter()
-    resolved_assets, retrieval_signals, hit_meta = _retrieve_workspace_assets(
-        db,
-        store,
-        qdrant,
-        runtime,
-        workspace_id=workspace_id,
-        question_vi=question_vi,
-        ret_cfg=ret_cfg,
-        eff_top_k=eff_top_k,
-        need_selective_cfg=need_selective_cfg,
+    top_k: int | None,
+    cand_kw: dict[str, Any],
+) -> dict[str, Any]:
+    ret_cfg, sel_cfg, eff_top_k, model_ver, adapter_sha = resolve_qa_policy_and_model(
+        runtime, top_k, RetrievalPolicyConfig, SelectivePolicyConfig
     )
-    timings.retrieval_ms = (time.perf_counter() - t_ret0) * 1000.0
-    return resolved_assets, "QA-C0", retrieval_signals, hit_meta
+    cand_kw.update(
+        {"ret_cfg": ret_cfg, "eff_top_k": eff_top_k, "need_selective_cfg": sel_cfg.enabled, "timings": timings}
+    )
+    resolved_assets, qa_mode, signals, hit_meta = _resolve_qa_candidates(db, store, qdrant, runtime, **cand_kw)
+    if not resolved_assets:
+        return build_insufficient_qa_payload(request_id, qa_mode, _MSG_NO_MEDIA, model_ver, adapter_sha, timings)
+    need_sel = sel_cfg.enabled and qa_mode == "QA-C0"
+    ctx = _make_qa_ctx(request_id, qa_mode, cand_kw["question_vi"], need_sel, signals, hit_meta, model_ver, adapter_sha)
+    return _run_qa_inference_stage(db, store, runtime, resolved_assets, ctx, timings)
 
 
 def execute_grounded_qa(
@@ -247,26 +273,15 @@ def execute_grounded_qa(
     workspace_id: str,
     question_vi: str,
     asset_ids: list[str] | None = None,
+    evidence_refs: list[dict[str, Any]] | None = None,
     top_k: int | None = None,
 ) -> dict[str, Any]:
     """Answer a Vietnamese visual question strictly from ACL-verified workspace media."""
     timings, request_id = QATimings(started_at=time.perf_counter()), str(uuid.uuid4())
-    ret_cfg, sel_cfg, eff_top_k, model_version, adapter_sha = resolve_qa_policy_and_model(
-        runtime, top_k, RetrievalPolicyConfig, SelectivePolicyConfig
-    )
-    resolved_assets, qa_mode, retrieval_signals, hit_meta = _resolve_qa_candidates(
-        db, store, qdrant, runtime, workspace_id, question_vi, asset_ids, ret_cfg, eff_top_k, sel_cfg.enabled, timings
-    )
-    if not resolved_assets:
-        return build_insufficient_qa_payload(request_id, qa_mode, _MSG_NO_MEDIA, model_version, adapter_sha, timings)
-    ctx = (
-        request_id,
-        qa_mode,
-        question_vi,
-        sel_cfg.enabled and qa_mode == "QA-C0",
-        retrieval_signals,
-        hit_meta,
-        model_version,
-        adapter_sha,
-    )
-    return _run_qa_inference_stage(db, store, runtime, resolved_assets, ctx, timings)
+    cand_kw: dict[str, Any] = {
+        "workspace_id": workspace_id,
+        "question_vi": question_vi,
+        "asset_ids": asset_ids,
+        "evidence_refs": evidence_refs,
+    }
+    return _resolve_and_run_qa(db, store, qdrant, runtime, request_id, timings, top_k, cand_kw)

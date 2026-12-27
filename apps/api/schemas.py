@@ -176,10 +176,29 @@ class SearchResponse(BaseModel):
     latency_ms: dict[str, float]
 
 
+class EvidenceRefIn(BaseModel):
+    asset_id: str = Field(min_length=1, max_length=128)
+    segment_id: str | None = Field(default=None, max_length=128)
+    start_ms: int | None = Field(default=None, ge=0)
+    end_ms: int | None = Field(default=None, ge=0)
+    bbox: list[float] | None = Field(default=None, min_length=4, max_length=4)
+
+    @model_validator(mode="after")
+    def _validate_bounds(self) -> EvidenceRefIn:
+        if self.end_ms is not None and self.start_ms is not None and self.end_ms < self.start_ms:
+            raise ValueError("end_ms must be >= start_ms")
+        if self.bbox is not None and (
+            any(v < 0.0 or v > 1.0 for v in self.bbox) or self.bbox[2] <= self.bbox[0] or self.bbox[3] <= self.bbox[1]
+        ):
+            raise ValueError("bbox must be normalized [x1, y1, x2, y2] in [0, 1]")
+        return self
+
+
 class QARequest(BaseModel):
     workspace_id: str
     question: str = Field(min_length=1, max_length=1000)
     asset_ids: list[str] | None = Field(default=None, max_length=4)
+    evidence_refs: list[EvidenceRefIn] | None = Field(default=None, max_length=4)
     top_k: int | None = Field(default=None, ge=1, le=4)
 
     _nonempty_question = field_validator("question")(_strip_nonempty)

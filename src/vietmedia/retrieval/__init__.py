@@ -42,13 +42,16 @@ from .temporal import (
 )
 from .temporal_multiscale import (
     DEFAULT_WINDOW_SCALES_MS,
+    center_frame_embeddings,
     compute_oracle_proposal_recall,
+    compute_window_contrast,
     fuse_temporal_modalities,
     generate_multiscale_windows,
     normalize_branch_scores,
     pool_window_scores,
     refine_proposal_boundaries,
     retrieve_multiscale_moments,
+    smooth_temporal_scores,
     soft_temporal_nms,
 )
 from .vl_reranker import Qwen3VLRerankerAdapter, VLRerankerConfig, build_vl_rerank_messages
@@ -69,9 +72,11 @@ __all__ = [
     "VietnameseBM25Index",
     "aggregate_frame_embeddings",
     "build_vl_rerank_messages",
+    "center_frame_embeddings",
     "chunked_exact_topk",
     "compose_multimodal_query_vector",
     "compute_oracle_proposal_recall",
+    "compute_window_contrast",
     "deduplicate_by_parent_asset",
     "deduplicate_hits_by_parent_asset",
     "format_candidate_document",
@@ -94,6 +99,7 @@ __all__ = [
     "sample_uniform_frames",
     "sample_uniform_frames_with_timestamps",
     "search_sequential_events",
+    "smooth_temporal_scores",
     "soft_temporal_nms",
     "temporal_iou",
     "temporal_nms",

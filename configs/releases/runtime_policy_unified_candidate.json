@@ -1,0 +1,88 @@
+{
+  "schema_version": 1,
+  "policy_id": "vms-runtime-unified-candidate",
+  "base_release_id": "vms-unified-joint-bal-rerank2b-candidate",
+  "base_retrieval_adapter_sha256": "f376a3bc01cd14704a50e7c1083d3dc0652da536554d62e03ad2a08b81c71e3d",
+  "base_qa_adapter_sha256": "652d6d5ba469f67301b03c4894639310bf20a189058a9993a25738bface9cc4b",
+  "qa_effective": {
+    "patch_multiple": 32,
+    "patch_size": 16,
+    "spatial_merge_size": 2,
+    "total_pixel_budget": 1200000,
+    "per_image_min_pixels": 200704,
+    "per_image_max_pixels": 1003520,
+    "max_new_tokens": 256,
+    "temperature": 0.0,
+    "response_strategy": "option_c_direct_wrapper",
+    "note": "Clean visual prompt Q0 retained for infographic QA; text-proxy prompting restricted to audio/ASR/CLAP."
+  },
+  "ocr": {
+    "enabled": true,
+    "backend": "easyocr",
+    "min_confidence": 0.25,
+    "max_chars": 2400
+  },
+  "retrieval": {
+    "strategy": "vl_rerank_strict_m3",
+    "mode": "hybrid",
+    "top_k": 3,
+    "selection_policy": "fixed_k3",
+    "rrf_k": 60,
+    "bm25_top_k": 15,
+    "visual_weight": 1.0,
+    "bm25_weight": 1.0,
+    "score_ratio_threshold": 0.85,
+    "min_images": 1,
+    "max_images": 4,
+    "effective_adapter_sha256": "f376a3bc01cd14704a50e7c1083d3dc0652da536554d62e03ad2a08b81c71e3d",
+    "embedding_generation_tag": "siglip2_joint_f376a3bc"
+  },
+  "reranker": {
+    "enabled": true,
+    "model_id": "Qwen/Qwen3-VL-Reranker-2B",
+    "model_revision": "4bd860ac4f15ad1897a214615cccc700f8f71818",
+    "max_length": 4096,
+    "max_pixels": 262144,
+    "frame_max_pixels": 196608,
+    "max_frames": 4,
+    "batch_size": 1,
+    "candidate_pool_size": 20,
+    "weight": 0.75,
+    "base_weight": 0.25,
+    "timeout_s": 20.0,
+    "use_distractor_pruning": true,
+    "fallback_on_error": false
+  },
+  "selective": {
+    "enabled": true,
+    "variant": "rerank_logprob_ocr",
+    "fit_split": "val_300_cal",
+    "threshold": 0.35,
+    "bias": -1.422,
+    "feature_schema": [
+      "rerank_top1",
+      "mean_logprob",
+      "ocr_overlap"
+    ],
+    "weights": {
+      "rerank_top1": 2.664,
+      "mean_logprob": 2.725,
+      "ocr_overlap": 1.135
+    },
+    "model_revision": "0c351dd01ed87e9c1b53cbc748cba10e6187ff3b",
+    "adapter_sha256": "652d6d5ba469f67301b03c4894639310bf20a189058a9993a25738bface9cc4b",
+    "policy_sha256": "643eb7b0c14cab8681e62c1e52a73ec0f4ad803bfa1dcb354012c6f202f8df81"
+  },
+  "scheduler": {
+    "policy": "cost_aware_deadline",
+    "max_concurrency": 1,
+    "max_queue": 8,
+    "anti_starvation_max_retrieval": 4,
+    "inference_timeout_s": 60.0
+  },
+  "provenance": {
+    "status": "candidate_with_explicit_gaps",
+    "architecture_lock": "configs/releases/retrieval_architecture_lock.json",
+    "note": "Unified candidate pairing SigLIP-2 FULL_J2_warm_dual_cont_150 (f376a3bc...), Qwen3-VL-Reranker-2B (enabled=true, fallback_on_error=false, pool=20), Qwen3-VL-8B Balanced_warm_pilot (652d6d5b...), strict_m3_s_prune, and real-logprob selective gate. Passes OpenViIC, MSVD-Vi, TACoS R@5@0.5, Oracle VQA, Evidence R@5=0.94, Multi RAG ANLS=0.6093, and T4 VRAM/swap gates; TACoS mIoU=0.1657 (<0.20), frozen_50 RAG ANLS=0.6769 (<0.68), and f50 refusal=0.80 (<0.90) remain open gaps. Historical default runtime_policy.json stays immutable."
+  }
+}

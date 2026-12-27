@@ -56,45 +56,50 @@ def crop_region_if_present(pil_img: Any, bbox: list[float] | None) -> Any:
     )
 
 
-def _read_video_frame_at_ms(local_path: Path, target_ms: int) -> tuple[Any, int] | None:
+def _read_cap_frame_at_ms(cap: Any, cv2_mod: Any, pil_mod: Any, target_ms: int) -> tuple[Any, int] | None:
+    cap.set(cv2_mod.CAP_PROP_POS_MSEC, float(max(0, target_ms)))
+    ok, bgr = cap.read()
+    if not ok:
+        return None
+    actual_ms = max(0, int(round(float(cap.get(cv2_mod.CAP_PROP_POS_MSEC) or 0.0))))
+    if abs(actual_ms - target_ms) > max(2000, target_ms // 4) and actual_ms < target_ms:
+        return None
+    return pil_mod.fromarray(cv2_mod.cvtColor(bgr, cv2_mod.COLOR_BGR2RGB)), actual_ms
+
+
+def _sample_single_midpoint(local_path: Path, start_ms: int, span_end: int) -> list[tuple[Any, int]]:
     import cv2
     from PIL import Image
 
     cap = cv2.VideoCapture(str(local_path))
     if not cap.isOpened():
-        return None
+        return []
     try:
-        cap.set(cv2.CAP_PROP_POS_MSEC, float(max(0, target_ms)))
-        ok, bgr = cap.read()
-        if not ok:
-            return None
-        actual_ms = max(0, int(round(float(cap.get(cv2.CAP_PROP_POS_MSEC) or target_ms))))
-        return Image.fromarray(cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)), actual_ms
+        seeked = _read_cap_frame_at_ms(cap, cv2, Image, (start_ms + span_end) // 2)
+        return [seeked] if seeked is not None else []
     finally:
         cap.release()
 
 
-def _sample_single_midpoint(local_path: Path, start_ms: int, span_end: int) -> list[tuple[Any, int]]:
-    seeked = _read_video_frame_at_ms(local_path, (start_ms + span_end) // 2)
-    if seeked is not None:
-        return [seeked]
-    frames, pts = sample_uniform_frames_with_timestamps(local_path, num_frames=1)
-    return [(frames[0], pts[0] if pts else start_ms)]
-
-
 def _sample_span_frames(local_path: Path, start_ms: int, span_end: int, count: int) -> list[tuple[Any, int]]:
+    import cv2
+    from PIL import Image
+
+    cap = cv2.VideoCapture(str(local_path))
+    if not cap.isOpened():
+        return []
     targets = [start_ms + int(round((i + 0.5) * (span_end - start_ms) / count)) for i in range(count)]
     out: list[tuple[Any, int]] = []
     seen_ts: set[int] = set()
-    for t_ms in targets:
-        seeked = _read_video_frame_at_ms(local_path, t_ms)
-        if seeked is not None and seeked[1] not in seen_ts:
-            out.append(seeked)
-            seen_ts.add(seeked[1])
-    if out:
+    try:
+        for t_ms in targets:
+            seeked = _read_cap_frame_at_ms(cap, cv2, Image, t_ms)
+            if seeked is not None and seeked[1] not in seen_ts:
+                out.append(seeked)
+                seen_ts.add(seeked[1])
         return out
-    frames, pts = sample_uniform_frames_with_timestamps(local_path, num_frames=min(count, 4))
-    return list(zip(frames, pts, strict=True))
+    finally:
+        cap.release()
 
 
 def sample_video_segment_frames(

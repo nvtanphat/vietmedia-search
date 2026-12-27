@@ -7,7 +7,7 @@ VietMedia Search separates interactive web/API services, asynchronous CPU ingest
 ```mermaid
 flowchart LR
   subgraph Client
-    WEB["apps/web\nNext.js 15.5 + TypeScript"]
+    WEB["apps/web\nEvidence Studio (Next.js 15.5)"]
   end
   subgraph Control["CPU Control & Data Plane"]
     API["apps/api\nFastAPI + AuthZ + Services"]
@@ -18,9 +18,10 @@ flowchart LR
     REDIS[("Redis 7\nBroker & Cache")]
   end
   subgraph GPU["Sole GPU Owner"]
-    AI["ai-service\nFastAPI + DeadlineScheduler"]
+    AI["ai-service\nDeadlineScheduler + ModelResidencyManager"]
     M1["SigLIP-2 SO400M\n+ R2 Dual LoRA"]
     M2["Qwen3-VL-8B NF4\n+ FullCorpus LoRA"]
+    M3["Qwen3-VL-Reranker-2B\n(opt-in, sequential swap)"]
   end
 
   WEB --> API
@@ -36,53 +37,38 @@ flowchart LR
   WORKER -->|"HTTP /internal/*"| AI
   AI --> M1
   AI --> M2
+  AI -.->|"opt-in /internal/rerank"| M3
 ```
 
 ## Service Responsibilities
 
 | Service | Package | Runtime | Primary Responsibility |
 |---|---|---|---|
-| **Web UI** | `apps/web` | Node.js / Next.js | Auth, workspace switching, upload progress (image/video/audio), media library, semantic + image-to-image + region search, audio/video moment playback, Visual QA with citations (`src/lib/{api,storage,types}.ts`) |
-| **API** | `apps/api` | CPU (FastAPI) | JWT auth, RBAC, upload intents, job creation/retry, routed hybrid/multimodal search orchestration, segment-aware grounded QA orchestration, health/metrics |
-| **Worker** | `apps/worker` | CPU (Celery) | Asynchronous media probing, shot/keyframe/region/OCR extraction, embedding calls to `ai-service`, atomic multi-segment Qdrant batch upserts, outbox dispatch, lease recovery, delete/purge |
-| **AI Service** | `src/vietmedia/serving` | GPU (1× Tesla T4) | Sole owner of `SigLIP-2` and `Qwen3-VL-8B` (plus future evictable audio slots via `ModelResidencyManager`); bounded deadline scheduling, adapter SHA-256 verification, optional model preloading |
-| **Offline Suite** | `offline/` | Kaggle / CLI only | Dataset audits, fine-tuning, evaluation, multimodal ablations (`offline/evaluation/multimodal/`), release bundling, remote execution (excluded from production Docker images) |
+| **Web UI** | `apps/web` | Node.js / Next.js | Evidence Studio UI (Stitch design, 90% density), JWT auth, workspace switching, upload queue, media library inspector, search (text/image/region/video/audio), moment/audio playback, grounded QA with user+workspace-isolated history (`src/lib/qa-history.ts`) |
+| **API** | `apps/api` | CPU (FastAPI) | JWT auth, RBAC, upload intents, job creation/retry, routed hybrid/multimodal search, segment-aware grounded QA accepting `evidence_refs` (`segment_id`, `start_ms`, `end_ms`, `bbox`), fail-closed reranker orchestration |
+| **Worker** | `apps/worker` | CPU (Celery) | Asynchronous media probing, shot/keyframe/region/OCR extraction, embeddings via `ai-service`, atomic multi-segment Qdrant batch upserts, outbox dispatch, lease recovery, purge |
+| **AI Service** | `src/vietmedia/serving` | GPU (1× Tesla T4) | Sole owner of `SigLIP-2`, `Qwen3-VL-8B`, and opt-in `Qwen3-VL-Reranker-2B` behind `DeadlineScheduler` and `ModelResidencyManager` (`14,500 MB` budget, sequential swap); SHA-256 verification and fail-closed policy loading |
+| **Offline Suite** | `offline/` | Kaggle / Colab / CLI | Dataset audits, training, evaluation, multimodal ablations, release bundling (excluded from production Docker images) |
 
 ## Dependency & Isolation Boundaries
 
-Strict unidirectional imports are enforced by unit tests and CI AST checks:
+Strict unidirectional imports enforced by AST tests and CI:
 
-- `apps/api`, `apps/worker` → `src/vietmedia`
-- `offline/*` → `src/vietmedia`
+- `apps/api`, `apps/worker`, `offline/*` → `src/vietmedia`
 - `src/vietmedia` **must never** import `apps/` or `offline/`.
 - `apps/` **must never** import `offline/`.
 - `deployment/Dockerfile.{api,worker}` and `.dockerignore` exclude `offline/`, `runs/`, `data/`, `releases/`, `.env`, and `*.safetensors`.
 
 ## Core Data Flows
 
-1. **Upload & Ingestion**
-   - Client requests `POST /v1/assets/uploads` with file metadata, SHA-256 digest, and `idempotency_key`. Duplicate uploads return `idempotent_replay=true` without re-writing objects.
-   - Client uploads bytes directly to MinIO via presigned URL, then calls `POST /v1/assets/{id}/complete`.
-   - API records a durable `jobs` row and transactional `outbox_events` entry; Celery dispatches `ingest_asset`.
-   - Worker atomically claims the job via `UPDATE ... RETURNING` with a monotonic fencing token (`owner = worker_id:attempt`), probes media (`ffprobe`/OpenCV), builds segments (global/shot/keyframe/optional region crops) with stable `unit_key` and `parent_segment_id`, extracts clean `EasyOCR` text and `spans_json` when enabled, calls `ai-service` for embeddings, batch-upserts vectors to Qdrant (`visual_vi`, optional separate 512-d `audio_clap`) tagged with `generation` and `owner`, and marks `Asset`/`Job` `READY` once after the full batch commits.
-
-2. **Hybrid & Multimodal Search**
-   - API validates workspace membership, resolves active `index_generation` (which includes V3 feature-extraction flags when enabled), embeds the Vietnamese text query and/or optional reference image (`query_image_b64`, optional `query_bbox`) via `ai-service`, queries Qdrant (`workspace_id` + `generation` + `target_kind` filter), and fuses dense/lexical (`ocr`/`asr`) rankings via rank-space fusion (`rrf`, `weighted_rrf`, or `query_adaptive`) while preserving the winning child segment.
-
-3. **Grounded Visual QA**
-   - **Targeted (`QA-S`):** Client passes explicit `asset_ids` inside the authorized workspace; API fetches media from MinIO and forwards images to `ai-service` `/internal/qa`.
-   - **Workspace RAG (`QA-C0`):** API retrieves top-`k` candidate segments using the active `RuntimePolicy` (`r1_ocr_bm25`, `fixed_k3` over clean OCR text), pins QA evidence loading to the exact retrieved `segment_id`/`asset_version_id`/`generation` (cropping region `bbox` or seeking to the video segment window), computes real visual similarity signals when selective answering is active, executes `/internal/qa`, runs `/internal/selective` (`A2_full`), and returns structured answer, evidence citations, latency breakdown (`retrieval_ms`, `media_load_ms`, `qa_inference_ms`, `selective_verify_ms`, `total_ms`), and `semantic_claim_support_status`.
-
-See [MULTIMODAL_SPEC.md](MULTIMODAL_SPEC.md) for the additive schema migration (`0003_multimodal_foundation.py`), multi-vector design, and candidate manifests.
-
-4. **Reindex, Retry & Purge Consistency**
-   - Stale workers holding superseded fencing tokens cannot overwrite newer DB state or delete newer Qdrant points.
-   - `DELETE /v1/assets/{id}` enqueues a fenced purge task that removes Qdrant points, MinIO objects (`delete_object` per key for `botocore`/MinIO compatibility), and database references with zero orphan vectors.
-   - If a purge or ingest step fails, `fail_job_fenced(...)` releases the fence cleanly and records retryable/terminal state.
+1. **Upload & Atomic Multi-Segment Ingestion:** Client calls `POST /v1/assets/uploads` (SHA-256 + `idempotency_key`), PUTs directly to MinIO, then calls `POST /v1/assets/{id}/complete`. Worker claims a fenced lease (`worker_id:attempt`), probes media (`ffprobe`/OpenCV), builds segments with stable `unit_key` and `parent_segment_id`, extracts clean `EasyOCR` text + `spans_json`, computes embeddings via `ai-service`, batch-upserts vectors to Qdrant (`visual_vi`, optional separate 512-d `audio_clap`), and commits `Asset`/`Job` `READY` atomically.
+2. **Hybrid & Multimodal Search:** Standalone `/v1/search` embeds Vietnamese text and/or reference image (`query_image_b64`, `query_bbox`) via `ai-service`, enforces `workspace_id` + `generation` + `target_kind`, fuses dense/lexical (`ocr`/`asr`) rankings in rank space, and preserves winning child segments (`segment_id`, `start_ms`, `end_ms`, `bbox`). See [AI_PIPELINE.md](AI_PIPELINE.md).
+3. **Grounded Visual QA & Optional Multimodal Rerank:** `POST /v1/qa` accepts explicit `evidence_refs` (preserving `segment_id`, `start_ms`, `end_ms`, `bbox` and failing closed on invalid `segment_id`) or runs workspace RAG (`pool=10` opt-in / `pool=20` unified candidate when reranker enabled). Both `AIRuntime` and `RemoteAIRuntime` call `rerank_candidates(...)` (`POST /internal/rerank`, fail-closed HTTP `503` when enabled and unavailable), swapping `Qwen3-VL-Reranker-2B` and `Qwen3-VL-8B` sequentially on `16 GB` T4 via `ModelResidencyManager`. See [AI_PIPELINE.md](AI_PIPELINE.md).
+4. **Reindex, Retry & Purge Consistency:** Monotonic fencing tokens block stale workers. `DELETE /v1/assets/{id}` enqueues a fenced purge removing Qdrant points, MinIO objects, and DB references without orphan vectors.
 
 ## Security & Multi-Tenancy
 
 - Passwords hashed with `scrypt`; bearer JWTs signed with HMAC-SHA256 (`VMS_AUTH_JWT_SECRET`).
-- All workspace resources enforce membership checks via `require_workspace_role`. Non-members receive `404` on asset lookups/mutations to prevent UUID enumeration.
+- Membership verified via `require_workspace_role`; non-members receive `404` on asset lookups/mutations.
 - Internal `ai-service` endpoints (`/internal/*`) require constant-time matched `X-Internal-Token` (`VMS_AI_SERVICE_TOKEN`).
-- Presigned S3 URLs point to a private MinIO bucket (`mc anonymous set none`).
+- Browser-saved QA sessions in `localStorage` are isolated by `(user_id, workspace_id)` (`vms_qa_history_v2:${userId}:${workspaceId}`).

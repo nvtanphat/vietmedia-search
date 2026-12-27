@@ -54,7 +54,17 @@ def _resolve_exact_segment_and_version(
     )
     if ver is None:
         return None, None
-    seg = db.scalar(select(Segment).where(Segment.asset_version_id == ver.id, Segment.generation == generation))
+    seg = db.scalar(
+        select(Segment).where(
+            Segment.asset_version_id == ver.id, Segment.generation == generation, Segment.unit_key == "global"
+        )
+    )
+    if seg is None:
+        seg = db.scalar(
+            select(Segment)
+            .where(Segment.asset_version_id == ver.id, Segment.generation == generation)
+            .order_by(Segment.start_ms.asc().nulls_first(), Segment.id.asc())
+        )
     return ver, seg
 
 
@@ -112,6 +122,19 @@ def _load_audio_asset_evidence(
     return [(None, ev, meta)]
 
 
+def _resolve_hit_or_seg_bounds(
+    seg: Segment | None, hit_meta: dict[str, Any] | None
+) -> tuple[int | None, int | None, list[float] | None]:
+    hm = hit_meta or {}
+    seg_s = seg.start_ms if seg is not None else None
+    seg_e = seg.end_ms if seg is not None else None
+    seg_b = list(seg.bbox_json) if (seg is not None and seg.bbox_json) else None
+    start_ms = int(hm["start_ms"]) if hm.get("start_ms") is not None else seg_s
+    end_ms = int(hm["end_ms"]) if hm.get("end_ms") is not None else seg_e
+    bbox = list(hm["bbox"]) if hm.get("bbox") else seg_b
+    return start_ms, end_ms, bbox
+
+
 def _load_video_asset_evidence(
     db: Session,
     asset: Asset,
@@ -120,10 +143,9 @@ def _load_video_asset_evidence(
     local_path: Path,
     start_idx: int,
     num_video_frames: int,
+    hit_meta: dict[str, Any] | None = None,
 ) -> list[tuple[Any, EvidenceItem, dict[str, Any]]]:
-    start_ms = seg.start_ms if seg is not None else None
-    end_ms = seg.end_ms if seg is not None else None
-    bbox = list(seg.bbox_json) if (seg is not None and seg.bbox_json) else None
+    start_ms, end_ms, bbox = _resolve_hit_or_seg_bounds(seg, hit_meta)
     texts = load_segment_multimodal_texts(db, seg)
     sampled = sample_video_segment_frames(local_path, start_ms, end_ms, num_frames=num_video_frames)
     media_type = "video_shot" if (seg is not None and seg.kind == "shot") else "video_keyframe"
@@ -137,11 +159,18 @@ def _load_video_asset_evidence(
 
 
 def _load_image_asset_evidence(
-    db: Session, asset: Asset, ver: AssetVersion, seg: Segment | None, local_path: Path, start_idx: int
+    db: Session,
+    asset: Asset,
+    ver: AssetVersion,
+    seg: Segment | None,
+    local_path: Path,
+    start_idx: int,
+    hit_meta: dict[str, Any] | None = None,
 ) -> list[tuple[Any, EvidenceItem, dict[str, Any]]]:
     from PIL import Image
 
-    bbox = list(seg.bbox_json) if (seg is not None and seg.bbox_json) else None
+    hm_bbox = hit_meta.get("bbox") if hit_meta else None
+    bbox = list(hm_bbox) if hm_bbox else (list(seg.bbox_json) if (seg is not None and seg.bbox_json) else None)
     pil_img = crop_region_if_present(Image.open(local_path).convert("RGB"), bbox)
     texts = load_segment_multimodal_texts(db, seg)
     ts_ms = seg.start_ms if seg is not None else None
@@ -172,8 +201,8 @@ def _load_single_evidence_asset(
     local_path = tmp_dir / f"ev_{start_idx}{Path(ver.blob_key).suffix or '.jpg'}"
     store.download_to_file(ver.blob_key, local_path)
     if asset.kind == "video":
-        return _load_video_asset_evidence(db, asset, ver, seg, local_path, start_idx, num_video_frames)
-    return _load_image_asset_evidence(db, asset, ver, seg, local_path, start_idx)
+        return _load_video_asset_evidence(db, asset, ver, seg, local_path, start_idx, num_video_frames, hit_meta)
+    return _load_image_asset_evidence(db, asset, ver, seg, local_path, start_idx, hit_meta)
 
 
 def load_evidence_items(

@@ -16,6 +16,7 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response, 
 from pydantic import BaseModel, Field, model_validator
 
 from src.vietmedia.grounding import EvidenceItem
+from src.vietmedia.serving.rerank_api import InternalRerankRequest, handle_internal_rerank
 from src.vietmedia.serving.runtime import (
     AIRuntime,
     InferenceQueueFullError,
@@ -105,6 +106,10 @@ def _call_bounded_endpoint(fn: Any) -> Any:
         raise HTTPException(status_code=429, detail=str(exc), headers={"Retry-After": "2"}) from exc
     except InferenceTimeoutError as exc:
         raise HTTPException(status_code=504, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        if "reranker_unavailable" in str(exc):
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        raise
 
 
 def _register_health_routes(app: FastAPI) -> None:
@@ -196,6 +201,13 @@ def _register_inference_routes(app: FastAPI) -> None:
     @app.post("/internal/qa", dependencies=[Depends(_require_internal_token)])
     def run_qa(body: InternalQARequest) -> dict[str, Any]:
         out: dict[str, Any] = _call_bounded_endpoint(lambda: _handle_internal_qa(app.state.runtime, body))
+        return out
+
+    @app.post("/internal/rerank", dependencies=[Depends(_require_internal_token)])
+    def run_rerank(body: InternalRerankRequest) -> dict[str, Any]:
+        out: dict[str, Any] = _call_bounded_endpoint(
+            lambda: handle_internal_rerank(app.state.runtime, body, _decode_b64_images)
+        )
         return out
 
     @app.post("/internal/selective", dependencies=[Depends(_require_internal_token)])

@@ -220,7 +220,7 @@ def finalize_qa_response(
 
 
 def _generate_with_prompt(
-    adapter: Any, prompt: str, images: list[Any], evidence: list[Any], opts: dict[str, Any], inc_ctx: bool
+    adapter: Any, prompt: str, images: list[Any], evidence: list[Any], opts: dict[str, Any]
 ) -> tuple[str, float, dict[str, Any]]:
     raw, ms, stats = adapter.generate_text(
         prompt=prompt,
@@ -229,7 +229,7 @@ def _generate_with_prompt(
         cancel_event=opts.get("cancel_event"),
         total_pixel_budget=opts.get("total_pixel_budget"),
         allocation_weights=opts.get("allocation_weights"),
-        image_labels=build_image_labels(images, evidence) if inc_ctx else None,
+        image_labels=build_image_labels(images, evidence),
         return_logprobs=bool(opts.get("return_logprobs", False)),
     )
     return str(raw), float(ms), dict(stats)
@@ -249,7 +249,7 @@ def execute_adapter_answer(
         max_ocr_chars=int(opts.get("max_ocr_chars", 600)),
         max_asr_chars=int(opts.get("max_asr_chars", 600)),
     )
-    raw, ms, stats = _generate_with_prompt(adapter, prompt, images, evidence, opts, inc_ctx)
+    raw, ms, stats = _generate_with_prompt(adapter, prompt, images, evidence, opts)
     resp = finalize_qa_response(
         use_c,
         raw,

@@ -73,6 +73,43 @@ def fuse_temporal_modalities(
     return out[:top_k], hits
 
 
+def center_frame_embeddings(frame_embs: np.ndarray, *, alpha: float = 1.0) -> np.ndarray:
+    """Subtract video-level mean embedding to suppress static-camera background dominance, then L2-normalize."""
+    arr: np.ndarray = np.asarray(frame_embs, dtype=np.float32)
+    if arr.ndim != 2 or arr.shape[0] < 2 or alpha <= 0.0:
+        return arr
+    centered = arr - float(alpha) * arr.mean(axis=0, keepdims=True)
+    norms = np.linalg.norm(centered, axis=-1, keepdims=True)
+    safe: np.ndarray = np.divide(centered, np.maximum(norms, 1e-8))
+    return safe
+
+
+def smooth_temporal_scores(scores: np.ndarray, *, kernel_size: int = 3) -> np.ndarray:
+    """Apply lightweight Gaussian temporal smoothing to reduce single-frame jitter."""
+    arr: np.ndarray = np.asarray(scores, dtype=np.float32)
+    if kernel_size <= 1 or arr.size < 3:
+        return arr
+    if kernel_size >= 5:
+        kern = np.array([1.0, 4.0, 6.0, 4.0, 1.0], dtype=np.float32) / 16.0
+    else:
+        kern = np.array([1.0, 2.0, 1.0], dtype=np.float32) / 4.0
+    pad = kern.size // 2
+    padded = np.pad(arr, pad_width=pad, mode="edge")
+    out: np.ndarray = np.convolve(padded, kern, mode="valid")
+    return out
+
+
+def compute_window_contrast(
+    scores_arr: np.ndarray, pts_arr: np.ndarray, in_idxs: np.ndarray, *, beta: float = 0.0
+) -> float:
+    """Return outside-window background subtraction penalty weighted by beta."""
+    if beta <= 0.0 or in_idxs.size == 0 or in_idxs.size >= scores_arr.size:
+        return 0.0
+    mask = np.ones(pts_arr.shape[0], dtype=bool)
+    mask[in_idxs] = False
+    return float(beta) * float(scores_arr[mask].mean())
+
+
 def compute_oracle_proposal_recall(
     proposals: list[TemporalProposal],
     gt_intervals_ms: list[tuple[int, int]],

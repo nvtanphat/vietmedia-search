@@ -7,11 +7,13 @@ import type { MediaKind, UserProfile, Workspace } from "@/lib/types";
 
 export interface SelectedMediaItem {
   asset_id: string;
+  segment_id?: string | null;
   filename: string;
   kind: MediaKind;
   thumbnail_url: string | null;
   start_ms?: number | null;
   end_ms?: number | null;
+  bbox?: number[] | null;
 }
 
 interface SessionContextValue {

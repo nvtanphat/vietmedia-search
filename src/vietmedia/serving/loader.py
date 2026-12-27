@@ -2,10 +2,120 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 from src.vietmedia.config import QAConfig, RetrievalConfig, RuntimePolicy
 from src.vietmedia.qa import Qwen3VLAdapter, SelectiveAnswerPolicy
-from src.vietmedia.retrieval import Qwen3VLRerankerAdapter, SiglipRetrievalEncoder, VLRerankerConfig
+from src.vietmedia.retrieval import (
+    Qwen3VLRerankerAdapter,
+    RerankerCandidate,
+    SiglipRetrievalEncoder,
+    VLRerankerConfig,
+    rerank_modality_aware,
+)
 from src.vietmedia.serving.contracts import ServingConfigProtocol
+from src.vietmedia.serving.residency import ModelSlotSpec
+
+QA_SLOT_VRAM_MB = 13420
+RERANK_LOW_VRAM_MB = 4200
+RERANK_HIGH_VRAM_MB = 10500
+RESIDENCY_BUDGET_MB = 14500
+
+
+def release_cuda_cache() -> None:
+    """Best-effort CUDA cache release after evicting an auxiliary model slot."""
+    try:
+        import torch
+
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+    except Exception:
+        pass
+
+
+def reranker_slot_vram_mb(runtime_policy: RuntimePolicy | None) -> int:
+    """Estimate Qwen3-VL-Reranker-2B FP16 VRAM slot from configured max_pixels."""
+    rp_rk = runtime_policy.reranker if runtime_policy is not None else None
+    if rp_rk is not None and rp_rk.max_pixels < 200_000:
+        return RERANK_LOW_VRAM_MB
+    return RERANK_HIGH_VRAM_MB
+
+
+def acquire_qa_slot(runtime: Any) -> Qwen3VLAdapter:
+    """Load QA adapter inside ModelResidencyManager, evicting reranker if over T4 budget."""
+    rp_rk = runtime.runtime_policy.reranker if runtime.runtime_policy is not None else None
+    tier = "evictable" if (rp_rk is not None and rp_rk.enabled) else "pinned"
+    spec = ModelSlotSpec(name="qa_qwen3_vl", tier=tier, estimated_vram_mb=QA_SLOT_VRAM_MB)
+
+    def _evict_qa() -> None:
+        if runtime._qa is not None:
+            runtime._qa.unload()
+            runtime._qa = None
+
+    runtime._residency.acquire(spec, _evict_qa)
+    if runtime._qa is None:
+        try:
+            runtime._qa = load_verified_qa(runtime.settings, runtime.effective_qa_config)
+        except Exception:
+            runtime._residency.release("qa_qwen3_vl")
+            raise
+    return runtime._qa  # type: ignore[no-any-return]
+
+
+def _resolve_rerank_opts(
+    runtime_policy: RuntimePolicy | None, rerank_weight: float | None, base_weight: float | None
+) -> tuple[bool, bool, float, float]:
+    rp_rk = runtime_policy.reranker if runtime_policy is not None else None
+    if rp_rk is None:
+        return (
+            False,
+            False,
+            float(rerank_weight if rerank_weight is not None else 0.75),
+            float(base_weight if base_weight is not None else 0.25),
+        )
+    w_rk = float(rerank_weight if rerank_weight is not None else rp_rk.weight)
+    w_base = float(base_weight if base_weight is not None else rp_rk.base_weight)
+    return bool(rp_rk.enabled), bool(rp_rk.fallback_on_error), w_rk, w_base
+
+
+def run_rerank_with_residency(
+    runtime: Any,
+    *,
+    query_vi: str,
+    candidates: list[RerankerCandidate],
+    instruction: str | None = None,
+    rerank_weight: float | None = None,
+    base_weight: float | None = None,
+) -> tuple[list[tuple[RerankerCandidate, float, float | None]], str | None, dict[str, Any]]:
+    """Acquire reranker VRAM slot (evicting QA on 16 GB T4 if needed) and run reranking."""
+    enabled, fb_err, w_rk, w_base = _resolve_rerank_opts(runtime.runtime_policy, rerank_weight, base_weight)
+    if not enabled:
+        return rerank_modality_aware(
+            query_vi,
+            candidates,
+            None,
+            instruction=instruction,
+            rerank_weight=w_rk,
+            base_weight=w_base,
+            fallback_on_error=fb_err,
+        )
+    spec = ModelSlotSpec("reranker_vl_2b", "evictable", reranker_slot_vram_mb(runtime.runtime_policy))
+
+    def _evict_rk() -> None:
+        if runtime._reranker is not None:
+            runtime._reranker.unload()
+            runtime._reranker = None
+
+    runtime._residency.acquire(spec, _evict_rk)
+    return rerank_modality_aware(
+        query_vi,
+        candidates,
+        runtime.reranker(),
+        instruction=instruction,
+        rerank_weight=w_rk,
+        base_weight=w_base,
+        fallback_on_error=fb_err,
+    )
 
 
 def build_vl_reranker(settings: ServingConfigProtocol, runtime_policy: RuntimePolicy | None) -> Qwen3VLRerankerAdapter:

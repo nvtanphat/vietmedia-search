@@ -9,7 +9,7 @@ from typing import Any
 from PIL import Image
 
 from apps.api.services.qa_pipeline.rag_orchestrator import audit_response_grounding
-from offline.evaluation.multimodal.rag_v32_benchmark import evaluate_stage_a_variant, score_ranking_item
+from offline.evaluation.multimodal.rag_rerank_benchmark import evaluate_stage_a_variant, score_ranking_item
 from src.vietmedia.config import ReleaseLock, RuntimePolicy
 from src.vietmedia.grounding import EvidenceItem
 from src.vietmedia.qa import (
@@ -54,11 +54,12 @@ class TestV32VLRerankerAndConfigs(unittest.TestCase):
         rp_prod = RuntimePolicy.from_file(Path("configs/releases/runtime_policy.json"))
         rp_prod.validate(release_lock=lock)
         self.assertFalse(rp_prod.reranker.enabled)
-        rp_v32 = RuntimePolicy.from_file(Path("configs/releases/runtime_policy_v32_candidate.json"))
+        rp_v32 = RuntimePolicy.from_file(Path("configs/releases/runtime_policy_rerank_candidate.json"))
         rp_v32.validate(release_lock=lock)
         self.assertEqual(rp_v32.reranker.model_revision, DEFAULT_VL_RERANKER_REVISION)
         self.assertEqual(rp_v32.reranker.candidate_pool_size, 10)
         self.assertEqual(rp_v32.reranker.model_id, "Qwen/Qwen3-VL-Reranker-2B")
+        self.assertFalse(rp_v32.reranker.fallback_on_error)
 
     def test_formatting_preserves_diacritics_and_cache_isolation(self) -> None:
         cand = RerankerCandidate(
@@ -110,7 +111,9 @@ class TestV32VLRerankerAndConfigs(unittest.TestCase):
         self.assertEqual(ranked[0][0].evidence_id, "i1")
         self.assertIsNone(next(r[2] for r in ranked if r[0].evidence_id == "e0"))
         broken = _StubVLReranker(fail=RuntimeError("oom"))
-        fb_rows, fb_reason, fb_meta = rerank_modality_aware("biểu đồ", [c_vid, c_img], broken)
+        with self.assertRaises(RuntimeError):
+            rerank_modality_aware("biểu đồ", [c_vid, c_img], broken, fallback_on_error=False)
+        fb_rows, fb_reason, fb_meta = rerank_modality_aware("biểu đồ", [c_vid, c_img], broken, fallback_on_error=True)
         self.assertFalse(fb_meta["rerank_used"])
         self.assertIn("reranker_fallback", fb_reason or "")
         self.assertEqual(fb_rows[0][0].evidence_id, "v1")
@@ -207,6 +210,87 @@ class TestV32PlannerSelectorAndCRAG(unittest.TestCase):
         bridge = audit_response_grounding("giá vàng 66,5", ["ev_0"], ev_items)
         self.assertTrue(bridge["citation_id_valid"])
         self.assertEqual(bridge["semantic_claim_support_status"], "unannotated_not_evaluated")
+
+    def _mock_remote(self, fail: bool) -> Any:
+        import httpx
+        from fastapi.testclient import TestClient
+
+        from src.vietmedia.serving.app import create_serving_app
+        from src.vietmedia.serving.client import RemoteAIRuntime
+        from src.vietmedia.serving.runtime import ServingSettings
+
+        class _FakeRT:
+            def __init__(self) -> None:
+                self.lock_spec = ReleaseLock.from_file(Path("configs/releases/release_lock.json"))
+                self.runtime_policy = None
+
+            def rerank_candidates(self, **kw: Any) -> Any:
+                if fail:
+                    raise RuntimeError("reranker_unavailable:down")
+                cands = kw["candidates"]
+                return [(c, 0.9 - i * 0.1, 0.9 - i * 0.1) for i, c in enumerate(cands)], None, {"rerank_used": True}
+
+            def ready(self) -> Any:
+                return True, {"status": "ok"}
+
+        cfg = ServingSettings(ai_service_token="tok", ai_service_url="http://ai.local", ai_verify_adapter_files=False)
+        tc = TestClient(create_serving_app(cfg, runtime=_FakeRT()))
+
+        def _dispatch(req: httpx.Request) -> httpx.Response:
+            res = tc.request(req.method, req.url.path, headers=dict(req.headers), content=req.content)
+            return httpx.Response(res.status_code, json=res.json())
+
+        client = httpx.Client(
+            base_url="http://ai.local",
+            headers={"X-Internal-Token": "tok"},
+            transport=httpx.MockTransport(_dispatch),
+        )
+        return tc, RemoteAIRuntime(cfg, http_client=client)
+
+    def test_remote_rerank_endpoint_and_fail_closed(self) -> None:
+        tc_ok, remote_ok = self._mock_remote(fail=False)
+        unauth = tc_ok.post(
+            "/internal/rerank", json={"query_vi": "q", "candidates": [{"evidence_id": "e1", "asset_id": "a1"}]}
+        )
+        self.assertEqual(unauth.status_code, 401)
+        img_cand = RerankerCandidate("e1", "a1", ocr_text="66,5", image=Image.new("RGB", (32, 32)))
+        rows, fb, meta = remote_ok.rerank_candidates(query_vi="q", candidates=[img_cand])
+        self.assertIsNone(fb)
+        self.assertTrue(meta["rerank_used"])
+        self.assertEqual(rows[0][0].evidence_id, "e1")
+        _tc_fail, remote_fail = self._mock_remote(fail=True)
+        with self.assertRaises(RuntimeError):
+            remote_fail.rerank_candidates(query_vi="q", candidates=[RerankerCandidate("e1", "a1", ocr_text="66,5")])
+
+    def test_t4_residency_swap_and_evidence_refs_contract(self) -> None:
+        from pydantic import ValidationError
+
+        from apps.api.schemas import QARequest
+        from src.vietmedia.serving.residency import ModelResidencyManager, ModelSlotSpec
+
+        evicted: list[str] = []
+        rm = ModelResidencyManager(budget_mb=14500)
+        rm.acquire(ModelSlotSpec("qa_qwen3_vl", "evictable", 13420), lambda: evicted.append("qa"))
+        rm.acquire(ModelSlotSpec("reranker_vl_2b", "evictable", 10500), lambda: evicted.append("rk"))
+        self.assertEqual(evicted, ["qa"])
+        self.assertEqual(rm.resident_models(), ["reranker_vl_2b"])
+        rm.acquire(ModelSlotSpec("qa_qwen3_vl", "evictable", 13420), lambda: evicted.append("qa2"))
+        self.assertEqual(evicted, ["qa", "rk"])
+        req = QARequest(
+            workspace_id="w1",
+            question="giá vàng?",
+            evidence_refs=[
+                {"asset_id": "a1", "segment_id": "s1", "start_ms": 1000, "end_ms": 3000, "bbox": [0.1, 0.2, 0.8, 0.9]}
+            ],
+        )
+        assert req.evidence_refs is not None
+        self.assertEqual(req.evidence_refs[0].segment_id, "s1")
+        with self.assertRaises(ValidationError):
+            QARequest(
+                workspace_id="w1", question="x", evidence_refs=[{"asset_id": "a1", "start_ms": 5000, "end_ms": 1000}]
+            )
+        with self.assertRaises(ValidationError):
+            QARequest(workspace_id="w1", question="x", evidence_refs=[{"asset_id": "a1", "bbox": [0.8, 0.2, 0.1, 0.9]}])
 
 
 if __name__ == "__main__":
