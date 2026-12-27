@@ -8,7 +8,7 @@ from typing import Any
 
 import numpy as np
 
-from src.vietmedia.perception.media import VideoSegment, compute_frame_deltas, detect_shot_boundaries
+from src.vietmedia.perception.media import VideoSegment, probe_media_metadata
 from src.vietmedia.perception.video_stream import (
     TemporalCoverage,
     compute_temporal_coverage,
@@ -117,9 +117,61 @@ def _shot_end_ms(end: int, pts_ms: list[int], decoded_end_ms: int) -> int:
     return max(pts_ms[end] + 1, decoded_end_ms)
 
 
+def _frame_rgb_hist(image: Any) -> np.ndarray:
+    arr = np.asarray(image, dtype=np.uint8)
+    parts = [
+        np.histogram(arr[..., c], bins=16, range=(0, 256))[0].astype(np.float32) for c in range(min(3, arr.shape[-1]))
+    ]
+    vec = np.concatenate(parts)
+    tot = float(vec.sum())
+    normed: np.ndarray = vec / tot if tot > 0.0 else vec
+    return normed
+
+
+def _stream_histograms_and_pts(
+    video_path: Path, sample_fps: float, max_scan_frames: int | None, chunk_size: int = 32
+) -> tuple[list[np.ndarray], list[int], TemporalCoverage]:
+    probed_dur_ms = int(probe_media_metadata(video_path).get("duration_ms") or 0)
+    hists: list[np.ndarray] = []
+    pts_ms: list[int] = []
+    for c_frames, c_pts in iter_video_chunks_with_pts(
+        video_path, sample_fps=sample_fps, chunk_size=chunk_size, max_frames=max_scan_frames
+    ):
+        for im in c_frames:
+            hists.append(_frame_rgb_hist(im))
+        pts_ms.extend(c_pts)
+    if not hists:
+        raise RuntimeError(f"No readable frames decoded from {video_path}")
+    truncated = max_scan_frames is not None and len(hists) >= max_scan_frames and probed_dur_ms > (pts_ms[-1] + 1500)
+    strat = "full_pts_stream" if max_scan_frames is None else f"capped_pts_{max_scan_frames}"
+    cov = compute_temporal_coverage(
+        pts_ms, probed_dur_ms, sample_fps=sample_fps, truncated_by_cap=truncated, sampling_strategy=strat
+    )
+    return hists, pts_ms, cov
+
+
+def _fetch_selected_frames(
+    video_path: Path, wanted_indices: set[int], sample_fps: float, max_scan_frames: int | None, chunk_size: int = 32
+) -> dict[int, Any]:
+    picked: dict[int, Any] = {}
+    if not wanted_indices:
+        return picked
+    max_needed = max(wanted_indices)
+    cur_idx = 0
+    for c_frames, _c_pts in iter_video_chunks_with_pts(
+        video_path, sample_fps=sample_fps, chunk_size=chunk_size, max_frames=max_scan_frames
+    ):
+        for im in c_frames:
+            if cur_idx in wanted_indices:
+                picked[cur_idx] = im
+            cur_idx += 1
+        if cur_idx > max_needed:
+            break
+    return picked
+
+
 def _assemble_shots_and_keyframes(
     clip_id: str,
-    scan_frames: list[Any],
     scan_pts: list[int],
     decoded_end_ms: int,
     deltas: list[float],
@@ -132,7 +184,7 @@ def _assemble_shots_and_keyframes(
     shots: list[VideoSegment] = []
     keyframes: list[KeyframeSample] = []
     for s_idx, start in enumerate(boundaries):
-        end = boundaries[s_idx + 1] - 1 if s_idx + 1 < len(boundaries) else len(scan_frames) - 1
+        end = boundaries[s_idx + 1] - 1 if s_idx + 1 < len(boundaries) else len(scan_pts) - 1
         kf_idxs = _pick_shot_keyframe_indices(
             start,
             end,
@@ -155,7 +207,7 @@ def _assemble_shots_and_keyframes(
             )
         )
         for k_ord, fi in enumerate(kf_idxs):
-            keyframes.append(KeyframeSample(f"kf_{s_idx}_{k_ord}", shot_key, fi, scan_pts[fi], scan_frames[fi]))
+            keyframes.append(KeyframeSample(f"kf_{s_idx}_{k_ord}", shot_key, fi, scan_pts[fi], None))
     return shots, keyframes
 
 
@@ -170,24 +222,27 @@ def build_video_hierarchy(
     dedup_delta: float = 0.0,
     uniform_stride_s: float | None = 2.0,
     motion_threshold: float = 0.15,
-    global_num_frames: int = 4,
+    global_num_frames: int = 8,
 ) -> VideoHierarchy:
-    """Build full-coverage shot + uniform + motion-peak keyframe hierarchy plus 4-frame global clip frames."""
+    """Build full-coverage shot + uniform + motion-peak keyframe hierarchy with bounded RAM streaming."""
     global_frames, global_pts = sample_uniform_frames_with_timestamps(video_path, num_frames=global_num_frames)
-    scan_frames, scan_pts, duration_ms, cov = decode_video_frames_with_coverage(
-        video_path, sample_fps=sample_fps, max_frames=max_scan_frames
-    )
-    arr_frames = [np.asarray(im) for im in scan_frames]
-    shots, keyframes = _assemble_shots_and_keyframes(
+    hists, scan_pts, cov = _stream_histograms_and_pts(video_path, sample_fps, max_scan_frames)
+    deltas = [round(float(np.abs(hists[i] - hists[i - 1]).sum()), 6) for i in range(1, len(hists))]
+    boundaries = [0, *(idx for idx, delta in enumerate(deltas, start=1) if delta >= shot_threshold)]
+    shots, kf_meta = _assemble_shots_and_keyframes(
         clip_id,
-        scan_frames,
         scan_pts,
         cov.decoded_duration_ms,
-        compute_frame_deltas(arr_frames),
-        detect_shot_boundaries(arr_frames, threshold=shot_threshold),
+        deltas,
+        boundaries,
         max_keyframes_per_shot,
         dedup_delta,
         uniform_stride_s,
         motion_threshold,
     )
-    return VideoHierarchy(clip_id, duration_ms, global_frames, global_pts, shots, keyframes, coverage=cov)
+    img_map = _fetch_selected_frames(video_path, {kf.frame_idx for kf in kf_meta}, sample_fps, max_scan_frames)
+    keyframes = [
+        KeyframeSample(k.unit_key, k.shot_unit_key, k.frame_idx, k.timestamp_ms, img_map.get(k.frame_idx))
+        for k in kf_meta
+    ]
+    return VideoHierarchy(clip_id, cov.duration_ms, global_frames, global_pts, shots, keyframes, coverage=cov)

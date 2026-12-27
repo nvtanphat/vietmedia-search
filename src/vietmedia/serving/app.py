@@ -72,8 +72,8 @@ class InternalQARequest(BaseModel):
 class InternalSelectiveRequest(BaseModel):
     question_vi: str = Field(min_length=1, max_length=1000)
     candidate_answer: str = Field(default="", max_length=2000)
-    images_b64: list[str] = Field(min_length=1, max_length=4)
-    ocr_snippets: list[str] = Field(default_factory=list, max_length=4)
+    images_b64: list[str] = Field(default_factory=list, max_length=8)
+    ocr_snippets: list[str] = Field(default_factory=list, max_length=8)
     retrieval_signals: dict[str, float] = Field(default_factory=dict)
     mean_logprob: float | None = None
 

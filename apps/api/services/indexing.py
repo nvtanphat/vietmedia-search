@@ -116,7 +116,7 @@ def _prepare_media_units(
         version.has_audio = bool(meta.get("has_audio_stream", True))
         dur_ms = int(meta.get("duration_ms") or 0)
         version.duration_ms = dur_ms if dur_ms > 0 else None
-        raise ValueError("audio_indexing_pipeline_not_enabled")
+        raise ValueError("audio_indexing_requires_asr_or_clap_enabled")
     version.has_audio = False
     return _prepare_image_units(runtime, version, raw_path), "image"
 

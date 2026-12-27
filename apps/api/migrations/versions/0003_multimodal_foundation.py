@@ -63,7 +63,7 @@ def upgrade() -> None:
             sa.Column(
                 "parent_segment_id",
                 sa.String(36),
-                sa.ForeignKey("segments.id", ondelete="SET NULL"),
+                sa.ForeignKey("segments.id", ondelete="SET NULL", name="fk_segments_parent_segment_id"),
                 nullable=True,
             )
         )
@@ -92,6 +92,7 @@ def downgrade() -> None:
     op.drop_index("ix_segments_ver_gen_unit", table_name="segments")
     op.drop_index("ix_segments_parent_segment_id", table_name="segments")
     with op.batch_alter_table("segments") as batch:
+        batch.drop_constraint("fk_segments_parent_segment_id", type_="foreignkey")
         batch.drop_column("metadata_json")
         batch.drop_column("bbox_json")
         batch.drop_column("parent_segment_id")

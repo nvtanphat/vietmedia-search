@@ -205,6 +205,15 @@ def _load_single_evidence_asset(
     return _load_image_asset_evidence(db, asset, ver, seg, local_path, start_idx, hit_meta)
 
 
+def _frames_per_video(assets: list[Asset], requested: int, max_total_visual: int = 8) -> int:
+    n_vid = sum(1 for a in assets if a.kind == "video")
+    if n_vid <= 0:
+        return 1
+    n_img = sum(1 for a in assets if a.kind == "image")
+    avail = max(n_vid, max_total_visual - n_img)
+    return max(1, min(int(requested), 4 if n_vid == 1 else avail // n_vid, avail // n_vid))
+
+
 def load_evidence_items(
     db: Session,
     store: ObjectStore,
@@ -214,17 +223,24 @@ def load_evidence_items(
     *,
     hit_meta_by_asset: dict[str, dict[str, Any]] | None = None,
     num_video_frames: int = 4,
+    max_total_visual: int = 8,
 ) -> tuple[list[Any], list[EvidenceItem], dict[str, dict[str, Any]]]:
-    """Download media bytes pinned to exact retrieved segment/version/generation (supports audio & multi-frame video)."""
+    """Download media bytes pinned to exact retrieved segment/version/generation (capped <= max_total_visual)."""
     images: list[Any] = []
     evidence: list[EvidenceItem] = []
     citation_meta: dict[str, dict[str, Any]] = {}
+    vid_cap = _frames_per_video(assets, num_video_frames, max_total_visual=max_total_visual)
     for asset in assets:
+        if len(images) >= max_total_visual and asset.kind != "audio":
+            continue
         hm = hit_meta_by_asset.get(asset.id) if hit_meta_by_asset else None
+        per_vid = min(vid_cap, max(1, max_total_visual - len(images))) if asset.kind == "video" else 1
         entries = _load_single_evidence_asset(
-            db, store, asset, generation, len(evidence), tmp_dir, hit_meta=hm, num_video_frames=num_video_frames
+            db, store, asset, generation, len(evidence), tmp_dir, hit_meta=hm, num_video_frames=per_vid
         )
         for pil_img, ev, meta in entries:
+            if len(evidence) >= max_total_visual:
+                break
             if pil_img is not None:
                 images.append(pil_img)
             evidence.append(ev)
@@ -258,14 +274,19 @@ def apply_selective_gate(
 ) -> tuple[str, str]:
     """Run selective answering gate if enabled and return final (status, answer)."""
     t_ver0 = time.perf_counter()
-    sel_res = runtime.evaluate_selective_gate(
-        question_vi=question_vi,
-        candidate_answer=resp.answer_vi,
-        images=images,
-        ocr_snippets=[e.ocr_text or "" for e in evidence],
-        retrieval_signals=retrieval_signals,
-        mean_logprob=resp.mean_logprob,
-    )
+    try:
+        sel_res = runtime.evaluate_selective_gate(
+            question_vi=question_vi,
+            candidate_answer=resp.answer_vi,
+            images=images,
+            ocr_snippets=[e.ocr_text or "" for e in evidence],
+            retrieval_signals=retrieval_signals,
+            mean_logprob=resp.mean_logprob,
+        )
+    except ValueError as exc:
+        if "missing_selective_feature" in str(exc):
+            return "insufficient_evidence", low_conf_msg
+        raise
     timings.selective_verify_ms = max(
         (time.perf_counter() - t_ver0) * 1000.0, float(sel_res.get("verify_latency_ms") or 0.0)
     )

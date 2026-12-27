@@ -36,6 +36,10 @@ class ServingConfigProtocol(Protocol):
     @property
     def ai_inference_timeout_s(self) -> float: ...
     @property
+    def ai_model_load_timeout_s(self) -> float: ...
+    @property
+    def ai_allow_candidate_release(self) -> bool: ...
+    @property
     def ai_gpu_concurrency(self) -> int: ...
     @property
     def ai_queue_max_size(self) -> int: ...
@@ -131,6 +135,8 @@ class ServingSettings:
     ai_service_token: str = ""
     ai_device: str = "cuda"
     ai_inference_timeout_s: float = 60.0
+    ai_model_load_timeout_s: float = 180.0
+    ai_allow_candidate_release: bool = False
     ai_gpu_concurrency: int = 1
     ai_queue_max_size: int = 8
     ai_scheduler_policy: str = ""
@@ -150,6 +156,9 @@ class ServingSettings:
             ai_service_token=os.environ.get("VMS_AI_SERVICE_TOKEN", ""),
             ai_device=os.environ.get("VMS_AI_DEVICE", "cuda"),
             ai_inference_timeout_s=float(os.environ.get("VMS_AI_INFERENCE_TIMEOUT_S", "60.0")),
+            ai_model_load_timeout_s=float(os.environ.get("VMS_AI_MODEL_LOAD_TIMEOUT_S", "180.0")),
+            ai_allow_candidate_release=os.environ.get("VMS_AI_ALLOW_CANDIDATE_RELEASE", "false").lower()
+            in ("1", "true", "yes"),
             ai_gpu_concurrency=int(os.environ.get("VMS_AI_GPU_CONCURRENCY", "1")),
             ai_queue_max_size=int(os.environ.get("VMS_AI_QUEUE_MAX_SIZE", "8")),
             ai_scheduler_policy=os.environ.get("VMS_AI_SCHEDULER_POLICY", ""),

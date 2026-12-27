@@ -216,10 +216,13 @@ class Qwen3VLRerankerAdapter:
             self.loaded_dtype = str(dtype)
 
     def unload(self) -> None:
+        import gc
+
         with self._lock:
             self._model = None
             self._score_linear = None
             self._processor = None
+            gc.collect()
             try:
                 import torch
 

@@ -35,6 +35,7 @@ from src.vietmedia.serving.dispatch import (
     default_timing,
     dispatch_answer_qa,
     dispatch_auxiliary_text,
+    dispatch_rerank,
     hit_timing,
     run_bounded,
 )
@@ -42,10 +43,11 @@ from src.vietmedia.serving.loader import (
     RESIDENCY_BUDGET_MB,
     acquire_qa_slot,
     build_vl_reranker,
+    effective_budget_s,
     init_selective_policy,
+    is_slot_resident,
     load_verified_retrieval,
     release_cuda_cache,
-    run_rerank_with_residency,
 )
 from src.vietmedia.serving.residency import ModelResidencyManager
 from src.vietmedia.serving.scheduler import (
@@ -87,6 +89,7 @@ class AIRuntime:
         self.lock_spec = ReleaseLock.from_file(lock_path)
         self.lock_spec.validate(
             require_locked=True,
+            allow_candidate=bool(getattr(settings, "ai_allow_candidate_release", False)),
             verify_adapter_files=settings.ai_verify_adapter_files,
             base_dir=settings.release_base_dir,
         )
@@ -148,23 +151,14 @@ class AIRuntime:
                 self._reranker = build_vl_reranker(self.settings, self.runtime_policy)
             return self._reranker
 
+    def is_slot_resident(self, slot_name: str) -> bool:
+        return is_slot_resident(self, slot_name)
+
+    def _effective_budget_s(self, timeout_s: float | None, slot_name: str | None) -> float:
+        return effective_budget_s(self, timeout_s, slot_name)
+
     def rerank_candidates(self, **kw: Any) -> tuple[list[tuple[Any, float, float | None]], str | None, dict[str, Any]]:
-        cands = kw["candidates"]
-        n_vis = sum(1 for c in cands if getattr(c, "has_visual_evidence", lambda: False)())
-        spec = RequestCostSpec(task_kind="rerank_multimodal", num_images=n_vis)
-        return self._run_bounded(
-            lambda: run_rerank_with_residency(
-                self,
-                query_vi=kw["query_vi"],
-                candidates=cands,
-                instruction=kw.get("instruction"),
-                rerank_weight=kw.get("rerank_weight"),
-                base_weight=kw.get("base_weight"),
-            ),
-            timeout_s=kw.get("timeout_s"),
-            lane="qa",
-            cost_spec=spec,
-        )
+        return dispatch_rerank(self, **kw)
 
     def _run_bounded(
         self,
@@ -175,6 +169,7 @@ class AIRuntime:
         cost_spec: RequestCostSpec | None = None,
         cancel_event: threading.Event | None = None,
         offered_at: float | None = None,
+        observe_cost: bool = True,
     ) -> T:
         return run_bounded(
             self,
@@ -184,6 +179,7 @@ class AIRuntime:
             cost_spec=cost_spec,
             cancel_event=cancel_event,
             offered_at=offered_at,
+            observe_cost=observe_cost,
         )
 
     def queue_stats(self) -> dict[str, Any]:
@@ -206,10 +202,11 @@ class AIRuntime:
     ) -> T:
         return self._run_bounded(
             fn,
-            timeout_s=timeout_s,
+            timeout_s=self._effective_budget_s(timeout_s, "retrieval"),
             lane="retrieval",
             cost_spec=RequestCostSpec(task_kind=task_kind, num_images=num_images),
             offered_at=offered_at,
+            observe_cost=self.is_slot_resident("retrieval"),
         )
 
     def encode_query_text(

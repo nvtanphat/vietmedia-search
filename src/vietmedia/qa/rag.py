@@ -115,10 +115,11 @@ def build_selective_signal(
     """Single canonical selective-answering signal builder shared by production & evaluation."""
     ocr_ov = max((compute_ocr_token_overlap(question_vi, o) for o in ocr_snippets), default=0.0)
     agree = round(0.5 * float(sufficiency_label == "sufficient") + 0.5 * float(verification_label == "supported"), 4)
+    rk_raw = retrieval_signals.get("rerank_top1")
     return {
         "top1_visual": round(float(retrieval_signals.get("top1_visual", 0.0)), 4),
         "visual_margin": round(float(retrieval_signals.get("visual_margin", 0.0)), 4),
-        "rerank_top1": round(float(retrieval_signals.get("rerank_top1", 0.0)), 4),
+        "rerank_top1": round(float(rk_raw), 4) if rk_raw is not None else None,
         "bm25_top1": round(float(retrieval_signals.get("bm25_top1", 0.0)), 4),
         "ocr_overlap": ocr_ov,
         "mean_logprob": mean_logprob,

@@ -58,8 +58,9 @@ All numbers come from SHA-256-verified runs on Tesla T4 (`runs/final_opt/sha256_
 | `frozen_50` E2E RAG `ANLS` | `0.5704` (`M=0.4458`) | **`0.6769`** (`paper=0.6818`, **`M=0.6093`**) | `Multi ≥ 0.60` pass; `ANLS -0.31 pp` vs `0.68` | **`PARTIAL_PASS`** |
 | `val300_hold` (`120`) E2E RAG `ANLS` | `0.4561` | **`0.5467`** (`S=0.5352, M=0.5564`) | `+9.06 pp` vs V3.1; `+1.36 pp` vs `FC` | **`IMPROVED`** |
 | Selective gate (real logprobs, `thr=0.35`) | `cov=0.7333` *(V3.2)* | `hold`: **`cov=0.858, ref=1.000`**; `f50`: `0.940 / 0.800` | `cov ≥ 0.85, ref ≥ 0.90` | **`PARTIAL_PASS`** |
-| Single-T4 live runtime (`final_t4_e2e.json`) | Search `24.74 ms`, `69.7%` VRAM | Embed **`5.15 ms`**, QA warm **`1,227 ms`**, `59.73%` VRAM, `99.75%` freed | Cold `2B↔8B` swap `20.4s / 80.8s` | **`PASS`** *(warm)* |
-| `semantic_claim_support` / Dynamic Video-RAG / Full Audio-RAG / Live Docker GPU E2E / post-refactor interactive browser E2E | — | — | Unannotated / not executed on Docker GPU host | **`NOT_EVALUATED`** |
+| Single-T4 live runtime (`final_audit_e2e.json` + `final_t4_e2e.json`) | Search `24.74 ms`, `69.7%` VRAM | Embed **`40.97 ms`**, QA warm **`1,514 ms`**, `60.83%` VRAM, `99.76%` freed, swap `[8,846, 8,846] MB` | Cold `2B↔8B` swap `~21s / ~81s` (`model_load_timeout_s=180`) | **`PASS`** *(warm)* |
+| Live Browser E2E (CPU Docker Compose, Edge Playwright) | — | `/`, `/library`, `/upload`, `/qa` `200`, auth, upload, mobile `390×844` ok, AI `503` fail-closed | 1 `404` asset; live-GPU browser E2E not run on local host | **`PASS`** *(CPU UI)* |
+| `semantic_claim_support` / Dynamic Video-RAG / Full Audio-RAG / Live Docker GPU E2E / live-GPU browser E2E | — | — | Unannotated / not executed on Docker GPU host | **`NOT_EVALUATED`** |
 
 ## Quickstart & Local Checks
 
@@ -68,7 +69,13 @@ All numbers come from SHA-256-verified runs on Tesla T4 (`runs/final_opt/sha256_
 cp .env.example .env
 docker compose --env-file .env -f deployment/docker-compose.yml up --build -d
 
-# Full stack with single-GPU-owner ai-service (>= 16 GB NVIDIA VRAM):
+# Full stack with single-GPU-owner ai-service (>= 16 GB NVIDIA VRAM, historical locked 2.1.0):
+docker compose --env-file .env -f deployment/docker-compose.yml --profile gpu up --build -d
+
+# Full stack with verified unified candidate bundle (set in .env or shell):
+#   VMS_RELEASE_BUNDLE_HOST_DIR=../releases/vms-unified-joint-bal-rerank2b-candidate
+#   VMS_RUNTIME_POLICY_HOST_FILE=../configs/releases/runtime_policy_unified_candidate.json
+#   VMS_AI_ALLOW_CANDIDATE_RELEASE=true
 docker compose --env-file .env -f deployment/docker-compose.yml --profile gpu up --build -d
 
 # Run CI quality gates locally

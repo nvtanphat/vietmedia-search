@@ -143,7 +143,7 @@ class TestProductionRegressions(unittest.TestCase):
         )
         rc_best = RerankerCandidate("cand_0", "v1")
         rc_worse = RerankerCandidate("cand_1", "v1")
-        chosen, _suff, _dropped = _select_from_ranked_rows(
+        chosen, _suff, _dropped, top_rk = _select_from_ranked_rows(
             plan,
             [c_best, c_worse],
             [(rc_best, 0.95, 0.95), (rc_worse, 0.20, 0.20)],
@@ -153,6 +153,7 @@ class TestProductionRegressions(unittest.TestCase):
             use_rerank_pruning=False,
         )
         self.assertEqual(chosen[0]["segment_id"], "seg_best")
+        self.assertAlmostEqual(top_rk or 0.0, 0.95, places=4)
 
     def test_remote_rerank_forwards_timeout_s(self) -> None:
         seen_timeouts: list[Any] = []
@@ -252,6 +253,46 @@ class TestProductionRegressions(unittest.TestCase):
         )
         self.assertTrue(props)
         self.assertFalse(any(p.modality == "shot" for p in props))
+
+    def test_streaming_video_hierarchy_and_cold_load_timeout_separation(self) -> None:
+        from src.vietmedia.perception.video_moments import build_video_hierarchy
+        from src.vietmedia.serving.runtime import AIRuntime
+
+        with tempfile.TemporaryDirectory() as td:
+            vp = Path(td) / "stream.mp4"
+            _make_tiny_mp4(vp)
+            hier = build_video_hierarchy(vp, "clip1", global_num_frames=8)
+            self.assertEqual(len(hier.global_frames), 8)
+            self.assertTrue(hier.keyframes)
+            self.assertIsNotNone(hier.coverage)
+            self.assertTrue(all(k.image is not None for k in hier.keyframes))
+        rt = AIRuntime(
+            ServingSettings(
+                release_lock_path=Path("configs/releases/release_lock_unified_candidate.json"),
+                runtime_policy_path=Path("configs/releases/runtime_policy_unified_candidate.json"),
+                ai_allow_candidate_release=True,
+                ai_verify_adapter_files=False,
+                ai_enable_local_load=False,
+                ai_inference_timeout_s=60.0,
+                ai_model_load_timeout_s=180.0,
+            )
+        )
+        try:
+            self.assertEqual(rt.metadata()["release_status"], "candidate")
+            self.assertEqual(rt._effective_budget_s(None, "qa_qwen3_vl"), 240.0)
+        finally:
+            rt.shutdown()
+
+    def test_selective_request_accepts_audio_and_8_visual_items(self) -> None:
+        from pydantic import ValidationError
+
+        from src.vietmedia.serving.app import InternalSelectiveRequest
+
+        self.assertEqual(InternalSelectiveRequest(question_vi="q?").images_b64, [])
+        req8 = InternalSelectiveRequest(question_vi="q?", images_b64=["x"] * 8, ocr_snippets=["t"] * 8)
+        self.assertEqual(len(req8.images_b64), 8)
+        with self.assertRaises(ValidationError):
+            InternalSelectiveRequest(question_vi="q?", images_b64=["x"] * 9)
 
 
 if __name__ == "__main__":

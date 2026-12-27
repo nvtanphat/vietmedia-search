@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import gc
+import time
 from typing import Any
 
 from src.vietmedia.config import QAConfig, RetrievalConfig, RuntimePolicy
@@ -23,7 +25,8 @@ RESIDENCY_BUDGET_MB = 14500
 
 
 def release_cuda_cache() -> None:
-    """Best-effort CUDA cache release after evicting an auxiliary model slot."""
+    """Best-effort GC + CUDA cache release after evicting an auxiliary model slot."""
+    gc.collect()
     try:
         import torch
 
@@ -52,13 +55,17 @@ def acquire_qa_slot(runtime: Any) -> Qwen3VLAdapter:
             runtime._qa.unload()
             runtime._qa = None
 
-    runtime._residency.acquire(spec, _evict_qa)
+    evicted = runtime._residency.acquire(spec, _evict_qa)
+    load_ms = 0.0
     if runtime._qa is None:
+        t0 = time.perf_counter()
         try:
             runtime._qa = load_verified_qa(runtime.settings, runtime.effective_qa_config)
         except Exception:
             runtime._residency.release("qa_qwen3_vl")
             raise
+        load_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+    runtime._last_swap_info = {"model_load_ms": load_ms, "swap_evicted": evicted}
     return runtime._qa  # type: ignore[no-any-return]
 
 
@@ -76,6 +83,24 @@ def _resolve_rerank_opts(
     w_rk = float(rerank_weight if rerank_weight is not None else rp_rk.weight)
     w_base = float(base_weight if base_weight is not None else rp_rk.base_weight)
     return bool(rp_rk.enabled), bool(rp_rk.fallback_on_error), w_rk, w_base
+
+
+def _load_reranker_slot(runtime: Any) -> tuple[Any, float, list[str]]:
+    spec = ModelSlotSpec("reranker_vl_2b", "evictable", reranker_slot_vram_mb(runtime.runtime_policy))
+
+    def _evict_rk() -> None:
+        if runtime._reranker is not None:
+            runtime._reranker.unload()
+            runtime._reranker = None
+
+    evicted = runtime._residency.acquire(spec, _evict_rk)
+    t0 = time.perf_counter()
+    rk = runtime.reranker()
+    was_loaded = rk.is_loaded
+    if not was_loaded:
+        rk.load()
+    load_ms = round((time.perf_counter() - t0) * 1000.0, 2) if not was_loaded else 0.0
+    return rk, load_ms, evicted
 
 
 def run_rerank_with_residency(
@@ -99,23 +124,35 @@ def run_rerank_with_residency(
             base_weight=w_base,
             fallback_on_error=fb_err,
         )
-    spec = ModelSlotSpec("reranker_vl_2b", "evictable", reranker_slot_vram_mb(runtime.runtime_policy))
-
-    def _evict_rk() -> None:
-        if runtime._reranker is not None:
-            runtime._reranker.unload()
-            runtime._reranker = None
-
-    runtime._residency.acquire(spec, _evict_rk)
+    rk, load_ms, evicted = _load_reranker_slot(runtime)
+    runtime._last_swap_info = {"model_load_ms": load_ms, "swap_evicted": evicted}
     return rerank_modality_aware(
         query_vi,
         candidates,
-        runtime.reranker(),
+        rk,
         instruction=instruction,
         rerank_weight=w_rk,
         base_weight=w_base,
         fallback_on_error=fb_err,
     )
+
+
+def is_slot_resident(runtime: Any, slot_name: str) -> bool:
+    """Return True when the requested model slot is currently loaded and resident."""
+    obj = {"retrieval": runtime._retrieval, "qa_qwen3_vl": runtime._qa, "reranker_vl_2b": runtime._reranker}.get(
+        slot_name
+    )
+    if obj is None:
+        return False
+    return bool(getattr(obj, "is_loaded", True))
+
+
+def effective_budget_s(runtime: Any, timeout_s: float | None, slot_name: str | None) -> float:
+    """Separate cold disk load/swap timeout from hot inference timeout while keeping single-GPU safety."""
+    hot = float(timeout_s if timeout_s is not None else runtime.scheduler_config.inference_timeout_s)
+    if slot_name and not is_slot_resident(runtime, slot_name):
+        return hot + max(0.0, float(getattr(runtime.settings, "ai_model_load_timeout_s", 180.0)))
+    return hot
 
 
 def build_vl_reranker(settings: ServingConfigProtocol, runtime_policy: RuntimePolicy | None) -> Qwen3VLRerankerAdapter:
@@ -154,6 +191,7 @@ def init_selective_policy(runtime_policy: RuntimePolicy | None) -> SelectiveAnsw
         weights=dict(sel.weights),
         bias=sel.bias,
         threshold=sel.threshold,
+        feature_schema=tuple(sel.feature_schema),
     )
 
 

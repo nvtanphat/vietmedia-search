@@ -169,14 +169,23 @@ class ReleaseLock:
         return canonical_json_sha256(asdict(self))
 
     def validate(
-        self, require_locked: bool = False, verify_adapter_files: bool = False, base_dir: Path | None = None
+        self,
+        require_locked: bool = False,
+        verify_adapter_files: bool = False,
+        base_dir: Path | None = None,
+        *,
+        allow_candidate: bool = False,
     ) -> None:
         if self.schema_version != SCHEMA_VERSION:
             raise ValueError(f"Unsupported ReleaseLock schema_version={self.schema_version}")
         if not self.release_id:
             raise ValueError("ReleaseLock requires non-empty release_id")
-        if require_locked and self.status != "locked":
-            raise ValueError(f"Frozen evaluation requires release_lock status='locked', got {self.status!r}")
+        if require_locked:
+            allowed = ("locked", "candidate") if allow_candidate else ("locked",)
+            if self.status not in allowed:
+                raise ValueError(
+                    f"Frozen evaluation requires release_lock status='locked', got {self.status!r} (allowed={allowed})"
+                )
         for required_ds in ("openviic", "msvd_vi", "viinfographicvqa"):
             if not self.dataset_revisions.get(required_ds):
                 raise ValueError(f"ReleaseLock missing immutable revision for dataset {required_ds!r}")

@@ -13,7 +13,12 @@ from src.vietmedia.qa import (
     build_grounded_qa_prompt,
     wrap_direct_answer_as_grounded_response,
 )
-from src.vietmedia.serving.scheduler import DeadlineScheduler, InferenceQueueFullError, InferenceTimeoutError
+from src.vietmedia.serving.scheduler import (
+    DeadlineScheduler,
+    InferenceQueueFullError,
+    InferenceTimeoutError,
+    RequestCostSpec,
+)
 from src.vietmedia.serving.verification import build_qa_cost_spec
 
 
@@ -65,6 +70,7 @@ def run_bounded(
     cost_spec: Any = None,
     cancel_event: Any = None,
     offered_at: float | None = None,
+    observe_cost: bool = True,
 ) -> T:
     """Execute a callable on the runtime's bounded scheduler and record thread-local timing."""
     budget = timeout_s if timeout_s is not None else runtime.scheduler_config.inference_timeout_s
@@ -79,7 +85,12 @@ def run_bounded(
             timeout_s=budget,
             cancel_event=cancel_event,
             offered_at=offered_at,
+            observe_cost=observe_cost,
         )
+        load_info = getattr(runtime, "_last_swap_info", None)
+        if load_info:
+            timing = {**timing, **load_info}
+            runtime._last_swap_info = None
         runtime._tls.last_timing = timing
         typed_res: T = res
         return typed_res
@@ -92,8 +103,12 @@ def run_bounded(
 def _run_qa_call(
     runtime: Any, fn: Any, spec: Any, ev: threading.Event, timeout_s: float | None, offered_at: float | None
 ) -> Any:
+    is_hot = runtime.is_slot_resident("qa_qwen3_vl") if hasattr(runtime, "is_slot_resident") else True
+    budget = (
+        runtime._effective_budget_s(timeout_s, "qa_qwen3_vl") if hasattr(runtime, "_effective_budget_s") else timeout_s
+    )
     return runtime._run_bounded(
-        fn, timeout_s=timeout_s, lane="qa", cost_spec=spec, cancel_event=ev, offered_at=offered_at
+        fn, timeout_s=budget, lane="qa", cost_spec=spec, cancel_event=ev, offered_at=offered_at, observe_cost=is_hot
     )
 
 
@@ -213,6 +228,37 @@ def dispatch_auxiliary_text(
         runtime, lambda: runtime.qa_adapter().generate_text(**call_kw), spec, ev, timeout_s, offered_at
     )
     return res
+
+
+def dispatch_rerank(
+    runtime: Any, **kw: Any
+) -> tuple[list[tuple[Any, float, float | None]], str | None, dict[str, Any]]:
+    """Run bounded multimodal reranking separating cold swap load budget from hot execution budget."""
+    from src.vietmedia.serving.loader import run_rerank_with_residency
+
+    cands = kw["candidates"]
+    spec = RequestCostSpec(
+        task_kind="rerank_multimodal",
+        num_images=sum(1 for c in cands if getattr(c, "has_visual_evidence", lambda: False)()),
+    )
+    rp_rk = runtime.runtime_policy.reranker if runtime.runtime_policy is not None else None
+    slot = "reranker_vl_2b" if (rp_rk is not None and rp_rk.enabled) else None
+    is_hot = (slot is None) or (runtime.is_slot_resident(slot) if hasattr(runtime, "is_slot_resident") else True)
+    return run_bounded(
+        runtime,
+        lambda: run_rerank_with_residency(
+            runtime,
+            query_vi=kw["query_vi"],
+            candidates=cands,
+            instruction=kw.get("instruction"),
+            rerank_weight=kw.get("rerank_weight"),
+            base_weight=kw.get("base_weight"),
+        ),
+        timeout_s=runtime._effective_budget_s(kw.get("timeout_s"), slot),
+        lane="qa",
+        cost_spec=spec,
+        observe_cost=is_hot,
+    )
 
 
 def build_runtime_scheduler(scheduler_config: Any) -> DeadlineScheduler:

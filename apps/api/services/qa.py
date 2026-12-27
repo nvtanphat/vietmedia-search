@@ -21,11 +21,9 @@ from apps.api.services.qa_evidence import (
     load_evidence_items,
     resolve_qa_policy_and_model,
 )
-from apps.api.services.qa_pipeline.rag_orchestrator import rerank_and_select_hits
-from apps.api.services.search import compute_visual_retrieval_signals, execute_search
+from apps.api.services.qa_pipeline.retrieval import retrieve_workspace_assets
 from apps.api.storage import ObjectStore, QdrantStore
 from src.vietmedia.config import RetrievalPolicyConfig, SelectivePolicyConfig
-from src.vietmedia.qa import plan_vietnamese_query, select_evidence_adaptive
 from src.vietmedia.serving.runtime import RuntimeProtocol
 
 _MSG_NO_MEDIA = "Không tìm thấy tài nguyên media phù hợp trong không gian làm việc để trả lời câu hỏi này."
@@ -47,91 +45,6 @@ def _resolve_explicit_assets(db: Session, workspace_id: str, asset_ids: list[str
         assets.append(asset)
         seen.add(aid)
     return assets
-
-
-def _resolve_live_assets(db: Session, workspace_id: str, hits: list[dict[str, Any]]) -> list[Asset]:
-    resolved: list[Asset] = []
-    seen: set[str] = set()
-    for hit in hits:
-        aid = hit["asset_id"]
-        if aid in seen:
-            continue
-        asset = db.get(Asset, aid)
-        if asset is not None and asset.workspace_id == workspace_id and asset.deleted_at is None:
-            resolved.append(asset)
-            seen.add(aid)
-    return resolved
-
-
-def _select_candidate_assets(
-    db: Session,
-    workspace_id: str,
-    hits: list[dict[str, Any]],
-    ret_cfg: RetrievalPolicyConfig,
-    question_vi: str,
-    eff_top_k: int,
-) -> list[Asset]:
-    if ret_cfg.selection_policy == "adaptive_score_ratio" and hits:
-        sel = select_evidence_adaptive(
-            [h["asset_id"] for h in hits],
-            [float(h["ranking_score"]) for h in hits],
-            query_vi=question_vi,
-            min_images=ret_cfg.min_images,
-            max_images=eff_top_k,
-            score_ratio_threshold=ret_cfg.score_ratio_threshold,
-        )
-        chosen = set(sel["selected_ids"])
-        hits = [h for h in hits if h["asset_id"] in chosen]
-    else:
-        hits = hits[:eff_top_k]
-    return _resolve_live_assets(db, workspace_id, hits)
-
-
-def _resolve_rag_plan_and_pool(runtime: RuntimeProtocol, question_vi: str, eff_top_k: int) -> tuple[bool, int, bool]:
-    rk_cfg = runtime.runtime_policy.reranker if runtime.runtime_policy is not None else None
-    use_rk = bool(rk_cfg is not None and rk_cfg.enabled)
-    pool_size = max(eff_top_k, rk_cfg.candidate_pool_size) if (use_rk and rk_cfg is not None) else max(eff_top_k, 4)
-    plan = plan_vietnamese_query(question_vi)
-    lex_ocr_only = plan.intent not in {"speech_question", "acoustic_event", "temporal_event", "cross_modal_multihop"}
-    return use_rk, pool_size, lex_ocr_only
-
-
-def _index_first_hits_by_asset(hits: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
-    by_asset: dict[str, dict[str, Any]] = {}
-    for h in hits:
-        if aid := str(h.get("asset_id") or ""):
-            by_asset.setdefault(aid, h)
-    return by_asset
-
-
-def _retrieve_workspace_assets(
-    db: Session,
-    store: ObjectStore,
-    qdrant: QdrantStore,
-    runtime: RuntimeProtocol,
-    **kw: Any,
-) -> tuple[list[Asset], dict[str, float], dict[str, dict[str, Any]]]:
-    ws, q_vi, ret_cfg, eff_top_k = kw["workspace_id"], kw["question_vi"], kw["ret_cfg"], kw["eff_top_k"]
-    use_rk, pool_size, lex_ocr_only = _resolve_rag_plan_and_pool(runtime, q_vi, eff_top_k)
-    search_opts = {
-        "workspace_id": ws,
-        "query_vi": q_vi,
-        "top_k": pool_size,
-        "mode": ret_cfg.mode,
-        "lexical_only_ocr": lex_ocr_only,
-    }
-    search_res = execute_search(db, store, qdrant, runtime, **search_opts)
-    signals = {k: float(v) for k, v in (search_res.get("retrieval_signals") or {}).items()}
-    if kw["need_selective_cfg"] and ret_cfg.mode == "bm25":
-        vs = compute_visual_retrieval_signals(db, qdrant, runtime, workspace_id=ws, query_vi=q_vi)
-        signals["top1_visual"], signals["visual_margin"] = float(vs["top1_visual"]), float(vs["visual_margin"])
-    hits = list(search_res["results"])
-    hit_meta = _index_first_hits_by_asset(hits)
-    if use_rk and hits:
-        rk_opts = {"workspace_id": ws, "question_vi": q_vi, "hits": hits, "max_images": eff_top_k, "store": store}
-        chosen, _meta = rerank_and_select_hits(db, runtime, **rk_opts)
-        return _resolve_live_assets(db, ws, chosen), signals, _index_first_hits_by_asset(chosen) or hit_meta
-    return _select_candidate_assets(db, ws, hits, ret_cfg, q_vi, eff_top_k), signals, hit_meta
 
 
 def _infer_and_finalize(
@@ -170,6 +83,14 @@ def _infer_and_finalize(
     )
 
 
+def _has_usable_evidence(images: list[Any], evidence: list[Any]) -> bool:
+    if not evidence:
+        return False
+    return bool(images) or any(
+        bool((e.ocr_text or "").strip() or (e.asr_text or "").strip() or e.audio_events) for e in evidence
+    )
+
+
 def _run_qa_inference_stage(
     db: Session,
     store: ObjectStore,
@@ -180,14 +101,19 @@ def _run_qa_inference_stage(
 ) -> dict[str, Any]:
     with tempfile.TemporaryDirectory(prefix="vms_qa_") as td:
         t_media0 = time.perf_counter()
+        ret_obj = getattr(runtime, "effective_retrieval_config", None) or getattr(runtime.lock_spec, "retrieval", None)
+        n_vframes = int(getattr(ret_obj, "num_video_frames", 4))
         images, evidence, citation_meta = load_evidence_items(
-            db, store, resolved_assets, runtime.active_generation, Path(td), hit_meta_by_asset=ctx["hit_meta"]
+            db,
+            store,
+            resolved_assets,
+            runtime.active_generation,
+            Path(td),
+            hit_meta_by_asset=ctx["hit_meta"],
+            num_video_frames=n_vframes,
         )
         timings.media_load_ms = (time.perf_counter() - t_media0) * 1000.0
-        has_text_ev = any(
-            bool((e.ocr_text or "").strip() or (e.asr_text or "").strip() or e.audio_events) for e in evidence
-        )
-        if not evidence or (not images and not has_text_ev):
+        if not _has_usable_evidence(images, evidence):
             return build_insufficient_qa_payload(
                 ctx["request_id"],
                 ctx["qa_mode"],
@@ -213,7 +139,7 @@ def _resolve_qa_candidates(
     if asset_ids := kw.get("asset_ids"):
         return _resolve_explicit_assets(db, ws, asset_ids), "QA-S", {}, {}
     t_ret0 = time.perf_counter()
-    resolved_assets, signals, hit_meta = _retrieve_workspace_assets(db, store, qdrant, runtime, **kw)
+    resolved_assets, signals, hit_meta = retrieve_workspace_assets(db, store, qdrant, runtime, **kw)
     kw["timings"].retrieval_ms = (time.perf_counter() - t_ret0) * 1000.0
     return resolved_assets, "QA-C0", signals, hit_meta
 

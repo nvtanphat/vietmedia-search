@@ -25,7 +25,7 @@ class Settings(BaseSettings):
     environment: str = "production"
     api_host: str = "0.0.0.0"
     api_port: int = 8000
-    cors_origins: str = "http://localhost:3000"
+    cors_origins: str = "http://localhost:3000,http://127.0.0.1:3000"
 
     # Authoritative metadata store
     database_url: str = "postgresql+psycopg://vietmedia:vietmedia@postgres:5432/vietmedia"
@@ -63,6 +63,8 @@ class Settings(BaseSettings):
     ai_service_token: str = _SERVING_DEFAULTS.ai_service_token
     ai_device: str = _SERVING_DEFAULTS.ai_device
     ai_inference_timeout_s: float = Field(default=_SCHEDULER_DEFAULTS.inference_timeout_s, gt=0.0)
+    ai_model_load_timeout_s: float = Field(default=_SERVING_DEFAULTS.ai_model_load_timeout_s, gt=0.0)
+    ai_allow_candidate_release: bool = _SERVING_DEFAULTS.ai_allow_candidate_release
     ai_gpu_concurrency: int = Field(default=_SCHEDULER_DEFAULTS.max_concurrency, ge=1, le=8)
     ai_queue_max_size: int = Field(default=_SCHEDULER_DEFAULTS.max_queue, ge=0, le=256)
     ai_scheduler_policy: str = _SERVING_DEFAULTS.ai_scheduler_policy

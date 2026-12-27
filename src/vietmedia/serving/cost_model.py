@@ -144,3 +144,4 @@ class ScheduledTask(Generic[T]):
     queue_wait_ms: float = 0.0
     exec_ms: float = 0.0
     outcome: str = "pending"
+    observe_cost: bool = True

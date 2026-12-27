@@ -205,6 +205,22 @@ class TestV3ResidencyAndManifests(unittest.TestCase):
             self.assertEqual(t2i["q_0"], {"001.jpg"})
             self.assertEqual(i2t["001.jpg"], {"q_0", "q_1"})
 
+    def test_cold_load_does_not_poison_scheduler_cost_model(self) -> None:
+        import time
+
+        from src.vietmedia.serving.scheduler import DeadlineScheduler, RequestCostSpec
+
+        sched = DeadlineScheduler(policy="cost_aware_deadline", max_concurrency=1, max_queue=2)
+        try:
+            spec = RequestCostSpec(task_kind="qa_multi", num_images=4)
+            base_pred = sched.cost_model.predict_ms(spec)
+            sched.submit(lambda _ev: time.sleep(0.12), lane="qa", cost_spec=spec, timeout_s=15.0, observe_cost=False)
+            self.assertEqual(sched.cost_model.predict_ms(spec), base_pred)
+            sched.submit(lambda _ev: time.sleep(0.05), lane="qa", cost_spec=spec, timeout_s=15.0, observe_cost=True)
+            self.assertNotEqual(sched.cost_model.predict_ms(spec), base_pred)
+        finally:
+            sched.shutdown()
+
 
 if __name__ == "__main__":
     unittest.main()

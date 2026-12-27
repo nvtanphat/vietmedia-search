@@ -118,6 +118,119 @@ class TestV32VLRerankerAndConfigs(unittest.TestCase):
         self.assertIn("reranker_fallback", fb_reason or "")
         self.assertEqual(fb_rows[0][0].evidence_id, "v1")
 
+    def test_unified_candidate_lock_and_strict_m3_and_selective_fail_closed(self) -> None:
+        from apps.api.services.qa_pipeline.rag_orchestrator import _select_from_ranked_rows
+        from src.vietmedia.qa import SelectiveAnswerPolicy, build_selective_signal, select_strict_multimodal_evidence
+
+        lock = ReleaseLock.from_file(Path("configs/releases/release_lock_unified_candidate.json"))
+        with self.assertRaises(ValueError):
+            lock.validate(require_locked=True)
+        lock.validate(require_locked=True, allow_candidate=True)
+        # strict_m3_s_prune ignores plan.is_complex for single-source queries and prunes weak #2/#3
+        s_plan = plan_vietnamese_query("điều chỉnh giá điện và nước?")
+        cands = [
+            CandidateEvidence("c0", "a0", rerank_score=0.90, fused_score=0.90),
+            CandidateEvidence("c1", "a1", rerank_score=0.40, fused_score=0.40),
+            CandidateEvidence("c2", "a2", rerank_score=0.80, fused_score=0.80),
+        ]
+        sel_s = select_strict_multimodal_evidence(s_plan, cands, max_images=4)
+        self.assertEqual([c.evidence_id for c in sel_s.selected], ["c0", "c2"])
+        # _select_from_ranked_rows emits rerank_top1
+        rc = [RerankerCandidate(c.evidence_id, c.asset_id) for c in cands]
+        hits = [{"asset_id": c.asset_id, "segment_id": ""} for c in cands]
+        rows = [(rc[0], 0.9, 0.9), (rc[2], 0.8, 0.8), (rc[1], 0.4, 0.4)]
+        _chosen, _suff, _dr, top_rk = _select_from_ranked_rows(
+            s_plan,
+            cands,
+            rows,
+            {"rerank_used": True},
+            hits=hits,
+            max_images=4,
+            use_rerank_pruning=True,
+            selection_mode="strict_m3_s_prune",
+        )
+        self.assertAlmostEqual(top_rk or 0.0, 0.9, places=4)
+        # SelectiveAnswerPolicy fails closed when rerank_top1 or mean_logprob is missing
+        pol = SelectiveAnswerPolicy(
+            weights={"rerank_top1": 2.664, "mean_logprob": 2.725},
+            bias=-1.422,
+            threshold=0.35,
+            feature_schema=("rerank_top1", "mean_logprob"),
+        )
+        sig_no_rk = build_selective_signal(
+            question_vi="q", ocr_snippets=["x"], retrieval_signals={}, source_count=1, mean_logprob=-0.1
+        )
+        self.assertIsNone(sig_no_rk["rerank_top1"])
+        with self.assertRaises(ValueError):
+            pol.should_answer(sig_no_rk)
+        sig_ok = build_selective_signal(
+            question_vi="q",
+            ocr_snippets=["x"],
+            retrieval_signals={"rerank_top1": 0.9},
+            source_count=1,
+            mean_logprob=-0.1,
+        )
+        ans, prob = pol.should_answer(sig_ok)
+        self.assertTrue(ans)
+        self.assertGreater(prob, 0.35)
+
+    def test_video_hit_with_visual_vi_modality_loads_video_frames(self) -> None:
+        import tempfile
+
+        import cv2
+        import numpy as np
+        from sqlalchemy import create_engine
+        from sqlalchemy.orm import sessionmaker
+
+        from apps.api.db import Asset, AssetVersion, Base
+        from apps.api.services.qa_pipeline.rag_orchestrator import _load_visual_for_candidate
+
+        class _CopyStore:
+            def __init__(self, src: Path) -> None:
+                self.src = src
+
+            def download_to_file(self, _key: str, dst: Path) -> str:
+                dst.write_bytes(self.src.read_bytes())
+                return "ok"
+
+        eng = create_engine("sqlite://")
+        Base.metadata.create_all(eng)
+        try:
+            with tempfile.TemporaryDirectory() as td:
+                vp = Path(td) / "clip.mp4"
+                w = cv2.VideoWriter(str(vp), cv2.VideoWriter_fourcc(*"mp4v"), 2.0, (32, 32))
+                for i in range(6):
+                    w.write(np.full((32, 32, 3), i * 40, dtype=np.uint8))
+                w.release()
+                with sessionmaker(bind=eng)() as db:
+                    a = Asset(workspace_id="w1", kind="video", filename="clip.mp4", status="READY")
+                    db.add(a)
+                    db.flush()
+                    v = AssetVersion(
+                        asset_id=a.id, sha256="b" * 64, blob_key="w1/clip.mp4", mime="video/mp4", bytes=100
+                    )
+                    db.add(v)
+                    db.commit()
+                    cand = CandidateEvidence(
+                        "c0", a.id, asset_version_id=v.id, modality="visual_vi", start_ms=0, end_ms=3000
+                    )
+                    img, frames, fts = _load_visual_for_candidate(db, _CopyStore(vp), cand, Path(td), max_frames=4)
+                    self.assertIsNone(img)
+                    self.assertTrue(len(frames) >= 1 and len(frames) == len(fts))
+        finally:
+            eng.dispose()
+
+    def test_load_evidence_items_caps_mixed_video_and_images_to_8(self) -> None:
+        from apps.api.services.qa_evidence import _frames_per_video
+
+        class _A:
+            def __init__(self, kind: str) -> None:
+                self.kind = kind
+
+        self.assertEqual(_frames_per_video([_A("video"), _A("image"), _A("image")], requested=8), 4)
+        self.assertEqual(_frames_per_video([_A("video"), _A("video"), _A("image"), _A("image")], requested=8), 3)
+        self.assertEqual(_frames_per_video([_A("video")], requested=8), 4)
+
 
 class TestV32PlannerSelectorAndCRAG(unittest.TestCase):
     def test_vietnamese_query_planner_intents_and_anchor(self) -> None:

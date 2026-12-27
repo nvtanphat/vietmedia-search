@@ -54,10 +54,10 @@ VietMedia Search exposes a public multi-tenant REST API (`apps/api`, default `:8
 | Method | Path | Auth | Body Constraints | Description |
 |---|---|---|---|---|
 | `GET` | `/health/live` | None | — | Liveness check |
-| `GET` | `/health/ready` | None | — | Reports model readiness, `config_hash`, `runtime_policy_checksum`, `active_generation` |
+| `GET` | `/health/ready` | None | — | Reports model readiness, `release_status` (`locked`/`candidate`), `config_hash`, `runtime_policy_checksum`, `active_generation` |
 | `GET` | `/internal/meta` | `X-Internal-Token` | — | Active generation, loaded vs effective adapter SHA-256s, activation flags |
 | `POST` | `/internal/embed/text` | `X-Internal-Token` | `texts` (`1..64`) | L2-normalized `SigLIP-2` text embeddings (`dim=1152`) |
 | `POST` | `/internal/embed/pil-images` | `X-Internal-Token` | `images_b64` (`1..16`) | L2-normalized `SigLIP-2` image embeddings (`dim=1152`) |
 | `POST` | `/internal/rerank` | `X-Internal-Token` | `query_vi`, `candidates` (`1..32`, optional `image_b64`, `video_frames_b64`, `ocr_text`, `asr_text`, `audio_events`), `rerank_weight`, `base_weight` | Multimodal `Qwen3-VL-Reranker-2B` scoring with sequential T4 swap; returns `503` if enabled and unavailable (`fallback_on_error=false`) |
 | `POST` | `/internal/qa` | `X-Internal-Token` | `images_b64` (`0..8`, non-empty text required when `0`), `evidence` (`1..8`), `qa_mode`, `return_logprobs` | Grounded `Qwen3-VL-8B` answer, cited evidence IDs, optional `mean_logprob` |
-| `POST` | `/internal/selective` | `X-Internal-Token` | `question_vi`, `candidate_answer`, `images_b64` (`1..4`), `ocr_snippets`, `retrieval_signals`, `mean_logprob` | Base-model sufficiency/verification + calibrated `A2_full` decision |
+| `POST` | `/internal/selective` | `X-Internal-Token` | `question_vi`, `candidate_answer`, `images_b64` (`0..8`), `ocr_snippets` (`0..8`), `retrieval_signals`, `mean_logprob` | Base-model sufficiency/verification + calibrated selective policy (fails closed when required features are missing) |

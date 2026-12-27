@@ -17,7 +17,11 @@ from apps.api.services.qa_pipeline.media_loaders import (
     sample_video_segment_frames,
 )
 from src.vietmedia.qa.adaptive_rag import assess_evidence_sufficiency, evaluate_claim_grounding
-from src.vietmedia.qa.context_selector import CandidateEvidence, select_budgeted_evidence
+from src.vietmedia.qa.context_selector import (
+    CandidateEvidence,
+    select_budgeted_evidence,
+    select_strict_multimodal_evidence,
+)
 from src.vietmedia.qa.query_planner import QueryPlan, plan_vietnamese_query
 from src.vietmedia.retrieval.reranker_types import RerankerCandidate
 
@@ -53,7 +57,9 @@ def _resolve_modality_and_text(
 ) -> tuple[str, str, str, tuple[str, ...]]:
     ocr_txt, asr_txt, audio_labels = load_segment_multimodal_texts(db, seg)
     snippet = str(hit.get("snippet") or "")
-    mod = str(hit.get("matched_modality") or hit.get("kind") or "image")
+    raw_kind = str(hit.get("kind") or "").lower()
+    raw_mod = str(hit.get("matched_modality") or "")
+    mod = raw_kind if raw_kind in ("video", "audio") else (raw_mod or raw_kind or "image")
     return mod, (ocr_txt or snippet), (asr_txt or ""), audio_labels
 
 
@@ -97,22 +103,30 @@ def hydrate_candidate_evidence(
     return [c for c in built if c is not None]
 
 
+def _is_audio_candidate(ver: AssetVersion, modality: str) -> bool:
+    return (ver.mime or "").startswith("audio/") or modality.startswith("audio")
+
+
+def _is_video_candidate(ver: AssetVersion, modality: str) -> bool:
+    return (ver.mime or "").startswith("video/") or modality.startswith("video")
+
+
 def _load_visual_for_candidate(
     db: Session, store: Any, cand: CandidateEvidence, tmp_dir: Path, max_frames: int
 ) -> tuple[Any, tuple[Any, ...], tuple[int, ...]]:
-    if store is None or cand.asset_version_id is None or cand.modality.startswith("audio"):
+    if store is None or cand.asset_version_id is None:
         return None, (), ()
     ver = db.get(AssetVersion, cand.asset_version_id)
-    if ver is None:
+    if ver is None or _is_audio_candidate(ver, cand.modality):
         return None, (), ()
     local_path = tmp_dir / f"{cand.evidence_id}{Path(ver.blob_key).suffix or '.jpg'}"
     store.download_to_file(ver.blob_key, local_path)
-    bbox_list = list(cand.bbox) if cand.bbox is not None else None
-    if cand.modality.startswith("video"):
+    if _is_video_candidate(ver, cand.modality):
         sampled = sample_video_segment_frames(local_path, cand.start_ms, cand.end_ms, num_frames=max_frames)
         return None, tuple(f for f, _ts in sampled), tuple(ts for _f, ts in sampled)
     from PIL import Image
 
+    bbox_list = list(cand.bbox) if cand.bbox is not None else None
     return crop_region_if_present(Image.open(local_path).convert("RGB"), bbox_list), (), ()
 
 
@@ -149,6 +163,7 @@ def _build_rag_meta(
     fb: str | None,
     suff: Any,
     dropped: int,
+    rerank_top1: float | None = None,
 ) -> dict[str, Any]:
     return {
         "intent": plan.intent,
@@ -156,6 +171,7 @@ def _build_rag_meta(
         "candidate_pool_size": pool_size,
         "selected_count": selected_count,
         "rerank_used": bool(rk_meta.get("rerank_used")),
+        "rerank_top1": round(float(rerank_top1), 6) if rerank_top1 is not None else None,
         "rerank_fallback_reason": fb,
         "rerank_latency_ms": float(rk_meta.get("latency_ms") or 0.0),
         "sufficiency_status": suff.status,
@@ -200,17 +216,22 @@ def _select_from_ranked_rows(
     hits: list[dict[str, Any]],
     max_images: int,
     use_rerank_pruning: bool,
-) -> tuple[list[dict[str, Any]], Any, int]:
+    selection_mode: str = "budgeted",
+) -> tuple[list[dict[str, Any]], Any, int, float | None]:
     by_ev = {c.evidence_id: c for c in cands}
     enriched = [replace(by_ev[rc.evidence_id], rerank_score=rsc, fused_score=fsc) for rc, fsc, rsc in ranked_rows]
-    sel = select_budgeted_evidence(
-        plan,
-        enriched,
-        max_images=max_images,
-        use_rerank_pruning=use_rerank_pruning and bool(rk_meta.get("rerank_used")),
-    )
+    top_rk = next((float(e.rerank_score) for e in enriched if e.rerank_score is not None), None)
+    if selection_mode == "strict_m3_s_prune" and bool(rk_meta.get("rerank_used")):
+        sel = select_strict_multimodal_evidence(plan, enriched, max_images=max_images)
+    else:
+        sel = select_budgeted_evidence(
+            plan,
+            enriched,
+            max_images=max_images,
+            use_rerank_pruning=use_rerank_pruning and bool(rk_meta.get("rerank_used")),
+        )
     suff = assess_evidence_sufficiency(plan, sel)
-    return _pick_winning_hits(sel.selected, hits), suff, len(sel.dropped_low_score)
+    return _pick_winning_hits(sel.selected, hits), suff, len(sel.dropped_low_score), top_rk
 
 
 def rerank_and_select_hits(
@@ -223,6 +244,7 @@ def rerank_and_select_hits(
     max_images: int,
     store: Any = None,
     use_rerank_pruning: bool = True,
+    selection_mode: str = "budgeted",
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Run query planning, fail-closed Qwen3-VL-Reranker-2B via runtime, and budgeted selection."""
     plan = plan_vietnamese_query(question_vi)
@@ -234,10 +256,18 @@ def rerank_and_select_hits(
         ranked_rows, fb_reason, rk_meta = runtime.rerank_candidates(
             query_vi=plan.original_query, candidates=rcands, rerank_weight=w_rk, base_weight=w_base
         )
-    chosen_hits, suff, dropped = _select_from_ranked_rows(
-        plan, cands, ranked_rows, rk_meta, hits=hits, max_images=max_images, use_rerank_pruning=use_rerank_pruning
+    chosen_hits, suff, dropped, top_rk = _select_from_ranked_rows(
+        plan,
+        cands,
+        ranked_rows,
+        rk_meta,
+        hits=hits,
+        max_images=max_images,
+        use_rerank_pruning=use_rerank_pruning,
+        selection_mode=selection_mode,
     )
-    return chosen_hits, _build_rag_meta(plan, len(hits), len(chosen_hits), rk_meta, fb_reason, suff, dropped)
+    meta = _build_rag_meta(plan, len(hits), len(chosen_hits), rk_meta, fb_reason, suff, dropped, top_rk)
+    return chosen_hits, meta
 
 
 def audit_response_grounding(answer_vi: str, cited_ids: list[str], evidence_items: list[Any]) -> dict[str, Any]:

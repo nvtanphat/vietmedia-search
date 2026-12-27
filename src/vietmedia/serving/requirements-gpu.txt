@@ -4,8 +4,8 @@
 -r requirements.txt
 transformers==5.20.2
 bitsandbytes==0.51.0
-accelerate>=1.5.2,<2.0.0
+accelerate==1.16.0
 peft==0.21.2
-huggingface-hub>=0.34.4,<2.0.0
+huggingface-hub==1.33.0
 sentencepiece==0.2.0
-qwen-vl-utils>=0.0.8,<1.0.0
+qwen-vl-utils==0.0.14

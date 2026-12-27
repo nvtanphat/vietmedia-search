@@ -77,6 +77,7 @@ class RemoteAIRuntime:
         self.lock_spec = ReleaseLock.from_file(settings.release_lock_path)
         self.lock_spec.validate(
             require_locked=True,
+            allow_candidate=bool(getattr(settings, "ai_allow_candidate_release", False)),
             verify_adapter_files=False,
             base_dir=settings.release_base_dir,
         )
@@ -90,10 +91,11 @@ class RemoteAIRuntime:
         if settings.ai_service_token:
             headers["X-Internal-Token"] = settings.ai_service_token
         self._owns_client = http_client is None
+        load_cap = float(getattr(settings, "ai_model_load_timeout_s", 180.0))
         self._client = http_client or httpx.Client(
             base_url=self.base_url,
             headers=headers,
-            timeout=settings.ai_inference_timeout_s + 5.0,
+            timeout=settings.ai_inference_timeout_s + load_cap + 5.0,
         )
         self._text_cache = TextEmbeddingCache(max_size=512)
 
@@ -225,7 +227,7 @@ class RemoteAIRuntime:
             "question_vi": question_vi,
             "candidate_answer": candidate_answer,
             "images_b64": [_encode_pil_png_b64(im) for im in images],
-            "ocr_snippets": list(ocr_snippets[:4]),
+            "ocr_snippets": list(ocr_snippets[:8]),
             "retrieval_signals": {k: float(v) for k, v in retrieval_signals.items() if isinstance(v, (int, float))},
             "mean_logprob": mean_logprob,
         }

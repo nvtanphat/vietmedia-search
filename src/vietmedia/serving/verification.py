@@ -178,6 +178,7 @@ def build_runtime_metadata(runtime: Any) -> dict[str, Any]:
     base_qa = runtime.lock_spec.qa.adapter.sha256 if runtime.lock_spec.qa.adapter else None
     return {
         "release_id": runtime.release_id,
+        "release_status": runtime.lock_spec.status,
         "config_hash": runtime.lock_spec.config_hash(),
         "active_generation": runtime.active_generation,
         "effective_patch_multiple": runtime.effective_qa_config.patch_multiple,
@@ -213,6 +214,7 @@ def build_readiness_state(runtime: Any) -> tuple[bool, dict[str, Any]]:
         "status": "ok",
         "mode": "local_single_process",
         "release_id": runtime.release_id,
+        "release_status": runtime.lock_spec.status,
         "active_generation": runtime.active_generation,
         **_adapter_state(runtime),
         **stats,

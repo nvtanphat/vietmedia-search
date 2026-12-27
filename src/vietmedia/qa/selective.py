@@ -78,6 +78,15 @@ class SelectiveAnswerPolicy:
     weights: dict[str, float] = field(default_factory=dict)
     bias: float = 0.0
     threshold: float = 0.5
+    feature_schema: tuple[str, ...] = ()
+
+    def validate_required_features(self, signal: dict[str, Any]) -> None:
+        """Fail closed when any required calibrated feature declared in feature_schema is missing or None."""
+        missing = sorted(
+            k for k in self.feature_schema if k in ("rerank_top1", "mean_logprob") and signal.get(k) is None
+        )
+        if missing:
+            raise ValueError(f"missing_selective_feature:{','.join(missing)}")
 
     @staticmethod
     def featurize(signal: dict[str, Any]) -> dict[str, float]:
@@ -102,6 +111,7 @@ class SelectiveAnswerPolicy:
         }
 
     def score(self, signal: dict[str, Any]) -> float:
+        self.validate_required_features(signal)
         feats = self.featurize(signal)
         z = max(-30.0, min(30.0, self.bias + sum(self.weights.get(k, 0.0) * v for k, v in feats.items())))
         return round(1.0 / (1.0 + math.exp(-z)), 6)

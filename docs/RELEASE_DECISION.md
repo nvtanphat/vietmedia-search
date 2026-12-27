@@ -32,14 +32,15 @@ All final benchmark, candidate lock, and live single-T4 E2E runs share the exact
 | `frozen_50` Multi-image RAG ANLS | `44.58%` | `≥ 60%` | **`60.93%`** | **`+16.35 pp`** vs V3.1; **`+11.31 pp` vs FC** (`[+2.36, +21.72]`, `n=5,000, seed=42`) | **`PASS`** |
 | `val300_hold` (`n=120`) E2E RAG ANLS | `45.61%` | — | **`54.67%`** | **`+9.06 pp`** vs V3.1 (`[+3.77, +14.54] pp`); `+2.56 pp` vs V3.2 | **`IMPROVED`** |
 | Selective (`val300_hold`, `thr=0.35`, real LP) | `cov=73.3%` *(V3.2)* | `cov≥85%, ref≥90%` | **`cov=85.8%, ref=100%`** | `f50`: `cov=94.0%, ref=80.0%` (`selA=68.6%`) | **`PARTIAL_PASS`** |
-| Warm `/internal/embed/text` P95 (T4) | `24.74 ms` | `≤ 500 ms` | **`5.15 ms`** | Cold load `40.7 s` | **`PASS`** |
-| Warm `/internal/qa` `c=1` P95 (T4) | `9,341 ms` | `≤ 15 s` | **`1,227 ms`** *(synthetic)* / **`7,300 ms`** *(`f50` RAG)* | Cold swap `80.8 s` on `16 GB` T4 | **`PASS`** *(warm)* |
-| Peak Reserved VRAM / Shutdown Freed | `69.7%` / `100%` | `≤ 90%` / `≥ 95%` | **`59.73%` / `99.75%`** | `8,908 / 14,912.7 MB` (`2B ↔ 8B` swap verified) | **`PASS`** |
-| Live Docker CPU Stack + Auth/Isolation | — | Healthy + `401/404` | **Verified** | Migration `0003` legacy dedupe fixed & verified live; `/health/ready` fail-closed `503` | **`PASS`** *(CPU)* |
+| Warm `/internal/embed/text` P95 (T4) | `24.74 ms` | `≤ 500 ms` | **`5.15 ms`** *(unit)* / **`40.97 ms`** *(API E2E)* | Cold load `32.1–40.7 s` | **`PASS`** |
+| Warm `/internal/qa` `c=1` P95 (T4) | `9,341 ms` | `≤ 15 s` | **`1,227 ms`** *(unit)* / **`1,514 ms`** *(API E2E)* / **`7,300 ms`** *(`f50` RAG)* | Cold swap `81.5 s` (`model_load_timeout_s=180`) | **`PASS`** *(warm)* |
+| Peak Reserved VRAM / Shutdown Freed | `69.7%` / `100%` | `≤ 90%` / `≥ 95%` | **`60.83%` / `99.76%`** | `9,072 / 14,912.7 MB`; swap `[8,846, 8,846] MB` | **`PASS`** |
+| Full API→`RemoteAIRuntime`→T4 GPU E2E (`final_audit_e2e.json`) | — | End-to-end | **All checks `PASS`** | `RAG ans/unans`, `8f video`, `invalid_seg`, `503` fail-closed, `0` VRAM drift | **`PASS`** |
+| Live Docker CPU Stack + Edge Browser E2E | — | Healthy + UI flows | **Verified** | `0003` FK fixed (SQLite + PG16); `/`, `/library`, `/upload`, `/qa` `200`, auth/upload/mobile ok, AI `503` fail-closed | **`PASS`** *(CPU)* |
 | Claim-level `semantic_claim_support` | — | Annotated corpus | — | No human span annotations in `ViInfographicVQA` | **`NOT_EVALUATED`** |
 | Dynamic Multi-Shot Video-RAG / Full Audio-RAG | — | Annotated corpus | — | `MSVD-Vi` silent; `TACoS` static-camera | **`NOT_EVALUATED`** |
 | Live Docker Compose GPU E2E (`ai-service`) | — | Host `≥ 16 GB` GPU | — | Executed on Colab T4 Python runtime, not Docker GPU | **`NOT_EVALUATED`** |
-| Interactive Chrome DevTools E2E (post-refactor) | Prior UI verified | Running Chrome CDP | — | `DevToolsActivePort` absent overnight; SSR `200` passed | **`NOT_EVALUATED`** |
+| Interactive Browser E2E with live GPU backend | — | Local/hosted GPU | — | Local host is CPU-only (`503` fail-closed); Playwright Edge tested CPU UI (`1` `404` resource warning) | **`NOT_EVALUATED`** |
 
 ## Open Gaps & Operational Guidance
 
@@ -47,4 +48,5 @@ All final benchmark, candidate lock, and live single-T4 E2E runs share the exact
 2. **`frozen_50` E2E RAG (`0.6769` vs `0.68`):** Only `-0.31 pp` below `0.68` (`paper_ANLS = 0.6818`), while the larger `val300_hold` (`n=120`) jumped **`+9.06 pp`** (`0.4561 → 0.5467`). Scaling `Balanced_warm_pilot` from `800` rows to all `2,400` rows in `balanced_2400.jsonl` is the highest-value next training run.
 3. **Selective refusal on small topic-clustered sets (`f50` `80%` vs `hold` `100%`):** `f50` contains only `86` infographics heavily clustered around COVID/weather news, raising distractor `rerank_top1` (`0.230` vs `0.039` on `hold`).
 4. **Cold-swap latency on single `16 GB` T4:** Sequential `2B ↔ 8B` swap takes `20.4 s` (`2B`) and `80.8 s` (`8B` NF4 reload) on Colab disk; production deployments running `reranker.enabled=true` on live interactive traffic should use `>= 24 GB` VRAM (L4/A10G) to keep both resident, or raise `inference_timeout_s` and isolate reranking workers.
-5. **Compute Cost & Provenance:** Total Colab Pro T4 usage for the entire optimization suite (`TACoS` caching + `VLM` rerank + `Joint SigLIP-2` pilots/cont/frozen test + `Balanced Qwen3-VL` pilot + Unified RAG + `stage3c` + `T4 E2E`) was **`11.17 CU`** (`194.10 → 182.93 CU`, `Active assignments: 0`). SHA-256 manifest: `runs/final_opt/sha256_manifest.json` (`30` artifacts).
+5. **Compute Cost & Provenance:** Total Colab Pro T4 usage across the optimization suite (`11.17 CU`) plus final live API→GPU E2E validation (`1.39 CU`) was **`12.56 CU`** (`194.10 → 181.54 CU`, `Active assignments: 0`). SHA-256 manifest: `runs/final_opt/sha256_manifest.json` (`30` artifacts).
+6. **Production Audit Fixes Applied:** Named FK `fk_segments_parent_segment_id` in Alembic `0003` (SQLite + PG16 round-trips), pinned `requirements-gpu.txt`, explicit `VMS_AI_ALLOW_CANDIDATE_RELEASE` opt-in, canonical `execute_union_search()` (`BM25(15) ∪ SigLIP-2(5)`) + `strict_m3_s_prune` (`170/170` parity) + `rerank_top1` fail-closed selective gate, video MIME detection (`_is_video_candidate`), mixed video+image `<= 8` cap, `/internal/selective` `0..8` alignment, `DeadlineScheduler` `observe_cost=is_slot_resident(slot)` preventing cold-load cost-model poisoning, two-pass streaming `build_video_hierarchy()`, `[ev_0]` citation regex fix, and `VMS_CORS_ORIGINS` `127.0.0.1:3000` default.

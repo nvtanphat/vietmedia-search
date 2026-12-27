@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import base64
-import hashlib
 import io
 import logging
 import time
@@ -14,9 +13,10 @@ import numpy as np
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from apps.api.db import Asset, AssetVersion, EmbeddingRef, SearchRun, Segment
+from apps.api.db import EmbeddingRef
 from apps.api.services.search_lexical import build_search_response, fuse_rankings
-from apps.api.services.search_pipeline.query_branches import run_search_branches
+from apps.api.services.search_pipeline.hydration import hydrate_search_results, record_search_run
+from apps.api.services.search_pipeline.query_branches import run_search_branches, run_union_candidate_branches
 from apps.api.storage import ObjectStore, QdrantStore
 from src.vietmedia.config import RetrievalPolicyConfig
 from src.vietmedia.perception import crop_normalized_bbox
@@ -118,115 +118,6 @@ def compute_visual_retrieval_signals(
     }
 
 
-def _resolve_segments_for_hits(
-    db: Session, assets_by_id: dict[str, Asset], winning_seg: dict[str, str], gen: str
-) -> tuple[dict[str, Segment], dict[str, Segment]]:
-    seg_ids = [winning_seg[aid] for aid in assets_by_id if aid in winning_seg]
-    segs_by_id = {s.id: s for s in db.scalars(select(Segment).where(Segment.id.in_(seg_ids)))} if seg_ids else {}
-    missing = [aid for aid in assets_by_id if winning_seg.get(aid) not in segs_by_id]
-    fallback: dict[str, Segment] = {}
-    if missing:
-        stmt = (
-            select(AssetVersion.asset_id, Segment)
-            .join(Segment, Segment.asset_version_id == AssetVersion.id)
-            .where(AssetVersion.asset_id.in_(missing), Segment.generation == gen)
-            .order_by(AssetVersion.created_at.desc())
-        )
-        for aid, seg_row in db.execute(stmt).all():
-            fallback.setdefault(aid, seg_row)
-    return segs_by_id, fallback
-
-
-def _presign_thumb(store: ObjectStore, seg: Segment | None) -> str | None:
-    if not seg or not seg.thumbnail_key:
-        return None
-    try:
-        return store.presign_get(seg.thumbnail_key)
-    except Exception as exc:
-        logger.warning("thumbnail_presign_failed key=%s err=%s", seg.thumbnail_key, exc)
-        return None
-
-
-def _build_hit_item(
-    store: ObjectStore, asset: Asset, seg: Segment | None, hit: dict[str, Any], rank: int
-) -> dict[str, Any]:
-    mode = "whole_clip" if asset.kind == "video" else ("audio" if asset.kind == "audio" else "image")
-    matched_mod = hit.get("matched_modality")
-    seg_attrs = (
-        {
-            "segment_id": seg.id,
-            "segment_kind": seg.kind,
-            "unit_key": seg.unit_key,
-            "start_ms": seg.start_ms,
-            "end_ms": seg.end_ms,
-            "bbox": seg.bbox_json,
-        }
-        if seg
-        else {k: None for k in ("segment_id", "segment_kind", "unit_key", "start_ms", "end_ms", "bbox")}
-    )
-    ev = (
-        [{"type": matched_mod or "visual", "segment_id": seg.id, "segment_kind": seg.kind, "indexing_mode": mode}]
-        if seg
-        else []
-    )
-    return {
-        "asset_id": asset.id,
-        "filename": asset.filename,
-        "kind": asset.kind,
-        "indexing_mode": mode,
-        **seg_attrs,
-        "matched_modality": matched_mod,
-        "snippet": hit.get("snippet"),
-        "rank": rank,
-        "ranking_score": round(float(hit["score"]), 6),
-        "thumbnail_url": _presign_thumb(store, seg),
-        "evidence": ev,
-    }
-
-
-def _lookup_ready_assets(db: Session, workspace_id: str, asset_ids: list[str]) -> dict[str, Asset]:
-    stmt = select(Asset).where(
-        Asset.id.in_(asset_ids), Asset.workspace_id == workspace_id, Asset.deleted_at.is_(None), Asset.status == "READY"
-    )
-    return {a.id: a for a in db.scalars(stmt)}
-
-
-def _record_search_run(
-    db: Session, ws: str, gen: str, q: str, h: str, res: list[dict[str, Any]], ms: float, hit: bool
-) -> SearchRun:
-    run = SearchRun(
-        workspace_id=ws,
-        generation=gen,
-        query_hash=hashlib.sha256(q.strip().lower().encode("utf-8")).hexdigest(),
-        config_hash=h,
-        result_ids_json=[r["asset_id"] for r in res],
-        latency_ms=round(ms, 2),
-        cache_hit=hit,
-    )
-    db.add(run)
-    db.commit()
-    return run
-
-
-def _hydrate_search_results(
-    db: Session, store: ObjectStore, fused: list[dict[str, Any]], *, workspace_id: str, generation: str
-) -> list[dict[str, Any]]:
-    if not fused:
-        return []
-    a_ids = [str(h["asset_id"]) for h in fused if h.get("asset_id")]
-    win = {str(h["asset_id"]): str(h["segment_id"]) for h in fused if h.get("segment_id")}
-    assets = _lookup_ready_assets(db, workspace_id, a_ids)
-    segs_by_id, fallback = _resolve_segments_for_hits(db, assets, win, generation)
-    out: list[dict[str, Any]] = []
-    for hit in fused:
-        asset = assets.get(str(hit.get("asset_id") or ""))
-        if asset is None:
-            continue
-        seg = segs_by_id.get(win.get(asset.id, "")) or fallback.get(asset.id)
-        out.append(_build_hit_item(store, asset, seg, hit, len(out) + 1))
-    return out
-
-
 def _execute_query_obj(
     db: Session, store: ObjectStore, qdrant: QdrantStore, rt: RuntimeProtocol, sq: _SearchQuery
 ) -> dict[str, Any]:
@@ -236,9 +127,9 @@ def _execute_query_obj(
     routed, t_ret0 = route_query(sq.query_vi, has_query_image=bool(sq.query_image_b64)), time.perf_counter()
     b = run_search_branches(db, qdrant, rt, sq, gen, bm25_cap, _search_dense_authorized)
     fused = fuse_rankings(b.dense_hits, b.bm25_ranked, b.seg_to_asset, b.lex_meta, rrf_k=ret_cfg.rrf_k, top_k=sq.top_k)
-    res = _hydrate_search_results(db, store, fused, workspace_id=sq.workspace_id, generation=gen)
+    res = hydrate_search_results(db, store, fused, workspace_id=sq.workspace_id, generation=gen)
     ret_ms, tot_ms = (time.perf_counter() - t_ret0) * 1000.0, (time.perf_counter() - t0) * 1000.0
-    run = _record_search_run(
+    run = record_search_run(
         db, sq.workspace_id, gen, sq.query_vi or "image_query", rt.lock_spec.config_hash(), res, tot_ms, b.cache_hit
     )
     return build_search_response(
@@ -253,6 +144,42 @@ def _execute_query_obj(
         b.bm25_ranked,
         tot_ms,
         ret_ms,
+    )
+
+
+def execute_union_search(
+    db: Session,
+    store: ObjectStore,
+    qdrant: QdrantStore,
+    runtime: RuntimeProtocol,
+    *,
+    workspace_id: str,
+    query_vi: str,
+    bm25_top_k: int = 15,
+    siglip_top_k: int = 5,
+    lexical_only_ocr: bool = False,
+) -> dict[str, Any]:
+    """Build exact BM25(bm25_top_k) union SigLIP-2(siglip_top_k) pool for unified RAG parity."""
+    t0, gen = time.perf_counter(), runtime.active_generation
+    sq = _SearchQuery(workspace_id, query_vi, None, bm25_top_k + siglip_top_k, "hybrid", lexical_only_ocr)
+    pool, b = run_union_candidate_branches(
+        db, qdrant, runtime, sq, gen, bm25_top_k, siglip_top_k, _search_dense_authorized
+    )
+    res = hydrate_search_results(db, store, pool, workspace_id=workspace_id, generation=gen)
+    ms = (time.perf_counter() - t0) * 1000.0
+    run = record_search_run(db, workspace_id, gen, query_vi, runtime.lock_spec.config_hash(), res, ms, b.cache_hit)
+    return build_search_response(
+        run.id,
+        gen,
+        route_query(query_vi),
+        b.degraded,
+        b.degraded_reason,
+        b.lexical_sources,
+        res,
+        b.dense_hits,
+        b.bm25_ranked,
+        ms,
+        ms,
     )
 
 

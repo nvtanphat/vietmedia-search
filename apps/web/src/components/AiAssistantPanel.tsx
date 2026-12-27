@@ -58,7 +58,7 @@ function PanelHeader({
 
 function AnswerBody({ answer, citations, onSelectCitation }: { answer: string; citations: CitationItem[]; onSelectCitation: (c: CitationItem) => void }) {
   const isShort = answer.trim().length <= 28 && !answer.includes("\n");
-  const parts = answer.split(/(\[\d+\])/g);
+  const parts = answer.split(/(\[(?:ev_)?\d+\])/g);
   const cls = isShort
     ? "font-title text-[1.75rem] leading-[2.125rem] tracking-[-0.015em] font-bold text-on-background tabular-nums"
     : "font-body text-[0.875rem] leading-[1.375rem] text-on-background whitespace-pre-wrap";
@@ -66,7 +66,7 @@ function AnswerBody({ answer, citations, onSelectCitation }: { answer: string; c
   return (
     <div className={cls}>
       {parts.map((part, idx) => {
-        const match = /^\[(\d+)\]$/.exec(part);
+        const match = /^\[((?:ev_)?\d+)\]$/.exec(part);
         const found = match ? citations.find((c) => c.evidence_id === match[1]) : undefined;
         if (!found) return <span key={idx}>{part}</span>;
         return (

@@ -1,0 +1,156 @@
+"""Candidate retrieval orchestration for grounded multimodal QA (union pool, rerank, strict_m3_s_prune)."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from sqlalchemy.orm import Session
+
+from apps.api.db import Asset
+from apps.api.services.qa_pipeline.rag_orchestrator import rerank_and_select_hits
+from apps.api.services.search import compute_visual_retrieval_signals, execute_search, execute_union_search
+from apps.api.storage import ObjectStore, QdrantStore
+from src.vietmedia.config import RetrievalPolicyConfig
+from src.vietmedia.qa import plan_vietnamese_query, select_evidence_adaptive
+from src.vietmedia.serving.runtime import RuntimeProtocol
+
+
+def resolve_live_assets(db: Session, workspace_id: str, hits: list[dict[str, Any]]) -> list[Asset]:
+    """Resolve deduplicated non-deleted workspace Assets from ranked hit dicts."""
+    resolved: list[Asset] = []
+    seen: set[str] = set()
+    for hit in hits:
+        aid = hit["asset_id"]
+        if aid in seen:
+            continue
+        asset = db.get(Asset, aid)
+        if asset is not None and asset.workspace_id == workspace_id and asset.deleted_at is None:
+            resolved.append(asset)
+            seen.add(aid)
+    return resolved
+
+
+def index_first_hits_by_asset(hits: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """Index highest-ranked hit metadata per asset_id without lower-rank overwrites."""
+    by_asset: dict[str, dict[str, Any]] = {}
+    for h in hits:
+        if aid := str(h.get("asset_id") or ""):
+            by_asset.setdefault(aid, h)
+    return by_asset
+
+
+def _select_candidate_assets(
+    db: Session,
+    workspace_id: str,
+    hits: list[dict[str, Any]],
+    ret_cfg: RetrievalPolicyConfig,
+    question_vi: str,
+    eff_top_k: int,
+) -> list[Asset]:
+    if ret_cfg.selection_policy == "adaptive_score_ratio" and hits:
+        sel = select_evidence_adaptive(
+            [h["asset_id"] for h in hits],
+            [float(h["ranking_score"]) for h in hits],
+            query_vi=question_vi,
+            min_images=ret_cfg.min_images,
+            max_images=eff_top_k,
+            score_ratio_threshold=ret_cfg.score_ratio_threshold,
+        )
+        chosen = set(sel["selected_ids"])
+        hits = [h for h in hits if h["asset_id"] in chosen]
+    else:
+        hits = hits[:eff_top_k]
+    return resolve_live_assets(db, workspace_id, hits)
+
+
+def _resolve_rag_plan_and_pool(runtime: RuntimeProtocol, question_vi: str, eff_top_k: int) -> tuple[bool, int, bool]:
+    rk_cfg = runtime.runtime_policy.reranker if runtime.runtime_policy is not None else None
+    use_rk = bool(rk_cfg is not None and rk_cfg.enabled)
+    pool_size = max(eff_top_k, rk_cfg.candidate_pool_size) if (use_rk and rk_cfg is not None) else max(eff_top_k, 4)
+    plan = plan_vietnamese_query(question_vi)
+    lex_ocr_only = plan.intent not in {"speech_question", "acoustic_event", "temporal_event", "cross_modal_multihop"}
+    return use_rk, pool_size, lex_ocr_only
+
+
+def _run_qa_search(
+    db: Session,
+    store: ObjectStore,
+    qdrant: QdrantStore,
+    runtime: RuntimeProtocol,
+    kw: dict[str, Any],
+    use_strict: bool,
+    pool_size: int,
+    lex_ocr_only: bool,
+) -> dict[str, Any]:
+    ws, q_vi, ret_cfg = kw["workspace_id"], kw["question_vi"], kw["ret_cfg"]
+    if use_strict:
+        sig_k = max(1, pool_size - int(ret_cfg.bm25_top_k))
+        return execute_union_search(
+            db,
+            store,
+            qdrant,
+            runtime,
+            workspace_id=ws,
+            query_vi=q_vi,
+            bm25_top_k=ret_cfg.bm25_top_k,
+            siglip_top_k=sig_k,
+            lexical_only_ocr=lex_ocr_only,
+        )
+    return execute_search(
+        db,
+        store,
+        qdrant,
+        runtime,
+        workspace_id=ws,
+        query_vi=q_vi,
+        top_k=pool_size,
+        mode=ret_cfg.mode,
+        lexical_only_ocr=lex_ocr_only,
+    )
+
+
+def _apply_rerank_selection(
+    db: Session,
+    store: ObjectStore,
+    runtime: RuntimeProtocol,
+    ws: str,
+    q_vi: str,
+    hits: list[dict[str, Any]],
+    eff_top_k: int,
+    use_strict: bool,
+    signals: dict[str, float],
+    hit_meta: dict[str, dict[str, Any]],
+) -> tuple[list[Asset], dict[str, float], dict[str, dict[str, Any]]]:
+    sel_mode = "strict_m3_s_prune" if use_strict else "budgeted"
+    chosen, rk_meta = rerank_and_select_hits(
+        db,
+        runtime,
+        workspace_id=ws,
+        question_vi=q_vi,
+        hits=hits,
+        max_images=eff_top_k,
+        store=store,
+        selection_mode=sel_mode,
+    )
+    if rk_meta.get("rerank_top1") is not None:
+        signals["rerank_top1"] = float(rk_meta["rerank_top1"])
+    return resolve_live_assets(db, ws, chosen), signals, index_first_hits_by_asset(chosen) or hit_meta
+
+
+def retrieve_workspace_assets(
+    db: Session, store: ObjectStore, qdrant: QdrantStore, runtime: RuntimeProtocol, **kw: Any
+) -> tuple[list[Asset], dict[str, float], dict[str, dict[str, Any]]]:
+    """Retrieve workspace evidence using BM25+SigLIP union + multimodal rerank when strict_m3 is configured."""
+    ws, q_vi, ret_cfg, eff_top_k = kw["workspace_id"], kw["question_vi"], kw["ret_cfg"], kw["eff_top_k"]
+    use_rk, pool_size, lex_ocr_only = _resolve_rag_plan_and_pool(runtime, q_vi, eff_top_k)
+    use_strict = use_rk and ret_cfg.strategy == "vl_rerank_strict_m3"
+    search_res = _run_qa_search(db, store, qdrant, runtime, kw, use_strict, pool_size, lex_ocr_only)
+    signals = {k: float(v) for k, v in (search_res.get("retrieval_signals") or {}).items()}
+    if kw["need_selective_cfg"] and ret_cfg.mode == "bm25":
+        vs = compute_visual_retrieval_signals(db, qdrant, runtime, workspace_id=ws, query_vi=q_vi)
+        signals["top1_visual"], signals["visual_margin"] = float(vs["top1_visual"]), float(vs["visual_margin"])
+    hits = list(search_res["results"])
+    hit_meta = index_first_hits_by_asset(hits)
+    if use_rk and hits:
+        return _apply_rerank_selection(db, store, runtime, ws, q_vi, hits, eff_top_k, use_strict, signals, hit_meta)
+    return _select_candidate_assets(db, ws, hits, ret_cfg, q_vi, eff_top_k), signals, hit_meta

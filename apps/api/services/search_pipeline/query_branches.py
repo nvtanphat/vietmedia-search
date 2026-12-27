@@ -26,6 +26,76 @@ class BranchOutput:
     lexical_sources: set[str]
 
 
+def _append_bm25_pool(b: BranchOutput, bm25_k: int, seen: set[str], pool: list[dict[str, Any]]) -> None:
+    for seg_id, sc in b.bm25_ranked[:bm25_k]:
+        aid = b.seg_to_asset.get(seg_id, "")
+        if not aid or aid in seen:
+            continue
+        seen.add(aid)
+        meta = b.lex_meta.get(seg_id, {})
+        pool.append(
+            {
+                "asset_id": aid,
+                "segment_id": seg_id,
+                "score": float(sc),
+                "matched_modality": meta.get("matched_modality") or "ocr",
+                "snippet": meta.get("snippet") or None,
+            }
+        )
+
+
+def _append_dense_pool(b: BranchOutput, siglip_k: int, seen: set[str], pool: list[dict[str, Any]]) -> None:
+    for h in b.dense_hits[:siglip_k]:
+        pl = h.get("payload") or {}
+        aid, sid = str(pl.get("asset_id") or ""), str(pl.get("segment_id") or "")
+        if not aid or aid in seen:
+            continue
+        seen.add(aid)
+        pool.append(
+            {
+                "asset_id": aid,
+                "segment_id": sid,
+                "score": float(h["score"]),
+                "matched_modality": "visual_vi",
+                "snippet": None,
+            }
+        )
+
+
+def _merge_union_pool(b: BranchOutput, bm25_k: int, siglip_k: int) -> list[dict[str, Any]]:
+    seen_assets: set[str] = set()
+    pool: list[dict[str, Any]] = []
+    _append_bm25_pool(b, bm25_k, seen_assets, pool)
+    _append_dense_pool(b, siglip_k, seen_assets, pool)
+    return pool
+
+
+def run_union_candidate_branches(
+    db: Session,
+    qdrant: QdrantStore,
+    rt: RuntimeProtocol,
+    sq: Any,
+    gen: str,
+    bm25_k: int,
+    siglip_k: int,
+    dense_fn: Any,
+) -> tuple[list[dict[str, Any]], BranchOutput]:
+    """Build exact BM25(bm25_k) union SigLIP-2(siglip_k) pool deduplicated by asset preserving winning segment."""
+    lex = run_lexical_branch(
+        db,
+        workspace_id=sq.workspace_id,
+        generation=gen,
+        query_vi=sq.query_vi,
+        target_kind=sq.target_kind,
+        top_k=bm25_k,
+        bm25_top_k_cfg=bm25_k,
+        lexical_only_ocr=sq.lexical_only_ocr,
+    )
+    dense = dense_fn(db, qdrant, rt, sq, limit=max(1, siglip_k))
+    b = BranchOutput(dense[0], dense[1], dense[2], dense[3], lex[0], lex[1], lex[2], lex[3])
+    return _merge_union_pool(b, bm25_k, siglip_k), b
+
+
 def run_search_branches(
     db: Session,
     qdrant: QdrantStore,

@@ -19,14 +19,8 @@ from .queue_policy import COUNTER_KEYS, TaskQueues, build_call_timing, make_pre_
 
 T = TypeVar("T")
 
-__all__ = [
-    "VALID_POLICIES",
-    "DeadlineScheduler",
-    "InferenceQueueFullError",
-    "InferenceTimeoutError",
-    "RequestCostModel",
-    "RequestCostSpec",
-]
+__all__ = ["VALID_POLICIES", "DeadlineScheduler", "InferenceQueueFullError",
+           "InferenceTimeoutError", "RequestCostModel", "RequestCostSpec"]  # fmt: skip
 
 
 class DeadlineScheduler:
@@ -96,15 +90,13 @@ class DeadlineScheduler:
             task.outcome = "cancelled_exec" if task.cancel_event.is_set() else "completed"
         except BaseException as exc:
             task.error = exc
-            if "OutOfMemoryError" in type(exc).__name__ or "out of memory" in str(exc).lower():
-                task.outcome = "failed_oom"
-            elif task.cancel_event.is_set():
-                task.outcome = "cancelled_exec"
-            else:
-                task.outcome = "failed_other"
+            is_oom = "OutOfMemoryError" in type(exc).__name__ or "out of memory" in str(exc).lower()
+            task.outcome = (
+                "failed_oom" if is_oom else ("cancelled_exec" if task.cancel_event.is_set() else "failed_other")
+            )
         finally:
             task.exec_ms = (time.monotonic() - t_exec0) * 1000.0
-            if task.outcome == "completed":
+            if task.outcome == "completed" and task.observe_cost:
                 self.cost_model.observe(task.cost_spec, task.exec_ms)
             with self._cond:
                 self._inflight -= 1
@@ -195,6 +187,7 @@ class DeadlineScheduler:
         cancel_event: threading.Event | None,
         t_enter: float,
         deadline: float,
+        observe_cost: bool = True,
     ) -> tuple[ScheduledTask[T], float]:
         est_ms = self.cost_model.predict_ms(spec)
         self._counters["offered"] += 1
@@ -210,6 +203,7 @@ class DeadlineScheduler:
             budget_s=budget_s,
             fn=fn,
             cancel_event=cancel_event or threading.Event(),
+            observe_cost=observe_cost,
         )
         self._queues.push(lane, task)
         self._counters["admitted"] += 1
@@ -237,6 +231,7 @@ class DeadlineScheduler:
         timeout_s: float = 60.0,
         cancel_event: threading.Event | None = None,
         offered_at: float | None = None,
+        observe_cost: bool = True,
     ) -> tuple[T, dict[str, Any]]:
         """Submit work with exact-once slot ownership; queue wait is measured from true `offered_at`."""
         if lane not in ("retrieval", "qa"):
@@ -246,7 +241,9 @@ class DeadlineScheduler:
         t_enter = float(offered_at) if offered_at is not None else time.monotonic()
         deadline = t_enter + budget_s
         with self._cond:
-            task, est_ms = self._enqueue_locked(fn, lane, spec, budget_s, cancel_event, t_enter, deadline)
+            task, est_ms = self._enqueue_locked(
+                fn, lane, spec, budget_s, cancel_event, t_enter, deadline, observe_cost=observe_cost
+            )
         if not task.done_event.wait(timeout=max(0.0, deadline - time.monotonic())):
             self._handle_timeout(task, lane, budget_s)
         tot_ms = (time.monotonic() - t_enter) * 1000.0

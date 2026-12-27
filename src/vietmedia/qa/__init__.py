@@ -10,7 +10,14 @@ from .adaptive_rag import (
     extract_numeric_literals,
     try_grounded_arithmetic,
 )
-from .context_selector import CandidateEvidence, SelectionResult, select_budgeted_evidence
+from .context_selector import (
+    STRICT_MULTI_CUES,
+    CandidateEvidence,
+    SelectionResult,
+    is_strict_multi_query,
+    select_budgeted_evidence,
+    select_strict_multimodal_evidence,
+)
 from .contracts import (
     VALID_QA_MODES,
     EvidenceItem,
@@ -64,6 +71,7 @@ __all__ = [
     "CandidateEvidence",
     "ClaimGroundingReport",
     "DEFAULT_MODEL_ID",
+    "STRICT_MULTI_CUES",
     "VALID_QA_MODES",
     "EvidenceItem",
     "QAClaim",
@@ -96,6 +104,7 @@ __all__ = [
     "format_evidence_line",
     "hybrid_retrieve_rrf",
     "is_multi_image_query_cue",
+    "is_strict_multi_query",
     "parse_structured_qa_output",
     "parse_sufficiency_label",
     "parse_verification_label",
@@ -111,6 +120,7 @@ __all__ = [
     "select_evidence_adaptive",
     "select_grounded_citations",
     "select_relevant_ocr_context",
+    "select_strict_multimodal_evidence",
     "try_grounded_arithmetic",
     "validate_citations",
     "verify_citation_support",
