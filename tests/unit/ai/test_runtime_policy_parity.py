@@ -308,7 +308,7 @@ class RuntimePolicyParityTests(unittest.TestCase):
             class _MemStore:
                 def download_to_file(self, key: str, dest: Path) -> str:
                     dest.write_bytes(img_path.read_bytes())
-                    return "sha"
+                    return "0" * 64
 
                 def presign_get(self, key: str) -> str:
                     return f"http://mem/{key}"

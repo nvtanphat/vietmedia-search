@@ -14,7 +14,6 @@ from sqlalchemy.orm import Session
 
 from apps.api.services.search_lexical import build_search_response, fuse_rankings
 from apps.api.services.search_pipeline.hydration import finalize_search_run, hydrate_search_results, record_search_run
-from apps.api.services.search_pipeline.moment_localization import clap_segment_ids
 from apps.api.services.search_pipeline.multimodal import (
     MomentResult,
     localize_video_moments,
@@ -129,35 +128,26 @@ def compute_visual_retrieval_signals(
     }
 
 
+def _search_kw(sq: _SearchQuery) -> dict[str, Any]:
+    return {"workspace_id": sq.workspace_id, "query_vi": sq.query_vi, "target_kind": sq.target_kind}
+
+
 def _run_multimodal_extras(
     db: Session, qdrant: QdrantStore, rt: RuntimeProtocol, sq: _SearchQuery, plan: Any, gen: str
 ) -> tuple[list[dict[str, Any]], bool, str | None, list[tuple[str, float]], dict[str, str], dict[str, dict[str, str]]]:
-    clap_h, clap_deg, clap_r, _qe = (
-        run_clap_audio_branch(
-            db,
-            qdrant,
-            rt,
-            workspace_id=sq.workspace_id,
-            query_vi=sq.query_vi,
-            target_kind=sq.target_kind,
-            limit=min(100, sq.top_k * 5),
-        )
-        if ("audio_clap" in plan.branches and sq.mode in ("dense", "hybrid"))
-        else ([], False, None, "")
-    )
-    asr_r, asr_s2a, asr_m = (
-        run_asr_lexical_branch(
-            db,
-            workspace_id=sq.workspace_id,
-            generation=gen,
-            query_vi=sq.query_vi,
-            target_kind=sq.target_kind,
-            top_k=sq.top_k,
-        )
-        if ("asr_bm25" in plan.branches and sq.mode in ("bm25", "hybrid"))
-        else ([], {}, {})
-    )
-    return clap_h, clap_deg, clap_r, asr_r, asr_s2a, asr_m
+    use_clap = "audio_clap" in plan.branches and sq.mode in ("dense", "hybrid")
+    use_asr = "asr_bm25" in plan.branches and sq.mode in ("bm25", "hybrid")
+    kw = _search_kw(sq)
+    c = run_clap_audio_branch(db, qdrant, rt, **kw, limit=min(100, sq.top_k * 5)) if use_clap else ([], False, None, "")
+    a = run_asr_lexical_branch(db, generation=gen, **kw, top_k=sq.top_k) if use_asr else ([], {}, {})
+    return c[0], c[1], c[2], a[0], a[1], a[2]
+
+
+def _aux_video_ids(asr_r: list[tuple[str, float]], asr_s2a: dict[str, str], b: BranchOutput) -> list[str] | None:
+    out = [asr_s2a[s] for s, _ in asr_r if s in asr_s2a] + [
+        b.seg_to_asset[s] for s, _ in b.bm25_ranked if s in b.seg_to_asset
+    ]
+    return out or None
 
 
 def _localize_if_video(
@@ -170,6 +160,7 @@ def _localize_if_video(
     sq: _SearchQuery,
     b: BranchOutput,
     asr_r: list[tuple[str, float]],
+    asr_s2a: dict[str, str],
     clap_h: list[dict[str, Any]],
 ) -> MomentResult:
     if plan.intent != "video_moment" and sq.target_kind != "video":
@@ -181,9 +172,10 @@ def _localize_if_video(
         qdrant=qdrant,
         workspace_id=sq.workspace_id,
         query_vector=b.query_vector,
-        ocr_ranked_ids=[s for s, _ in b.bm25_ranked] or None,
-        asr_ranked_ids=[s for s, _ in asr_r] or None,
-        clap_ranked_ids=clap_segment_ids(clap_h),
+        ocr_ranked=b.bm25_ranked or None,
+        asr_ranked=asr_r or None,
+        clap_hits=clap_h or None,
+        aux_video_ids=_aux_video_ids(asr_r, asr_s2a, b),
         top_k=min(5, sq.top_k),
         store=store,
         runtime=rt,
@@ -200,7 +192,8 @@ def _execute_query_obj(
     bm25_cap = max(ret_cfg.bm25_top_k, sq.top_k * 5) if rt.runtime_policy is None else ret_cfg.bm25_top_k
     plan = route_multimodal_query(sq.query_vi, has_query_image=bool(sq.query_image_b64), target_kind=sq.target_kind)
     t_ret0 = time.perf_counter()
-    b = run_search_branches(db, qdrant, rt, sq, gen, bm25_cap, _search_dense_authorized)
+    include_asr = "asr_bm25" not in plan.branches
+    b = run_search_branches(db, qdrant, rt, sq, gen, bm25_cap, _search_dense_authorized, include_asr=include_asr)
     clap_h, cd, cr, asr_r, asr_s2a, asr_m = _run_multimodal_extras(db, qdrant, rt, sq, plan, gen)
     fused = fuse_rankings(
         b.dense_hits,
@@ -213,7 +206,7 @@ def _execute_query_obj(
         asr_ranked=asr_r,
         branch_weights=plan.branch_weights,
     )
-    moments = _localize_if_video(db, qdrant, store, rt, gen, plan, sq, b, asr_r, clap_h)
+    moments = _localize_if_video(db, qdrant, store, rt, gen, plan, sq, b, asr_r, asr_s2a, clap_h)
     timings = ((time.perf_counter() - t_ret0) * 1000.0, (time.perf_counter() - t0) * 1000.0)
     deg = (
         b.degraded or cd or bool(moments.reason),
@@ -245,7 +238,7 @@ def execute_union_search(
     plan, deg, deg_r, lex_src = route_multimodal_query(query_vi), b.degraded, b.degraded_reason, set(b.lexical_sources)
     if include_multimodal:
         clap_h, cd, cr, asr_r, asr_s2a, asr_m = _run_multimodal_extras(db, qdrant, runtime, sq, plan, gen)
-        moments = _localize_if_video(db, qdrant, store, runtime, gen, plan, sq, b, asr_r, clap_h)
+        moments = _localize_if_video(db, qdrant, store, runtime, gen, plan, sq, b, asr_r, asr_s2a, clap_h)
         pool = merge_multimodal_union_pool(pool, clap_h, asr_r, asr_s2a, asr_m, moments.moments)
         deg, deg_r, lex_src = (
             deg or cd or bool(moments.reason),

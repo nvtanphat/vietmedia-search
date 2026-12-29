@@ -27,7 +27,9 @@ class _FakeStore:
     def __init__(self) -> None:
         self.objects: dict[str, bytes] = {}
 
-    def presign_put(self, key: str, content_type: str, ttl_s: int | None = None) -> str:
+    def presign_put(
+        self, key: str, content_type: str, ttl_s: int | None = None, *, content_length: int | None = None
+    ) -> str:
         return f"https://minio.local/put/{key}"
 
     def presign_get(self, key: str, ttl_s: int | None = None) -> str:
@@ -39,8 +41,11 @@ class _FakeStore:
         return {"ContentLength": len(self.objects[key])}
 
     def download_to_file(self, key: str, dest: Path) -> str:
-        dest.write_bytes(self.objects[key])
-        return "0" * 64
+        import hashlib
+
+        data = self.objects[key]
+        dest.write_bytes(data)
+        return hashlib.sha256(data).hexdigest()
 
     def healthcheck(self) -> bool:
         return True
@@ -349,7 +354,15 @@ class TestBackendAPI(unittest.TestCase):
         self.assertEqual(qa_cross.status_code, 404)
 
         # Alice gets grounded answer with only the cited evidence item
-        self.store.objects[blob_key] = _tiny_png_bytes()
+        import hashlib
+
+        png_bytes = _tiny_png_bytes()
+        self.store.objects[blob_key] = png_bytes
+        with self.Session() as s:
+            s.query(AssetVersion).filter(AssetVersion.blob_key == blob_key).update(
+                {"sha256": hashlib.sha256(png_bytes).hexdigest()}
+            )
+            s.commit()
         qa_ok = self.client.post(
             "/v1/qa", json={"workspace_id": ws, "question": "Doanh thu?", "asset_ids": [a1_id]}, headers=self.alice
         )

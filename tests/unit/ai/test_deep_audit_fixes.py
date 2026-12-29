@@ -1,0 +1,404 @@
+"""Regression tests locking every P0/P1/P2 finding from the deep commit 83fd3f6 audit."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import tempfile
+import unittest
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+import cv2
+import numpy as np
+from sqlalchemy import create_engine, select
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
+
+from apps.api.db import Artifact, Asset, AssetVersion, Base, EmbeddingRef, Job, Segment, Workspace
+from apps.api.services.indexing_batch import (
+    IndexedBatchCommit,
+    PreparedSegmentUnit,
+    upsert_qdrant_batch_from_units,
+)
+from apps.api.services.indexing_pipeline.segment_commit import cleanup_stale_segments
+from apps.api.services.indexing_pipeline.unit_builders import build_hierarchical_video_units
+from apps.api.services.jobs import claim_job_atomic, renew_job_lease
+from apps.api.services.qa_pipeline.candidate_media import fetch_verified_blob
+from apps.api.services.qa_pipeline.media_loaders import load_segment_multimodal_texts
+from apps.api.services.qa_pipeline.rag_orchestrator import _resolve_modality_and_text
+from apps.api.services.search_lexical import fuse_rankings, run_lexical_branch
+from apps.api.services.search_pipeline.multimodal import _candidate_video_ids
+from offline.evaluation.validation.common import build_connected_component_splits, compute_paired_bootstrap_ci
+from offline.training.joint.balanced_qa import build_balanced_train_split
+from src.vietmedia.grounding import EvidenceItem
+from src.vietmedia.perception.audio_asr import extract_audio_wav_pcm
+from src.vietmedia.perception.audio_clap import translate_acoustic_query_vi_to_en
+from src.vietmedia.qa.adaptive_rag import evaluate_claim_grounding
+from src.vietmedia.qa.context_selector import CandidateEvidence
+from src.vietmedia.qa.contracts import wrap_direct_answer_as_grounded_response
+from src.vietmedia.qa.grounding_context import verify_citation_support
+from src.vietmedia.retrieval import TemporalEvidenceSpan, TemporalProposal, fuse_temporal_modalities
+
+
+def _sqlite_session():
+    eng = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(eng)
+    return sessionmaker(bind=eng)()
+
+
+class TestVideoFusionOcrAndClap(unittest.TestCase):
+    def test_temporal_fusion_uses_overlap_and_never_fakes_hybrid(self) -> None:
+        props = [
+            TemporalProposal("v1", 0, 10000, 0.4, "v1::w_10s_0", "multiscale"),
+            TemporalProposal("v1", 10000, 20000, 0.8, "v1::w_10s_1", "multiscale"),
+        ]
+        # Disjoint DB UUID ID with NO timestamp overlap -> must NOT label hybrid_moment.
+        out_no, hits_no = fuse_temporal_modalities(props, clap_ranked_ids=["db-uuid-999"])
+        self.assertEqual(hits_no["clap_hits"], 0)
+        self.assertTrue(all(p.modality == "multiscale" for p in out_no))
+
+        # Timestamp-aligned span with different segment UUID overlaps prop 0 -> hybrid_moment!
+        clap_sp = [TemporalEvidenceSpan("db-clap-uuid", 2000, 8000, 0.9, "clap", "v1")]
+        out_ov, hits_ov = fuse_temporal_modalities(props, clap_spans=clap_sp)
+        self.assertEqual(hits_ov["clap_hits"], 1)
+        by_id = {p.segment_id: p.modality for p in out_ov}
+        self.assertEqual(by_id["v1::w_10s_0"], "hybrid_moment")
+        self.assertEqual(by_id["v1::w_10s_1"], "multiscale")
+
+    def test_candidate_video_ids_include_audio_and_aux_hits(self) -> None:
+        clap_hits = [{"payload": {"kind": "video", "asset_id": "v_aud"}}]
+        vids = _candidate_video_ids([], clap_hits=clap_hits, aux_asset_ids=["v_ocr"])
+        self.assertEqual(vids, ["v_aud", "v_ocr"])
+
+    def test_hierarchical_video_units_attach_ocr_source_path(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            vp = Path(td) / "demo.mp4"
+            w = cv2.VideoWriter(str(vp), cv2.VideoWriter_fourcc(*"mp4v"), 2.0, (32, 32))
+            for i in range(6):
+                w.write(np.full((32, 32, 3), i * 40, dtype=np.uint8))
+            w.release()
+            thumb = Path(td) / "thumb.jpg"
+            thumb.write_bytes(b"jpg")
+            rt = SimpleNamespace(
+                embedding_dim=4,
+                lock_spec=SimpleNamespace(retrieval=SimpleNamespace(num_video_frames=2)),
+                encode_pil_images=lambda imgs: np.ones((len(imgs), 4), dtype=np.float32),
+            )
+            units = build_hierarchical_video_units(
+                rt,
+                "v1",
+                vp,
+                "tkey",
+                np.ones(4, dtype=np.float32),
+                [0, 1000],
+                3000,
+                tmp_dir=Path(td),
+                ocr_source_path=thumb,
+            )
+            root = next(u for u in units if u.unit_key == "global")
+            kfs = [u for u in units if u.kind == "keyframe"]
+            self.assertEqual(root.ocr_source_path, thumb)
+            self.assertTrue(kfs and all(k.ocr_source_path is not None and k.ocr_source_path.is_file() for k in kfs))
+
+    def test_clap_vi_to_en_preserves_multi_event_and_negation(self) -> None:
+        self.assertEqual(
+            translate_acoustic_query_vi_to_en("Tìm video tiếng chó sủa và tiếng mưa"), "dog barking and rain falling"
+        )
+        self.assertEqual(translate_acoustic_query_vi_to_en("Không có tiếng chó sủa"), "without dog barking")
+        self.assertEqual(
+            translate_acoustic_query_vi_to_en("Tiếng xe chạy trong hẻm ban đêm"), "tiếng xe chạy trong hẻm ban đêm"
+        )
+
+    def test_ffmpeg_timeout_returns_decode_error(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            mp4 = Path(td) / "a.mp4"
+            mp4.write_bytes(b"x")
+            with (
+                patch("src.vietmedia.perception.audio_asr.detect_audio_stream", return_value=True),
+                patch("src.vietmedia.perception.audio_asr.shutil.which", return_value="ffmpeg"),
+                patch(
+                    "src.vietmedia.perception.audio_asr.subprocess.run",
+                    side_effect=subprocess.TimeoutExpired("ffmpeg", 1),
+                ),
+            ):
+                res = extract_audio_wav_pcm(mp4, Path(td) / "o.wav", timeout_s=1.0)
+            self.assertEqual(res["status"], "decode_error")
+            self.assertIn("ffmpeg_timeout", res["error"])
+
+
+class TestSearchFusionAndQAGrounding(unittest.TestCase):
+    def test_no_false_hybrid_label_and_asset_score_accumulation(self) -> None:
+        dense = [
+            {"score": 0.9, "payload": {"segment_id": "vB_k0", "asset_id": "B"}},
+            {"score": 0.8, "payload": {"segment_id": "vA_k0", "asset_id": "A"}},
+        ]
+        clap = [{"score": 0.9, "payload": {"segment_id": "vA_aud", "asset_id": "A"}}]
+        bm25 = [("vA_shot", 2.0)]
+        s2a = {"vB_k0": "B", "vA_k0": "A", "vA_aud": "A", "vA_shot": "A"}
+        lex_meta = {
+            "vB_k0": {"matched_modality": "filename", "snippet": "videoB.mp4"},
+            "vA_shot": {"matched_modality": "ocr", "snippet": "biểu đồ 2024"},
+        }
+        res = fuse_rankings(dense, bm25, s2a, lex_meta, rrf_k=60, top_k=5, clap_hits=clap)
+        self.assertEqual(res[0]["asset_id"], "A")
+        self.assertIn("visual_vi", res[0]["matched_modality"])
+        self.assertIn("audio_clap", res[0]["matched_modality"])
+        self.assertIn("ocr", res[0]["matched_modality"])
+        b_hit = next(h for h in res if h["asset_id"] == "B")
+        self.assertEqual(b_hit["matched_modality"], "visual_vi")
+        self.assertIsNone(b_hit["snippet"])
+
+    def test_lexical_branch_excludes_asr_when_dedicated_asr_runs(self) -> None:
+        db = _sqlite_session()
+        ws = Workspace(id="w1", name="WS")
+        a = Asset(id="a1", workspace_id="w1", kind="video", filename="clip.mp4", status="READY", active_generation="g1")
+        v = AssetVersion(id="v1", asset_id="a1", sha256="1" * 64, blob_key="k", mime="video/mp4", bytes=10)
+        s = Segment(id="s1", asset_version_id="v1", generation="g1", kind="clip", feature_state="ready")
+        art = Artifact(
+            segment_id="s1",
+            modality="asr",
+            text_content="từ khóa đặc biệt",
+            producer_version="whisper",
+            source_hash="1" * 64,
+        )
+        db.add_all([ws, a, v, s, art])
+        db.commit()
+        ranked_no, _, _, srcs_no = run_lexical_branch(
+            db,
+            workspace_id="w1",
+            generation="g1",
+            query_vi="từ khóa đặc biệt",
+            target_kind=None,
+            top_k=5,
+            bm25_top_k_cfg=10,
+            lexical_only_ocr=False,
+            include_asr=False,
+        )
+        self.assertEqual(ranked_no, [])
+        self.assertNotIn("asr", srcs_no)
+        ranked_yes, _, _, srcs_yes = run_lexical_branch(
+            db,
+            workspace_id="w1",
+            generation="g1",
+            query_vi="từ khóa đặc biệt",
+            target_kind=None,
+            top_k=5,
+            bm25_top_k_cfg=10,
+            lexical_only_ocr=False,
+            include_asr=True,
+        )
+        self.assertEqual(ranked_yes[0][0], "s1")
+        self.assertIn("asr", srcs_yes)
+
+    def test_temporal_join_and_no_asr_in_ocr_text(self) -> None:
+        db = _sqlite_session()
+        ws = Workspace(id="w1", name="WS")
+        a = Asset(id="a1", workspace_id="w1", kind="video", filename="vid.mp4", status="READY", active_generation="g1")
+        v = AssetVersion(id="v1", asset_id="a1", sha256="2" * 64, blob_key="k", mime="video/mp4", bytes=10)
+        clip = Segment(
+            id="clip",
+            asset_version_id="v1",
+            generation="g1",
+            kind="clip",
+            start_ms=0,
+            end_ms=60000,
+            feature_state="ready",
+        )
+        s_early = Segment(
+            id="s_early",
+            asset_version_id="v1",
+            generation="g1",
+            kind="audio_chunk",
+            unit_key="aud_0",
+            start_ms=0,
+            end_ms=10000,
+            feature_state="ready",
+        )
+        s_target = Segment(
+            id="s_target",
+            asset_version_id="v1",
+            generation="g1",
+            kind="audio_chunk",
+            unit_key="aud_1",
+            start_ms=40000,
+            end_ms=50000,
+            feature_state="ready",
+        )
+        db.add_all(
+            [
+                ws,
+                a,
+                v,
+                clip,
+                s_early,
+                s_target,
+                Artifact(
+                    segment_id="s_early",
+                    modality="asr",
+                    text_content="nội dung đầu video",
+                    producer_version="w",
+                    source_hash="a",
+                ),
+                Artifact(
+                    segment_id="s_target",
+                    modality="asr",
+                    text_content="đoạn đúng giây 45",
+                    producer_version="w",
+                    source_hash="b",
+                ),
+            ]
+        )
+        db.commit()
+        _ocr, asr, _ev = load_segment_multimodal_texts(db, clip, start_ms=40000, end_ms=50000)
+        self.assertEqual(asr, "đoạn đúng giây 45")
+        _mod, f_ocr, f_asr, _aud = _resolve_modality_and_text(
+            db, None, {"matched_modality": "asr", "snippet": "chỉ là lời nói"}
+        )
+        self.assertEqual(f_ocr, "")
+        self.assertEqual(f_asr, "chỉ là lời nói")
+
+    def test_numeric_hallucination_rejected_by_grounding(self) -> None:
+        ev = [EvidenceItem("ev_0", "a1", "image", ocr_text="Doanh thu năm 2024 là 17 triệu đồng.")]
+        bad = wrap_direct_answer_as_grounded_response(
+            "Doanh thu năm 2024 là 99 triệu đồng.", ev, question_vi="Doanh thu năm 2024 là bao nhiêu?"
+        )
+        self.assertEqual(bad.status, "invalid_output")
+        self.assertEqual(bad.validation_error, "numeric_conflict_with_evidence")
+        sup = verify_citation_support(
+            "Doanh thu năm 2024 là 99 triệu đồng.", ["ev_0"], ev, question_vi="Doanh thu năm 2024 là bao nhiêu?"
+        )
+        self.assertEqual(sup["support_status"], "numeric_mismatch")
+        self.assertTrue(sup["numeric_conflict"])
+        rep = evaluate_claim_grounding(
+            "Doanh thu năm 2024 là 99 triệu đồng.",
+            ["ev_0"],
+            [CandidateEvidence("ev_0", "a1", ocr_text="Doanh thu năm 2024 là 17 triệu đồng.")],
+        )
+        self.assertEqual(rep.lexical_claim_support, 0.0)
+        ok = wrap_direct_answer_as_grounded_response(
+            "Doanh thu năm 2024 là 17 triệu đồng.", ev, question_vi="Doanh thu năm 2024 là bao nhiêu?"
+        )
+        self.assertEqual(ok.status, "answered")
+
+
+class TestIntegrityLeakageAndBatchSafety(unittest.TestCase):
+    def test_job_lease_renewal_respects_fence_token(self) -> None:
+        db = _sqlite_session()
+        now = datetime.now(UTC)
+        j = Job(
+            id="j1",
+            workspace_id="w1",
+            asset_id="a1",
+            generation="g1",
+            job_type="ingest",
+            state="QUEUED",
+            stage="QUEUED",
+            attempt=0,
+        )
+        db.add(j)
+        db.commit()
+        fence = claim_job_atomic(db, "j1", lease_seconds=60, now=now)
+        assert fence is not None
+        self.assertFalse(renew_job_lease(db, "j1", fence_attempt=fence + 1, lease_seconds=120, now=now))
+        self.assertTrue(
+            renew_job_lease(db, "j1", fence_attempt=fence, lease_seconds=300, now=now + timedelta(seconds=10))
+        )
+
+    def test_partial_qdrant_failure_compensates_and_stale_cleanup(self) -> None:
+        deleted: list[str] = []
+
+        class _PartialQdrant:
+            VECTOR_NAME = "visual_vi"
+
+            def upsert_segment_vectors(self, *, vector_name: str = "visual_vi", points, **_kw):
+                if vector_name == "audio_clap":
+                    raise RuntimeError("clap down")
+                return ["vis-pt-1"]
+
+            def delete_points_by_ids(self, *, point_ids, **_kw):
+                deleted.extend(point_ids)
+
+        db = _sqlite_session()
+        a = Asset(id="a1", workspace_id="w1", kind="video", filename="c.mp4", status="READY", active_generation="g1")
+        v = AssetVersion(id="v1", asset_id="a1", sha256="f" * 64, blob_key="k", mime="video/mp4", bytes=10)
+        s_keep = Segment(id="s_keep", asset_version_id="v1", generation="g1", kind="clip", unit_key="global")
+        s_old = Segment(id="s_old", asset_version_id="v1", generation="g1", kind="keyframe", unit_key="kf_old")
+        db.add_all(
+            [
+                a,
+                v,
+                s_keep,
+                s_old,
+                EmbeddingRef(
+                    segment_id="s_old", generation="g1", vector_name="visual_vi", point_id="old-pt", embedding_hash="h"
+                ),
+            ]
+        )
+        db.commit()
+        units = [
+            PreparedSegmentUnit(
+                "global",
+                "clip",
+                vectors={"visual_vi": np.ones(4, np.float32), "audio_clap": np.ones(4, np.float32)},
+            )
+        ]
+        rt = SimpleNamespace(embedding_dim=4)
+        with self.assertRaisesRegex(RuntimeError, "clap down"):
+            upsert_qdrant_batch_from_units(
+                _PartialQdrant(),
+                rt,
+                asset=a,
+                version=v,
+                units=units,
+                segments=[s_keep],
+                generation="g1",
+                indexing_mode="whole_clip",
+                owner_token="j1:1",
+            )
+        self.assertEqual(deleted, ["vis-pt-1"])
+        payload = IndexedBatchCommit(
+            "w1", "a1", "v1", "f" * 64, "g1", "whole_clip", units, [s_keep], {}, None, None, None
+        )
+        stale_pids = cleanup_stale_segments(db, payload)
+        db.commit()
+        self.assertEqual(stale_pids, ["old-pt"])
+        self.assertEqual(list(db.scalars(select(Segment.id))), ["s_keep"])
+
+    def test_fetch_verified_blob_rejects_tampered_sha256(self) -> None:
+        ver = AssetVersion(id="v1", asset_id="a1", sha256="a" * 64, blob_key="k.png", mime="image/png", bytes=10)
+        bad_store = SimpleNamespace(download_to_file=lambda _k, p: (Path(p).write_bytes(b"tampered"), "b" * 64)[1])
+        with tempfile.TemporaryDirectory() as td, self.assertRaisesRegex(ValueError, "blob_integrity_mismatch"):
+            fetch_verified_blob(bad_store, ver, Path(td), {})
+
+    def test_leakage_guards_and_bootstrap_fail_closed(self) -> None:
+        two_groups = [{"image_paths": ["A"]} for _ in range(3)] + [{"image_paths": ["B"]} for _ in range(3)]
+        with self.assertRaisesRegex(ValueError, "insufficient_disjoint_groups_for_split"):
+            build_connected_component_splits(two_groups)
+        with self.assertRaisesRegex(ValueError, "paired_bootstrap_length_mismatch"):
+            compute_paired_bootstrap_ci([1.0, 0.5], [1.0])
+        with tempfile.TemporaryDirectory() as td:
+            elig = Path(td) / "elig.jsonl"
+            elig.write_text(
+                "\n".join(
+                    [
+                        json.dumps({"image_paths": ["i1"], "answer_source": "single"}),
+                        json.dumps({"image_paths": [], "answer_source": "empty"}),
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            with self.assertRaises(FileNotFoundError):
+                build_balanced_train_split(elig, [Path(td) / "missing_test.jsonl"], Path(td) / "out.jsonl")
+            forb = Path(td) / "forb.jsonl"
+            forb.write_text("", encoding="utf-8")
+            rep = build_balanced_train_split(elig, [forb], Path(td) / "out.jsonl")
+            self.assertEqual(rep["multi"], 0)
+            self.assertEqual(rep["single"], 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

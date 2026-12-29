@@ -26,21 +26,90 @@ def _append_artifact_text(
         audio_labels.extend(lbl.strip() for lbl in clean.split(",") if lbl.strip())
 
 
-def load_segment_multimodal_texts(db: Session, seg: Segment | None) -> tuple[str | None, str | None, tuple[str, ...]]:
-    """Load OCR spans, ASR transcripts, and CLAP acoustic event labels pinned to a segment."""
+def _span_overlaps(span: dict[str, Any], win_s: int, win_e: int) -> bool:
+    s = int(span["start_ms"])
+    e = int(span.get("end_ms") or s + 1)
+    return s < win_e and e > win_s
+
+
+def _has_timed_spans(spans: Any) -> bool:
+    return isinstance(spans, list) and any(isinstance(s, dict) and s.get("start_ms") is not None for s in spans)
+
+
+def _span_text(span: Any, win_s: int, win_e: int) -> str | None:
+    if not isinstance(span, dict) or span.get("start_ms") is None or not span.get("text"):
+        return None
+    return str(span["text"]).strip() if _span_overlaps(span, win_s, win_e) else None
+
+
+def _spans_text_in_window(spans: Any, start_ms: int | None, end_ms: int | None) -> str | None:
+    if start_ms is None or end_ms is None or not _has_timed_spans(spans):
+        return None
+    kept = [t for s in spans if (t := _span_text(s, start_ms, end_ms))]
+    return " ".join(kept).strip() or None
+
+
+def _overlaps_window(seg_s: int | None, seg_e: int | None, win_s: int, win_e: int) -> bool:
+    return seg_s is not None and seg_s < win_e and (seg_e if seg_e is not None else seg_s + 1) > win_s
+
+
+def _append_unique(parts: list[str], text: str | None) -> None:
+    clean = str(text or "").strip()
+    if clean and clean not in parts:
+        parts.append(clean)
+
+
+def _target_segment_ids(db: Session, seg: Segment, win_s: int | None, win_e: int | None) -> list[str]:
+    if win_s is None or win_e is None or win_e <= win_s:
+        return [seg.id]
+    rows = db.execute(
+        select(Segment.id, Segment.start_ms, Segment.end_ms).where(
+            Segment.asset_version_id == seg.asset_version_id, Segment.generation == seg.generation
+        )
+    ).all()
+    return [sid for sid, ss, se in rows if sid == seg.id or _overlaps_window(ss, se, win_s, win_e)]
+
+
+def _consume_artifact_row(
+    mod: str,
+    txt: Any,
+    spans: Any,
+    win_s: int | None,
+    win_e: int | None,
+    buckets: tuple[list[str], list[str], list[str]],
+) -> None:
+    if mod in ("asr", "transcript"):
+        span_txt = _spans_text_in_window(spans, win_s, win_e)
+        if span_txt is not None:
+            _append_unique(buckets[1], span_txt)
+            return
+        if _has_timed_spans(spans):
+            return
+    _append_artifact_text(mod, txt, *buckets)
+
+
+def load_segment_multimodal_texts(
+    db: Session, seg: Segment | None, *, start_ms: int | None = None, end_ms: int | None = None
+) -> tuple[str | None, str | None, tuple[str, ...]]:
+    """Load OCR/ASR/CLAP texts joined to [start_ms, end_ms] when given, avoiding cross-segment mismatch."""
     if seg is None:
         return None, None, ()
-    stmt = select(Artifact.modality, Artifact.text_content).where(
-        Artifact.segment_id == seg.id,
+    win_s = start_ms if start_ms is not None else seg.start_ms
+    win_e = end_ms if end_ms is not None else seg.end_ms
+    target_ids = _target_segment_ids(db, seg, win_s, win_e)
+    stmt = select(Artifact.modality, Artifact.text_content, Artifact.spans_json).where(
+        Artifact.segment_id.in_(target_ids),
         Artifact.modality.in_(("ocr", "asr", "transcript", "audio_events", "clap")),
         Artifact.text_content.is_not(None),
     )
-    ocr_parts: list[str] = []
-    asr_parts: list[str] = []
-    audio_labels: list[str] = []
-    for mod, txt in db.execute(stmt).all():
-        _append_artifact_text(mod, txt, ocr_parts, asr_parts, audio_labels)
-    return (" | ".join(ocr_parts) or None), (" | ".join(asr_parts) or None), tuple(dict.fromkeys(audio_labels))
+    buckets: tuple[list[str], list[str], list[str]] = ([], [], [])
+    for mod, txt, spans in db.execute(stmt).all():
+        _consume_artifact_row(mod, txt, spans, win_s, win_e, buckets)
+    return (
+        " | ".join(dict.fromkeys(buckets[0])) or None,
+        " | ".join(dict.fromkeys(buckets[1])) or None,
+        tuple(dict.fromkeys(buckets[2])),
+    )
 
 
 def crop_region_if_present(pil_img: Any, bbox: list[float] | None) -> Any:

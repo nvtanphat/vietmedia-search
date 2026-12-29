@@ -109,6 +109,44 @@ def _upsert_single_fallback(
     return out
 
 
+def _upsert_one_space(
+    qdrant: Any,
+    runtime: Any,
+    vname: str,
+    default_vec: str,
+    items: list[dict[str, Any]],
+    generation: str,
+    owner_token: str | None,
+) -> tuple[dict[str, str], list[str]]:
+    dim = int(runtime.embedding_dim) if vname == default_vec else int(np.asarray(items[0]["vectors"][vname]).size)
+    if not hasattr(qdrant, "upsert_segment_vectors"):
+        res = _upsert_single_fallback(qdrant, generation, dim, items, owner_token)
+        return res, list(res.values())
+    kw: dict[str, Any] = {"generation": generation, "embedding_dim": dim, "points": items}
+    if vname != default_vec:
+        kw["vector_name"] = vname
+    ids = [str(pid) for pid in qdrant.upsert_segment_vectors(**kw)]
+    return {item["segment_id"]: pid for item, pid in zip(items, ids, strict=True)}, ids
+
+
+def _group_units_by_space(
+    asset: Any,
+    version: Any,
+    units: list[PreparedSegmentUnit],
+    segments: list[Segment],
+    indexing_mode: str,
+    owner_token: str | None,
+) -> dict[str, list[dict[str, Any]]]:
+    by_space: dict[str, list[dict[str, Any]]] = {}
+    for unit, seg in zip(units, segments, strict=True):
+        if not unit.vectors:
+            continue
+        item = _build_qdrant_item(asset, version, unit, seg, indexing_mode, owner_token)
+        for vname, vec in unit.vectors.items():
+            by_space.setdefault(vname, []).append({**item, "vectors": {vname: vec}, "id_vector_name": vname})
+    return by_space
+
+
 def upsert_qdrant_batch_from_units(
     qdrant: Any,
     runtime: Any,
@@ -121,28 +159,19 @@ def upsert_qdrant_batch_from_units(
     indexing_mode: str,
     owner_token: str | None,
 ) -> dict[str, str]:
-    """Batch-upsert segment vectors into separate visual_vi (1152-d) and audio_clap (512-d) collections."""
+    """Batch-upsert across vector spaces with partial-upsert compensation on failure."""
     default_vec = str(getattr(qdrant, "VECTOR_NAME", "visual_vi"))
-    by_space: dict[str, list[dict[str, Any]]] = {}
-    for unit, seg in zip(units, segments, strict=True):
-        if not unit.vectors:
-            continue
-        item = _build_qdrant_item(asset, version, unit, seg, indexing_mode, owner_token)
-        for vname, vec in unit.vectors.items():
-            sub_item = {**item, "vectors": {vname: vec}, "id_vector_name": vname}
-            by_space.setdefault(vname, []).append(sub_item)
+    by_space = _group_units_by_space(asset, version, units, segments, indexing_mode, owner_token)
     out: dict[str, str] = {}
-    for vname, items in by_space.items():
-        dim = int(runtime.embedding_dim) if vname == default_vec else int(np.asarray(items[0]["vectors"][vname]).size)
-        if hasattr(qdrant, "upsert_segment_vectors"):
-            kw: dict[str, Any] = {"generation": generation, "embedding_dim": dim, "points": items}
-            if vname != default_vec:
-                kw["vector_name"] = vname
-            ids = qdrant.upsert_segment_vectors(**kw)
-            for item, pid in zip(items, ids, strict=True):
-                out[item["segment_id"]] = str(pid)
-        else:
-            out.update(_upsert_single_fallback(qdrant, generation, dim, items, owner_token))
+    upserted_ids: list[str] = []
+    try:
+        for vname, items in by_space.items():
+            part, ids = _upsert_one_space(qdrant, runtime, vname, default_vec, items, generation, owner_token)
+            upserted_ids.extend(ids)
+            out.update(part)
+    except Exception:
+        compensate_qdrant_points(qdrant, generation, asset.workspace_id, asset.id, upserted_ids, owner_token)
+        raise
     return out
 
 

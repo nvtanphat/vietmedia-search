@@ -18,6 +18,7 @@ from apps.api.services.indexing_batch import (
     PreparedSegmentUnit,
     upsert_qdrant_batch_from_units,
 )
+from apps.api.services.indexing_pipeline.segment_commit import cleanup_stale_segments
 from apps.api.services.jobs import assert_job_fence_and_asset_live
 from src.vietmedia.config import OCRPolicyConfig
 from src.vietmedia.perception import VietnameseOCRAdapter, format_ocr_context
@@ -204,30 +205,31 @@ def upsert_artifact(
         existing.spans_json, existing.metadata_json = spans_json, metadata_json
 
 
-def _persist_ocr_artifact(
+def _persist_ocr_if_present(
     db: Session, runtime: Any, cfg: Settings | None, unit: PreparedSegmentUnit, seg: Segment, p: IndexedBatchCommit
 ) -> None:
     if cfg is None or unit.ocr_source_path is None:
         return
     ocr_res = extract_optional_ocr(unit.ocr_source_path, p.asset_id, cfg, runtime=runtime)
-    if ocr_res is not None:
-        upsert_artifact(
-            db,
-            segment_id=seg.id,
-            modality="ocr",
-            object_key=None,
-            text_content=ocr_res[0],
-            confidence=ocr_res[1],
-            producer_version=ocr_res[2],
-            source_hash=p.expected_sha,
-            spans_json=ocr_res[3],
-        )
+    if ocr_res is None:
+        return
+    upsert_artifact(
+        db,
+        segment_id=seg.id,
+        modality="ocr",
+        object_key=None,
+        text_content=ocr_res[0],
+        confidence=ocr_res[1],
+        producer_version=ocr_res[2],
+        source_hash=p.expected_sha,
+        spans_json=ocr_res[3],
+    )
 
 
 def _persist_unit_artifacts(
     db: Session, runtime: Any, cfg: Settings | None, unit: PreparedSegmentUnit, seg: Segment, p: IndexedBatchCommit
 ) -> None:
-    producer = f"{runtime.lock_spec.retrieval.model_id}@{runtime.lock_spec.retrieval.model_revision[:8]}"
+    prod = f"{runtime.lock_spec.retrieval.model_id}@{runtime.lock_spec.retrieval.model_revision[:8]}"
     upsert_artifact(
         db,
         segment_id=seg.id,
@@ -235,46 +237,56 @@ def _persist_unit_artifacts(
         object_key=unit.thumbnail_key,
         text_content=None,
         confidence=None,
-        producer_version=producer,
+        producer_version=prod,
         source_hash=p.expected_sha,
     )
-    for art in unit.artifacts:
+    for a in unit.artifacts:
         upsert_artifact(
             db,
             segment_id=seg.id,
-            modality=art.modality,
-            object_key=art.object_key,
-            text_content=art.text_content,
-            confidence=art.confidence,
-            producer_version=art.producer_version,
-            source_hash=art.source_hash,
-            spans_json=art.spans,
-            metadata_json=art.metadata,
+            modality=a.modality,
+            object_key=a.object_key,
+            text_content=a.text_content,
+            confidence=a.confidence,
+            producer_version=a.producer_version,
+            source_hash=a.source_hash,
+            spans_json=a.spans,
+            metadata_json=a.metadata,
         )
-    _persist_ocr_artifact(db, runtime, cfg, unit, seg, p)
+    _persist_ocr_if_present(db, runtime, cfg, unit, seg, p)
+
+
+def _commit_one_segment(
+    db: Session, runtime: Any, cfg: Settings | None, unit: PreparedSegmentUnit, seg: Segment, p: IndexedBatchCommit
+) -> list[str]:
+    replaced: list[str] = []
+    pid = p.point_ids.get(seg.id)
+    for vec_name, vec in unit.vectors.items():
+        if pid is not None:
+            prev = upsert_embedding_ref(
+                db, seg.id, p.generation, vec_name, pid, sha256_bytes(np.asarray(vec, dtype=np.float32).tobytes())
+            )
+            if prev and prev != pid:
+                replaced.append(prev)
+    _persist_unit_artifacts(db, runtime, cfg, unit, seg, p)
+    db.execute(
+        update(Segment)
+        .where(Segment.id == seg.id)
+        .values(feature_state="ready")
+        .execution_options(synchronize_session=False)
+    )
+    return replaced
 
 
 def commit_indexed_batch(
     db: Session, runtime: Any, cfg: Settings | None, p: IndexedBatchCommit, mark_fn: Any
 ) -> list[str]:
-    """Atomically commit ALL segments/artifacts/refs for an asset before marking READY once."""
+    """Atomically commit ALL segments/artifacts/refs, purge stale units, and mark READY once."""
     assert_job_fence_and_asset_live(db, asset_id=p.asset_id, job_id=p.job_id, fence_attempt=p.fence_attempt)
-    prev_point_ids: list[str] = []
-    for unit, seg in zip(p.units, p.segments, strict=True):
-        pid = p.point_ids.get(seg.id)
-        for vec_name, vec in unit.vectors.items():
-            if pid is not None:
-                emb_hash = sha256_bytes(np.asarray(vec, dtype=np.float32).tobytes())
-                prev = upsert_embedding_ref(db, seg.id, p.generation, vec_name, pid, emb_hash)
-                if prev and prev != pid:
-                    prev_point_ids.append(prev)
-        _persist_unit_artifacts(db, runtime, cfg, unit, seg, p)
-        db.execute(
-            update(Segment)
-            .where(Segment.id == seg.id)
-            .values(feature_state="ready")
-            .execution_options(synchronize_session=False)
-        )
+    prev_point_ids = [
+        pid for u, s in zip(p.units, p.segments, strict=True) for pid in _commit_one_segment(db, runtime, cfg, u, s, p)
+    ]
+    prev_point_ids.extend(cleanup_stale_segments(db, p))
     assert_job_fence_and_asset_live(db, asset_id=p.asset_id, job_id=p.job_id, fence_attempt=p.fence_attempt)
     mark_fn(db, p.asset_id, p.generation, p.job_id, p.fence_attempt)
     db.commit()

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from math import isfinite
 
 import numpy as np
@@ -10,6 +10,18 @@ import numpy as np
 from src.vietmedia.retrieval.fusion import fuse_multimodal_rankings
 from src.vietmedia.retrieval.reranker_types import RerankerCandidate
 from src.vietmedia.retrieval.temporal import TemporalProposal, temporal_iou
+
+
+@dataclass(frozen=True, slots=True)
+class TemporalEvidenceSpan:
+    """Timestamp-aligned auxiliary evidence span (OCR, ASR, or CLAP) for temporal fusion."""
+
+    segment_id: str
+    start_ms: int
+    end_ms: int
+    score: float = 1.0
+    modality: str = "aux"
+    video_id: str = ""
 
 
 def normalize_branch_scores(scores: list[float] | np.ndarray) -> np.ndarray:
@@ -25,20 +37,67 @@ def normalize_branch_scores(scores: list[float] | np.ndarray) -> np.ndarray:
     return scaled
 
 
+def _spans_overlap(p_start: int, p_end: int, s_start: int, s_end: int) -> bool:
+    return max(p_start, s_start) < min(p_end, max(s_start + 1, s_end))
+
+
+def _map_spans_to_proposals(
+    proposals: list[TemporalProposal], spans: list[TemporalEvidenceSpan] | None
+) -> tuple[list[str], set[str]]:
+    if not spans:
+        return [], set()
+    best_by_prop: dict[str, float] = {}
+    for prop in proposals:
+        for rank, sp in enumerate(spans):
+            if sp.video_id and sp.video_id != prop.video_id:
+                continue
+            if _spans_overlap(prop.start_ms, prop.end_ms, sp.start_ms, sp.end_ms):
+                contrib = float(sp.score) if sp.score > 0.0 else 1.0 / (rank + 1.0)
+                if contrib > best_by_prop.get(prop.segment_id, -1.0):
+                    best_by_prop[prop.segment_id] = contrib
+    ordered = [sid for sid, _sc in sorted(best_by_prop.items(), key=lambda kv: -kv[1])]
+    return ordered, set(ordered)
+
+
+def _resolve_branch(
+    proposals: list[TemporalProposal],
+    vis_set: set[str],
+    ranked_ids: list[str] | None,
+    spans: list[TemporalEvidenceSpan] | None,
+) -> tuple[list[str], set[str]]:
+    if spans:
+        return _map_spans_to_proposals(proposals, spans)
+    if ranked_ids:
+        matched = vis_set & set(ranked_ids)
+        return list(ranked_ids), matched
+    return [], set()
+
+
 def _collect_branches(
-    visual_ids: list[str], ocr_ids: list[str] | None, asr_ids: list[str] | None, clap_ids: list[str] | None
-) -> tuple[dict[str, list[str]], dict[str, int]]:
+    proposals: list[TemporalProposal],
+    visual_ids: list[str],
+    ocr_ids: list[str] | None,
+    asr_ids: list[str] | None,
+    clap_ids: list[str] | None,
+    ocr_spans: list[TemporalEvidenceSpan] | None = None,
+    asr_spans: list[TemporalEvidenceSpan] | None = None,
+    clap_spans: list[TemporalEvidenceSpan] | None = None,
+) -> tuple[dict[str, list[str]], dict[str, int], set[str]]:
     branches: dict[str, list[str]] = {"visual_vi": visual_ids}
     vis_set = set(visual_ids)
-    for name, ranked in (("ocr_bm25", ocr_ids), ("asr_bm25", asr_ids), ("audio_clap", clap_ids)):
-        if ranked:
-            branches[name] = list(ranked)
-    hits = {
-        "ocr_hits": len(vis_set & set(ocr_ids or ())),
-        "asr_hits": len(vis_set & set(asr_ids or ())),
-        "clap_hits": len(vis_set & set(clap_ids or ())),
-    }
-    return branches, hits
+    matched_any: set[str] = set()
+    hits: dict[str, int] = {}
+    for name, hit_key, ids, sp in (
+        ("ocr_bm25", "ocr_hits", ocr_ids, ocr_spans),
+        ("asr_bm25", "asr_hits", asr_ids, asr_spans),
+        ("audio_clap", "clap_hits", clap_ids, clap_spans),
+    ):
+        mapped_ids, matched = _resolve_branch(proposals, vis_set, ids, sp)
+        if mapped_ids:
+            branches[name] = mapped_ids
+        hits[hit_key] = len(matched)
+        matched_any.update(matched)
+    return branches, hits, matched_any
 
 
 def fuse_temporal_modalities(
@@ -47,15 +106,20 @@ def fuse_temporal_modalities(
     ocr_ranked_ids: list[str] | None = None,
     asr_ranked_ids: list[str] | None = None,
     clap_ranked_ids: list[str] | None = None,
+    ocr_spans: list[TemporalEvidenceSpan] | None = None,
+    asr_spans: list[TemporalEvidenceSpan] | None = None,
+    clap_spans: list[TemporalEvidenceSpan] | None = None,
     branch_weights: dict[str, float] | None = None,
     method: str = "query_adaptive",
     rrf_k: int = 60,
     top_k: int = 10,
 ) -> tuple[list[TemporalProposal], dict[str, int]]:
-    """Fuse visual temporal proposals with OCR/ASR/CLAP rankings strictly in rank space."""
+    """Fuse visual proposals with OCR/ASR/CLAP using timestamp overlap; label hybrid_moment only when matched."""
     visual_ids = [p.segment_id for p in sorted(proposals, key=lambda x: -x.score)]
-    branches, hits = _collect_branches(visual_ids, ocr_ranked_ids, asr_ranked_ids, clap_ranked_ids)
-    if len(branches) == 1:
+    branches, hits, matched_any = _collect_branches(
+        proposals, visual_ids, ocr_ranked_ids, asr_ranked_ids, clap_ranked_ids, ocr_spans, asr_spans, clap_spans
+    )
+    if len(branches) == 1 or not matched_any:
         return sorted(proposals, key=lambda x: -x.score)[:top_k], hits
     fused = fuse_multimodal_rankings(
         branches, method=method, branch_weights=branch_weights, rrf_k=rrf_k, top_k=max(top_k, len(proposals))
@@ -68,7 +132,7 @@ def fuse_temporal_modalities(
             by_id[sid].end_ms,
             sc,
             sid,
-            "hybrid_moment",
+            "hybrid_moment" if sid in matched_any else by_id[sid].modality,
             by_id[sid].keyframe_ms,
         )
         for sid, sc in fused

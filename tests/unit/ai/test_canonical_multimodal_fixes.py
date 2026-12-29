@@ -225,7 +225,7 @@ class TestCanonicalMultimodalFixes(unittest.TestCase):
         self.assertEqual(bbox, [0.1, 0.2, 0.5, 0.6])
 
         with tempfile.TemporaryDirectory() as td:
-            fake_store = SimpleNamespace(download_to_file=lambda _k, p: Path(p).write_bytes(b"mp4"))
+            fake_store = SimpleNamespace(download_to_file=lambda _k, p: (Path(p).write_bytes(b"mp4"), "a" * 64)[1])
             with patch("apps.api.services.qa_evidence.sample_video_segment_frames") as mock_samp:
                 mock_samp.side_effect = lambda *_a, **_k: [(Image.new("RGB", (32, 32)), 1500)]
                 imgs, evs, _meta = load_evidence_entries(
@@ -275,7 +275,7 @@ class TestCanonicalMultimodalFixes(unittest.TestCase):
         db = _make_sqlite_session()
         db.add(Workspace(id="w1", name="WS", quota_bytes=50))
         db.commit()
-        store = SimpleNamespace(presign_put=lambda k, _m: f"https://put/{k}")
+        store = SimpleNamespace(presign_put=lambda k, _m, content_length=None: f"https://put/{k}")
         cfg = Settings(database_url="sqlite:///:memory:", auth_jwt_secret="x" * 32)
         with self.assertRaises(HTTPException) as ctx_q:
             create_upload_intent(

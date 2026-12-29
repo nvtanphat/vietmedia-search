@@ -112,10 +112,10 @@ def _pack_evidence_entry(
 def _load_audio_asset_evidence(
     db: Session, asset: Asset, ver: AssetVersion, seg: Segment | None, start_idx: int, hit_meta: dict[str, Any] | None
 ) -> list[tuple[Any, EvidenceItem, dict[str, Any]]]:
-    texts = load_segment_multimodal_texts(db, seg)
+    ts_ms, end_ts_ms, _ = resolve_hit_or_seg_bounds(seg, hit_meta)
+    texts = load_segment_multimodal_texts(db, seg, start_ms=ts_ms, end_ms=end_ts_ms)
     if not (texts[1] or texts[2] or texts[0]):
         return []
-    ts_ms, end_ts_ms, _ = resolve_hit_or_seg_bounds(seg, hit_meta)
     ev, meta = _pack_evidence_entry(asset, ver, seg, f"ev_{start_idx}", "audio_chunk", ts_ms, end_ts_ms, None, texts)
     return [(None, ev, meta)]
 
@@ -131,7 +131,7 @@ def _load_video_asset_evidence(
     hit_meta: dict[str, Any] | None = None,
 ) -> list[tuple[Any, EvidenceItem, dict[str, Any]]]:
     start_ms, end_ms, bbox = resolve_hit_or_seg_bounds(seg, hit_meta)
-    texts = load_segment_multimodal_texts(db, seg)
+    texts = load_segment_multimodal_texts(db, seg, start_ms=start_ms, end_ms=end_ms)
     sampled = sample_video_segment_frames(local_path, start_ms, end_ms, num_frames=num_video_frames)
     m_type = "video_shot" if (seg is not None and seg.kind == "shot") else "video_keyframe"
     out = []
@@ -180,7 +180,9 @@ def _load_single_evidence_asset(
     if asset.kind == "audio":
         return _load_audio_asset_evidence(db, asset, ver, seg, start_idx, hit_meta)
     local_path = tmp_dir / f"ev_{start_idx}{Path(ver.blob_key).suffix or '.jpg'}"
-    store.download_to_file(ver.blob_key, local_path)
+    actual_sha = store.download_to_file(ver.blob_key, local_path)
+    if ver.sha256 and actual_sha and actual_sha != ver.sha256:
+        raise ValueError(f"blob_integrity_mismatch:expected={ver.sha256},got={actual_sha}")
     if asset.kind == "video":
         return _load_video_asset_evidence(db, asset, ver, seg, local_path, start_idx, num_video_frames, hit_meta)
     return _load_image_asset_evidence(db, asset, ver, seg, local_path, start_idx, hit_meta)

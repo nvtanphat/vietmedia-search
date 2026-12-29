@@ -229,9 +229,3 @@ def maybe_rerank_moments(
     if not ranked:
         raise MomentUnavailable("moment_reranker_unavailable")
     return ranked, True
-
-
-def clap_segment_ids(clap_hits: list[dict[str, Any]]) -> list[str] | None:
-    """Extract authorized segment IDs from CLAP hits for temporal modality fusion."""
-    ids = [str(h["payload"].get("segment_id")) for h in clap_hits if h.get("payload", {}).get("segment_id")]
-    return ids or None

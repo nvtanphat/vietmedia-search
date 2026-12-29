@@ -9,12 +9,11 @@ from typing import Any
 
 from sqlalchemy.orm import Session
 
-from apps.api.db import AssetVersion, Segment
+from apps.api.db import Segment
+from apps.api.services.qa_pipeline.candidate_media import load_visual_for_candidate
 from apps.api.services.qa_pipeline.media_loaders import (
-    crop_region_if_present,
     load_segment_multimodal_texts,
     resolve_hit_or_seg_bounds,
-    sample_video_segment_frames,
 )
 from apps.api.services.search_pipeline.provenance import resolve_segments
 from src.vietmedia.qa.adaptive_rag import assess_evidence_sufficiency, evaluate_claim_grounding
@@ -54,15 +53,22 @@ def _seg_attrs(seg: Segment | None, hit: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _pick_snippet_text(ocr_txt: str | None, asr_txt: str | None, raw_mod: str, snippet: str) -> tuple[str, str]:
+    low = raw_mod.lower()
+    ocr_fb = snippet if "ocr" in low else ""
+    asr_fb = snippet if ("asr" in low or "transcript" in low) else ""
+    return ocr_txt or ocr_fb, asr_txt or asr_fb
+
+
 def _resolve_modality_and_text(
     db: Session, seg: Segment | None, hit: dict[str, Any]
 ) -> tuple[str, str, str, tuple[str, ...]]:
-    ocr_txt, asr_txt, audio_labels = load_segment_multimodal_texts(db, seg)
-    snippet = str(hit.get("snippet") or "")
-    raw_kind = str(hit.get("kind") or "").lower()
-    raw_mod = str(hit.get("matched_modality") or "")
+    s_ms, e_ms = resolve_hit_or_seg_bounds(seg, hit)[:2] if seg else (hit.get("start_ms"), hit.get("end_ms"))
+    ocr_txt, asr_txt, audio_labels = load_segment_multimodal_texts(db, seg, start_ms=s_ms, end_ms=e_ms)
+    raw_kind, raw_mod = str(hit.get("kind") or "").lower(), str(hit.get("matched_modality") or "")
     mod = raw_kind if raw_kind in ("video", "audio") else (raw_mod or raw_kind or "image")
-    return mod, (ocr_txt or snippet), (asr_txt or ""), audio_labels
+    f_ocr, f_asr = _pick_snippet_text(ocr_txt, asr_txt, raw_mod, str(hit.get("snippet") or ""))
+    return mod, f_ocr, f_asr, audio_labels
 
 
 def _build_single_candidate(
@@ -106,38 +112,19 @@ def hydrate_candidate_evidence(
     return [c for c in built if c is not None]
 
 
-def _is_audio_candidate(ver: AssetVersion, modality: str) -> bool:
-    return (ver.mime or "").startswith("audio/") or modality.startswith("audio")
-
-
-def _is_video_candidate(ver: AssetVersion, modality: str) -> bool:
-    return (ver.mime or "").startswith("video/") or modality.startswith("video")
-
-
-def _load_visual_for_candidate(
-    db: Session, store: Any, cand: CandidateEvidence, tmp_dir: Path, max_frames: int
-) -> tuple[Any, tuple[Any, ...], tuple[int, ...]]:
-    if store is None or cand.asset_version_id is None:
-        return None, (), ()
-    ver = db.get(AssetVersion, cand.asset_version_id)
-    if ver is None or _is_audio_candidate(ver, cand.modality):
-        return None, (), ()
-    local_path = tmp_dir / f"{cand.evidence_id}{Path(ver.blob_key).suffix or '.jpg'}"
-    store.download_to_file(ver.blob_key, local_path)
-    if _is_video_candidate(ver, cand.modality):
-        sampled = sample_video_segment_frames(local_path, cand.start_ms, cand.end_ms, num_frames=max_frames)
-        return None, tuple(f for f, _ts in sampled), tuple(ts for _f, ts in sampled)
-    from PIL import Image
-
-    bbox_list = list(cand.bbox) if cand.bbox is not None else None
-    return crop_region_if_present(Image.open(local_path).convert("RGB"), bbox_list), (), ()
-
-
 def _to_reranker_candidate(
-    db: Session, store: Any, cand: CandidateEvidence, rank: int, tmp_dir: Path | None, max_frames: int
+    db: Session,
+    store: Any,
+    cand: CandidateEvidence,
+    rank: int,
+    tmp_dir: Path | None,
+    max_frames: int,
+    dl_cache: dict[str, Path] | None = None,
 ) -> RerankerCandidate:
     img, frames, frame_ts = (
-        _load_visual_for_candidate(db, store, cand, tmp_dir, max_frames) if tmp_dir is not None else (None, (), ())
+        load_visual_for_candidate(db, store, cand, tmp_dir, max_frames, dl_cache)
+        if tmp_dir is not None
+        else (None, (), ())
     )
     return RerankerCandidate(
         evidence_id=cand.evidence_id,
@@ -236,7 +223,10 @@ def rerank_and_select_hits(
     max_frames, w_rk, w_base = _rerank_policy_opts(runtime)
     with tempfile.TemporaryDirectory(prefix="vms_rk_") as td:
         tmp_dir = Path(td) if store is not None else None
-        rcands = [_to_reranker_candidate(db, store, c, i + 1, tmp_dir, max_frames) for i, c in enumerate(cands)]
+        dl_cache: dict[str, Path] = {}
+        rcands = [
+            _to_reranker_candidate(db, store, c, i + 1, tmp_dir, max_frames, dl_cache) for i, c in enumerate(cands)
+        ]
         ranked_rows, fb_reason, rk_meta = runtime.rerank_candidates(
             query_vi=plan.original_query, candidates=rcands, rerank_weight=w_rk, base_weight=w_base
         )

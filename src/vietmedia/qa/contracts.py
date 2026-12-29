@@ -15,7 +15,7 @@ from typing import Any
 
 from src.vietmedia.grounding import EvidenceItem, GroundingAudit, QAClaim, validate_claims
 
-from .grounding_context import build_multimodal_qa_context, select_grounded_citations
+from .grounding_context import build_multimodal_qa_context, has_numeric_conflict, select_grounded_citations
 
 VALID_QA_MODES = frozenset({"QA-S", "QA-C0", "QA-C1"})
 VALID_STATUSES = frozenset({"answered", "insufficient_evidence", "refused", "invalid_output", "generation_error"})
@@ -223,6 +223,18 @@ def _is_abstention_text(cleaned: str) -> bool:
     return low.startswith("không đủ bằng chứng") or low.startswith("không đủ thông tin")
 
 
+def _direct_numeric_conflict(
+    cleaned: str, question_vi: str, supplied_evidence: list[EvidenceItem], valid_ids: list[str]
+) -> bool:
+    id_set = set(valid_ids)
+    ev_texts = [
+        " ".join(p for p in (e.ocr_text or "", e.asr_text or "", " ".join(e.audio_events)) if p.strip())
+        for e in supplied_evidence
+        if e.evidence_id in id_set
+    ]
+    return bool(ev_texts) and has_numeric_conflict(cleaned, ev_texts, question_vi=question_vi)
+
+
 def wrap_direct_answer_as_grounded_response(
     answer_text: str,
     supplied_evidence: list[EvidenceItem],
@@ -234,7 +246,7 @@ def wrap_direct_answer_as_grounded_response(
     use_selective_citations: bool = False,
     allow_visual_fallback: bool = False,
 ) -> QAResponse:
-    """Option C: separate answer generation from structured response assembly."""
+    """Option C: separate answer generation from structured response assembly with numeric conflict check."""
     raw = str(answer_text or "")
     cleaned = raw.strip()
     if not cleaned or not supplied_evidence or _is_abstention_text(cleaned):
@@ -246,14 +258,16 @@ def wrap_direct_answer_as_grounded_response(
     )
     claim = QAClaim(text_vi=cleaned, evidence_ids=eids, kind="answer_level_source_scope", quote=None)
     audit = validate_claims([claim], supplied_evidence, annotated_relevant_sources=annotated_relevant_sources)
+    conflict = _direct_numeric_conflict(cleaned, question_vi, supplied_evidence, audit.valid_evidence_ids)
     return QAResponse(
-        status="answered",
+        status="invalid_output" if conflict else "answered",
         answer_vi=cleaned,
         qa_mode=qa_mode,
         claims=[claim],
         cited_evidence_ids=audit.valid_evidence_ids,
         invalid_evidence_ids=audit.invalid_evidence_ids,
         grounding_audit=audit,
+        validation_error="numeric_conflict_with_evidence" if conflict else None,
         raw_text=raw,
         latency_ms=latency_ms,
     )

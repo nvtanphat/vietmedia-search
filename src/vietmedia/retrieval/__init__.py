@@ -40,6 +40,7 @@ from .temporal import (
     temporal_iou,
     temporal_nms,
 )
+from .temporal_fusion import TemporalEvidenceSpan, normalize_branch_scores
 from .temporal_multiscale import (
     CANONICAL_MOMENT_CONFIG,
     DEFAULT_WINDOW_SCALES_MS,
@@ -48,7 +49,6 @@ from .temporal_multiscale import (
     compute_window_contrast,
     fuse_temporal_modalities,
     generate_multiscale_windows,
-    normalize_branch_scores,
     pool_window_scores,
     refine_proposal_boundaries,
     retrieve_multiscale_moments,
@@ -70,6 +70,7 @@ __all__ = [
     "RetrievalAdapterError",
     "VLRerankerConfig",
     "SiglipRetrievalEncoder",
+    "TemporalEvidenceSpan",
     "TemporalProposal",
     "VietnameseBM25Index",
     "aggregate_frame_embeddings",

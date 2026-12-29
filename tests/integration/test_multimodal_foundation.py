@@ -429,7 +429,7 @@ class TestV3Foundation(unittest.TestCase):
             ai_verify_adapter_files=False,
         )
         store = SimpleNamespace(
-            presign_put=lambda k, ct, ttl_s=None: f"https://minio/put/{k}",
+            presign_put=lambda k, ct, ttl_s=None, content_length=None: f"https://minio/put/{k}",
             presign_get=lambda k, ttl_s=None: f"https://minio/get/{k}",
             healthcheck=lambda: True,
         )

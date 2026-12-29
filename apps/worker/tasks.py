@@ -10,6 +10,7 @@ from apps.api.db import Asset, AssetVersion, Job, get_session_factory
 from apps.api.services.indexing import preprocess_and_index_asset
 from apps.api.services.jobs import (
     JobSupersededError,
+    LeaseHeartbeat,
     claim_job_atomic,
     complete_job_fenced,
     dispatch_outbox_batch,
@@ -87,18 +88,19 @@ def _execute_claimed_ingest(session: Any, settings: Any, job: Job, fence: int) -
         return {"status": "cancelled", "job_id": job.id}
     asset.status = "PREPROCESSING"
     session.commit()
-    result = preprocess_and_index_asset(
-        session,
-        ObjectStore(settings),
-        QdrantStore(settings),
-        _get_runtime(),
-        asset=asset,
-        version=version,
-        generation=job.generation,
-        settings=settings,
-        job_id=job.id,
-        fence_attempt=fence,
-    )
+    with LeaseHeartbeat(get_session_factory(), job.id, fence, settings.job_lease_seconds):
+        result = preprocess_and_index_asset(
+            session,
+            ObjectStore(settings),
+            QdrantStore(settings),
+            _get_runtime(),
+            asset=asset,
+            version=version,
+            generation=job.generation,
+            settings=settings,
+            job_id=job.id,
+            fence_attempt=fence,
+        )
     return {"status": "READY", "job_id": job.id, **result}
 
 

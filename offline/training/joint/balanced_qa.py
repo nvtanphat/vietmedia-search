@@ -21,8 +21,9 @@ def _img_set(rows: list[dict[str, Any]]) -> set[str]:
 def _collect_forbidden_imgs(forbidden_jsonls: list[Path]) -> set[str]:
     blocked: set[str] = set()
     for fp in forbidden_jsonls:
-        if fp.is_file():
-            blocked.update(_img_set(_load_jsonl(fp)))
+        if not fp.is_file():
+            raise FileNotFoundError(f"Missing forbidden split file for leakage check: {fp}")
+        blocked.update(_img_set(_load_jsonl(fp)))
     return blocked
 
 
@@ -34,7 +35,7 @@ def _partition_by_kind(
     other_m: list[dict[str, Any]] = []
     for r in rows:
         imgs = r.get("image_paths") or []
-        if set(imgs) & forbidden_imgs:
+        if not imgs or (set(imgs) & forbidden_imgs):
             continue
         if len(imgs) == 1:
             singles.append(r)

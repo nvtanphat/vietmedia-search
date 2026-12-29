@@ -69,10 +69,20 @@ class ObjectStore:
         except Exception:
             self.internal.create_bucket(Bucket=self.settings.s3_bucket)
 
-    def presign_put(self, key: str, content_type: str, ttl_s: int | None = None) -> str:
+    def presign_put(
+        self,
+        key: str,
+        content_type: str,
+        ttl_s: int | None = None,
+        *,
+        content_length: int | None = None,
+    ) -> str:
+        params: dict[str, Any] = {"Bucket": self.settings.s3_bucket, "Key": key, "ContentType": content_type}
+        if content_length is not None and content_length > 0:
+            params["ContentLength"] = int(content_length)
         url: str = self.public.generate_presigned_url(
             "put_object",
-            Params={"Bucket": self.settings.s3_bucket, "Key": key, "ContentType": content_type},
+            Params=params,
             ExpiresIn=ttl_s or self.settings.s3_presign_ttl_s,
         )
         return url

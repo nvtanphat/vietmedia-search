@@ -9,6 +9,36 @@ from src.vietmedia.grounding import EvidenceItem
 from src.vietmedia.retrieval.hybrid import tokenize_vi
 
 _SEG_SPLIT_RE = re.compile(r"[\n|;]+")
+_NUM_TOKEN_RE = re.compile(r"-?\d+(?:[.,]\d+)?")
+
+
+def _parse_numeric_tokens(text: str) -> set[float]:
+    vals: set[float] = set()
+    for raw in _NUM_TOKEN_RE.findall(str(text or "")):
+        norm = (
+            raw.replace(".", "").replace(",", ".")
+            if raw.count(".") >= 1 and raw.count(",") == 0 and len(raw.split(".")[-1]) == 3
+            else raw.replace(",", ".")
+        )
+        try:
+            vals.add(float(norm))
+        except ValueError:
+            continue
+    return vals
+
+
+def has_numeric_conflict(answer_vi: str, evidence_texts: list[str], *, question_vi: str = "") -> bool:
+    """Return True if answer asserts numbers contradicting numeric evidence (excluding question numbers)."""
+    ev_nums: set[float] = set()
+    for txt in evidence_texts:
+        ev_nums.update(_parse_numeric_tokens(txt))
+    if not ev_nums:
+        return False
+    q_nums = _parse_numeric_tokens(question_vi)
+    ans_nums = _parse_numeric_tokens(answer_vi) - q_nums
+    if not ans_nums:
+        return False
+    return any(all(abs(a - e) > 1e-6 for e in ev_nums) for a in ans_nums)
 
 
 def _norm_tokens(text: str) -> set[str]:
@@ -140,23 +170,43 @@ def _is_supported_by_item(ans_toks: set[str], item: EvidenceItem | None) -> bool
     return bool(blob_toks) and _token_overlap_ratio(ans_toks, blob_toks) > 0.0
 
 
-def _support_status_label(ref_valid: bool, supported_ids: list[str], has_text: bool) -> str:
+def _support_status_label(
+    ref_valid: bool, supported_ids: list[str], has_text: bool, numeric_conflict: bool = False
+) -> str:
+    if numeric_conflict:
+        return "numeric_mismatch"
     if supported_ids:
         return "lexical_supported"
     return "unverified_visual" if (ref_valid and not has_text) else "unsupported"
 
 
+def _cited_blobs(cited_ids: list[str], ev_by_id: dict[str, EvidenceItem]) -> list[str]:
+    return [_evidence_text_blob(ev_by_id[c]) for c in cited_ids if c in ev_by_id]
+
+
 def verify_citation_support(
-    answer_vi: str, cited_evidence_ids: list[str], supplied_evidence: list[EvidenceItem]
+    answer_vi: str,
+    cited_evidence_ids: list[str],
+    supplied_evidence: list[EvidenceItem],
+    *,
+    question_vi: str = "",
 ) -> dict[str, object]:
-    """Distinguish reference membership from lexical answer-to-evidence support."""
+    """Distinguish reference membership from lexical/numeric answer-to-evidence support."""
     ev_by_id = {e.evidence_id: e for e in supplied_evidence}
     ans_toks = _norm_tokens(answer_vi)
     ref_valid = bool(cited_evidence_ids) and all(cid in ev_by_id for cid in cited_evidence_ids)
-    supported_ids = [cid for cid in cited_evidence_ids if _is_supported_by_item(ans_toks, ev_by_id.get(cid))]
-    has_text = any(_evidence_text_blob(ev_by_id[c]) for c in cited_evidence_ids if c in ev_by_id)
-    status = _support_status_label(ref_valid, supported_ids, has_text)
-    return {"reference_valid": ref_valid, "supported_evidence_ids": supported_ids, "support_status": status}
+    blobs = _cited_blobs(cited_evidence_ids, ev_by_id)
+    conflict = ref_valid and has_numeric_conflict(answer_vi, blobs, question_vi=question_vi)
+    supported_ids = (
+        [] if conflict else [c for c in cited_evidence_ids if _is_supported_by_item(ans_toks, ev_by_id.get(c))]
+    )
+    status = _support_status_label(ref_valid, supported_ids, any(blobs), numeric_conflict=conflict)
+    return {
+        "reference_valid": ref_valid,
+        "supported_evidence_ids": supported_ids,
+        "support_status": status,
+        "numeric_conflict": conflict,
+    }
 
 
 def format_evidence_line(

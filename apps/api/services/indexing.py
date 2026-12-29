@@ -23,7 +23,8 @@ from apps.api.services.indexing_batch import (
     upsert_qdrant_batch_from_units,
 )
 from apps.api.services.indexing_pipeline.audio_units import build_standalone_audio_units
-from apps.api.services.indexing_pipeline.unit_builders import build_region_image_units, prepare_video_units
+from apps.api.services.indexing_pipeline.image_units import build_region_image_units
+from apps.api.services.indexing_pipeline.unit_builders import prepare_video_units
 from apps.api.services.indexing_store import commit_indexed_batch, upsert_segment
 from apps.api.services.jobs import (
     ACTIVE_JOB_STATES,
@@ -202,7 +203,7 @@ def index_prepared_segment_batch(
     if not units:
         raise ValueError("Cannot commit an empty segment batch")
     segments = _persist_segment_hierarchy(db, version.id, generation, units)
-    db.commit()
+    db.flush()
     pm = _run_batch_upsert_and_commit(
         db, qdrant, runtime, cfg, asset, version, units, segments, generation, indexing_mode, job_id, fence_attempt
     )

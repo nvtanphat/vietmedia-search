@@ -50,21 +50,7 @@ def _safe_detect_audio(media_path: Path) -> tuple[bool | None, str | None]:
         return None, str(exc)[:200]
 
 
-def extract_audio_wav_pcm(
-    media_path: Path,
-    out_wav: Path,
-    *,
-    sample_rate: int = 16000,
-    silence_rms_threshold: float = 0.002,
-) -> dict[str, Any]:
-    """Extract mono PCM16 WAV via FFmpeg at requested sample rate with explicit status checks."""
-    if not media_path.is_file():
-        return {"status": "decode_error", "error": f"file_not_found:{media_path}", "duration_ms": 0, "rms": 0.0}
-    has_audio, probe_err = _safe_detect_audio(media_path)
-    if probe_err is not None:
-        return {"status": "decode_error", "error": probe_err, "duration_ms": 0, "rms": 0.0}
-    if has_audio is False:
-        return {"status": "no_audio_stream", "duration_ms": 0, "rms": 0.0}
+def _run_ffmpeg_wav(media_path: Path, out_wav: Path, sample_rate: int, timeout_s: float) -> dict[str, Any] | None:
     ffmpeg = shutil.which("ffmpeg")
     if ffmpeg is None:
         return {"status": "decode_error", "error": "ffmpeg_not_found", "duration_ms": 0, "rms": 0.0}
@@ -82,13 +68,36 @@ def extract_audio_wav_pcm(
         "wav",
         str(out_wav),
     ]
-    proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=timeout_s)
+    except subprocess.TimeoutExpired:
+        return {"status": "decode_error", "error": f"ffmpeg_timeout:{timeout_s}s", "duration_ms": 0, "rms": 0.0}
     if proc.returncode != 0 or not out_wav.is_file():
         return {"status": "decode_error", "error": (proc.stderr or "ffmpeg_failed")[:200], "duration_ms": 0, "rms": 0.0}
+    return None
+
+
+def extract_audio_wav_pcm(
+    media_path: Path,
+    out_wav: Path,
+    *,
+    sample_rate: int = 16000,
+    silence_rms_threshold: float = 0.002,
+    timeout_s: float = 120.0,
+) -> dict[str, Any]:
+    """Extract mono PCM16 WAV via FFmpeg at requested sample rate with explicit status and timeout checks."""
+    if not media_path.is_file():
+        return {"status": "decode_error", "error": f"file_not_found:{media_path}", "duration_ms": 0, "rms": 0.0}
+    has_audio, probe_err = _safe_detect_audio(media_path)
+    if probe_err is not None:
+        return {"status": "decode_error", "error": probe_err, "duration_ms": 0, "rms": 0.0}
+    if has_audio is False:
+        return {"status": "no_audio_stream", "duration_ms": 0, "rms": 0.0}
+    if err := _run_ffmpeg_wav(media_path, out_wav, sample_rate, timeout_s):
+        return err
     rms, dur_ms = _read_wav_rms(out_wav)
-    if dur_ms <= 0 or rms < silence_rms_threshold:
-        return {"status": "silence", "wav_path": str(out_wav), "duration_ms": dur_ms, "rms": round(rms, 6)}
-    return {"status": "ok", "wav_path": str(out_wav), "duration_ms": dur_ms, "rms": round(rms, 6)}
+    status = "silence" if (dur_ms <= 0 or rms < silence_rms_threshold) else "ok"
+    return {"status": status, "wav_path": str(out_wav), "duration_ms": dur_ms, "rms": round(rms, 6)}
 
 
 def extract_audio_wav_16k(

@@ -186,6 +186,8 @@ def run_search_branches(
     gen: str,
     bm25_cap: int,
     dense_fn: Any,
+    *,
+    include_asr: bool = True,
 ) -> BranchOutput:
     """Run dense (Qdrant) and/or lexical (BM25) retrieval branches according to search mode."""
     dense: tuple[list[dict[str, Any]], bool, bool, str | None, np.ndarray | None] = ([], False, False, None, None)
@@ -202,5 +204,6 @@ def run_search_branches(
             top_k=sq.top_k,
             bm25_top_k_cfg=bm25_cap,
             lexical_only_ocr=sq.lexical_only_ocr,
+            include_asr=include_asr,
         )
     return BranchOutput(dense[0], dense[1], dense[2], dense[3], lex[0], lex[1], lex[2], lex[3], dense[4])

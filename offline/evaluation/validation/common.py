@@ -80,36 +80,59 @@ def _group_connected_components(items: list[dict[str, Any]]) -> dict[str, list[i
     return comps
 
 
+def _pick_split_bucket(seen: int, t_fit: int, t_cal: int, buckets: list[list[str]]) -> int:
+    if seen < t_fit or not buckets[0]:
+        return 0
+    if seen < t_cal or not buckets[1]:
+        return 1
+    return 2
+
+
+def _flatten_bucket(keys: list[str], comps: dict[str, list[int]]) -> list[int]:
+    return sorted(i for ck in keys for i in comps[ck])
+
+
 def build_connected_component_splits(
     items: list[dict[str, Any]], *, fractions: tuple[float, float, float] = (0.4, 0.3, 0.3), seed: int = 42
 ) -> tuple[list[int], list[int], list[int]]:
-    """Partition QA items into image-group-disjoint (fit, cal, eval) via connected components."""
+    """Partition QA items into strictly image-group-disjoint (fit, cal, eval) via connected components."""
     if not items:
         return [], [], []
     if abs(sum(fractions) - 1.0) > 1e-6:
         raise ValueError(f"fractions must sum to 1.0, got {fractions}")
     comps = _group_connected_components(items)
     comp_keys = sorted(comps.keys())
+    if len(comp_keys) < 3:
+        raise ValueError(f"insufficient_disjoint_groups_for_split:need>=3,got={len(comp_keys)}")
     random.Random(seed).shuffle(comp_keys)
-    t_fit = int(round(fractions[0] * len(items)))
-    t_cal = int(round((fractions[0] + fractions[1]) * len(items)))
-    fit_idx, cal_idx, eval_idx, seen = [], [], [], 0
+    t_fit, t_cal = int(round(fractions[0] * len(items))), int(round((fractions[0] + fractions[1]) * len(items)))
+    buckets: list[list[str]] = [[], [], []]
+    seen = 0
     for ck in comp_keys:
-        grp = comps[ck]
-        target = fit_idx if (seen < t_fit or not fit_idx) else (cal_idx if (seen < t_cal or not cal_idx) else eval_idx)
-        target.extend(grp)
-        seen += len(grp)
-    if not eval_idx and len(cal_idx) > 1:
-        eval_idx.append(cal_idx.pop())
-    return sorted(fit_idx), sorted(cal_idx), sorted(eval_idx)
+        buckets[_pick_split_bucket(seen, t_fit, t_cal, buckets)].append(ck)
+        seen += len(comps[ck])
+    if not buckets[2]:
+        buckets[2].append(buckets[1 if len(buckets[1]) > 1 else 0].pop())
+    return _flatten_bucket(buckets[0], comps), _flatten_bucket(buckets[1], comps), _flatten_bucket(buckets[2], comps)
 
 
 def compute_paired_bootstrap_ci(
     cand: list[float], base: list[float], *, n_boot: int = 2000, seed: int = 42, alpha: float = 0.05
 ) -> dict[str, Any]:
     """Paired bootstrap mean delta (cand - base) with 95% confidence interval and W/L/T."""
-    if len(cand) != len(base) or not cand:
-        return {"n": 0, "mean_delta": 0.0, "ci_low": 0.0, "ci_high": 0.0, "wins": 0, "losses": 0, "ties": 0}
+    if len(cand) != len(base):
+        raise ValueError(f"paired_bootstrap_length_mismatch:cand={len(cand)}!=base={len(base)}")
+    if not cand:
+        return {
+            "n": 0,
+            "status": "NOT_EVALUATED",
+            "mean_delta": 0.0,
+            "ci_low": 0.0,
+            "ci_high": 0.0,
+            "wins": 0,
+            "losses": 0,
+            "ties": 0,
+        }
     rng, n = random.Random(seed), len(cand)
     deltas = [float(c) - float(b) for c, b in zip(cand, base, strict=True)]
     boots = sorted(sum(deltas[rng.randrange(n)] for _ in range(n)) / n for _ in range(n_boot))

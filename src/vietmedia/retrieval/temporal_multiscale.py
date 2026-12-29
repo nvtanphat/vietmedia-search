@@ -9,11 +9,11 @@ import numpy as np
 
 from src.vietmedia.retrieval.temporal import TemporalProposal, temporal_iou
 from src.vietmedia.retrieval.temporal_fusion import (
+    TemporalEvidenceSpan,
     center_frame_embeddings,
     compute_oracle_proposal_recall,
     compute_window_contrast,
     fuse_temporal_modalities,
-    normalize_branch_scores,
     smooth_temporal_scores,
 )
 
@@ -35,7 +35,7 @@ class MomentConfig:
 DEFAULT_WINDOW_SCALES_MS: tuple[int, ...] = (2000, 4000, 8000, 16000)
 CANONICAL_MOMENT_CONFIG = MomentConfig()
 
-__all__ = ["CANONICAL_MOMENT_CONFIG", "DEFAULT_WINDOW_SCALES_MS", "MomentConfig", "center_frame_embeddings", "compute_oracle_proposal_recall", "compute_window_contrast", "fuse_temporal_modalities", "generate_multiscale_windows", "normalize_branch_scores", "pool_window_scores", "refine_proposal_boundaries", "retrieve_multiscale_moments", "smooth_temporal_scores", "soft_temporal_nms"]  # fmt: skip
+__all__ = ["CANONICAL_MOMENT_CONFIG", "DEFAULT_WINDOW_SCALES_MS", "MomentConfig", "TemporalEvidenceSpan", "center_frame_embeddings", "compute_oracle_proposal_recall", "compute_window_contrast", "fuse_temporal_modalities", "generate_multiscale_windows", "pool_window_scores", "refine_proposal_boundaries", "retrieve_multiscale_moments", "smooth_temporal_scores", "soft_temporal_nms"]  # fmt: skip
 
 
 def pool_window_scores(scores: np.ndarray | list[float], *, method: str = "top_m", top_m: int = 2) -> float:
@@ -241,6 +241,9 @@ def _run_v2_refinement(
         ocr_ranked_ids=opts.get("ocr_ranked_ids"),  # type: ignore[arg-type]
         asr_ranked_ids=opts.get("asr_ranked_ids"),  # type: ignore[arg-type]
         clap_ranked_ids=opts.get("clap_ranked_ids"),  # type: ignore[arg-type]
+        ocr_spans=opts.get("ocr_spans"),  # type: ignore[arg-type]
+        asr_spans=opts.get("asr_spans"),  # type: ignore[arg-type]
+        clap_spans=opts.get("clap_spans"),  # type: ignore[arg-type]
         branch_weights=opts.get("branch_weights"),  # type: ignore[arg-type]
         top_k=len(raw_props),
     )

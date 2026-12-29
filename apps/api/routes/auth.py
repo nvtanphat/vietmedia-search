@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException, status
+import time
+from collections import defaultdict, deque
+from threading import Lock
+
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -25,6 +29,21 @@ from apps.api.services.auth import (
 )
 
 router = APIRouter(prefix="/v1/auth", tags=["auth"])
+_LOGIN_LOCK = Lock()
+_LOGIN_ATTEMPTS: dict[str, deque[float]] = defaultdict(deque)
+_LOGIN_WINDOW_S = 60.0
+_LOGIN_MAX_ATTEMPTS = 15
+
+
+def _check_login_rate_limit(key: str) -> None:
+    now = time.monotonic()
+    with _LOGIN_LOCK:
+        bucket = _LOGIN_ATTEMPTS[key]
+        while bucket and now - bucket[0] > _LOGIN_WINDOW_S:
+            bucket.popleft()
+        if len(bucket) >= _LOGIN_MAX_ATTEMPTS:
+            raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail="too_many_login_attempts")
+        bucket.append(now)
 
 
 @router.post("/register", response_model=AuthTokenResponse, status_code=status.HTTP_201_CREATED)
@@ -68,12 +87,15 @@ def register(
 @router.post("/login", response_model=AuthTokenResponse)
 def login(
     body: AuthLoginRequest,
+    request: Request,
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_settings),
 ) -> AuthTokenResponse:
     if not settings.auth_jwt_secret:
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="auth_secret_not_configured")
     email = body.email.strip().lower()
+    client_ip = request.client.host if request.client else "unknown"
+    _check_login_rate_limit(f"{client_ip}:{email}")
     user = db.scalar(select(User).where(User.email == email))
     if user is None or not verify_password(body.password, user.password_hash):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="invalid_credentials")

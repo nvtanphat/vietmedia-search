@@ -13,7 +13,7 @@ from apps.api.services.indexing_batch import PreparedSegmentUnit
 from apps.api.services.indexing_pipeline.audio_units import attach_audio_artifacts_to_root, build_audio_track_units
 from apps.api.services.indexing_store import sha256_bytes
 from apps.api.storage import ObjectStore, QdrantStore, build_object_key
-from src.vietmedia.perception import generate_multiscale_regions, iter_selected_keyframes, plan_video_hierarchy
+from src.vietmedia.perception import iter_selected_keyframes, plan_video_hierarchy
 from src.vietmedia.retrieval import aggregate_frame_embeddings, sample_uniform_frames_with_timestamps
 
 EMBED_IMAGE_BATCH_SIZE = 12
@@ -87,6 +87,14 @@ def _mid_key_by_shot(kf_meta: list[Any]) -> dict[str, str]:
     return {sk: ks[len(ks) // 2] for sk, ks in grouped.items()}
 
 
+def _save_ocr_path(img: Any, tmp_dir: Path | None, tag: str) -> Path | None:
+    if tmp_dir is None:
+        return None
+    p = tmp_dir / f"ocr_{tag}.jpg"
+    img.convert("RGB").save(p, format="JPEG", quality=85)
+    return p
+
+
 def _stream_keyframe_batches(
     runtime: Any, raw_path: Path, asset_id: str, hier: Any, thumb_key: str, final_dur: int, pub: dict[str, Any]
 ) -> tuple[list[PreparedSegmentUnit], dict[str, list[np.ndarray]], dict[str, str]]:
@@ -100,20 +108,24 @@ def _stream_keyframe_batches(
         vecs = encode_images_batched(runtime, [kf.image for kf in batch])
         thumbs = _upload_keyframe_thumbs(batch, asset_id, pub)
         for idx, kf in enumerate(batch):
-            v = np.asarray(vecs[idx], dtype=np.float32)
-            tkey = thumbs.get(kf.unit_key, thumb_key)
+            v, tkey = np.asarray(vecs[idx], dtype=np.float32), thumbs.get(kf.unit_key, thumb_key)
             shot_vecs.setdefault(kf.shot_unit_key, []).append(v)
             if mid_keys.get(kf.shot_unit_key) == kf.unit_key:
                 shot_thumbs[kf.shot_unit_key] = tkey
+            ocr_p = _save_ocr_path(kf.image, pub.get("tmp_dir"), kf.unit_key)
             kf_units.append(
                 PreparedSegmentUnit(
-                    unit_key=kf.unit_key,
-                    kind="keyframe",
-                    start_ms=kf.timestamp_ms,
-                    end_ms=end_map[kf.unit_key],
-                    parent_unit_key=kf.shot_unit_key,
-                    thumbnail_key=tkey,
-                    vectors={QdrantStore.VECTOR_NAME_VISUAL: v},
+                    kf.unit_key,
+                    "keyframe",
+                    kf.timestamp_ms,
+                    end_map[kf.unit_key],
+                    None,
+                    kf.shot_unit_key,
+                    tkey,
+                    None,
+                    {QdrantStore.VECTOR_NAME_VISUAL: v},
+                    [],
+                    ocr_p,
                 )
             )
     return kf_units, shot_vecs, shot_thumbs
@@ -167,13 +179,17 @@ def build_hierarchical_video_units(
         runtime, raw_path, asset_id, hier, thumb_key, final_dur, pub
     )
     root = PreparedSegmentUnit(
-        unit_key="global",
-        kind="clip",
-        start_ms=0,
-        end_ms=final_dur,
-        thumbnail_key=thumb_key,
-        metadata={"frame_pts_ms": global_pts, **_coverage_metadata(hier)},
-        vectors={QdrantStore.VECTOR_NAME_VISUAL: global_vec},
+        "global",
+        "clip",
+        0,
+        final_dur,
+        None,
+        None,
+        thumb_key,
+        {"frame_pts_ms": global_pts, **_coverage_metadata(hier)},
+        {QdrantStore.VECTOR_NAME_VISUAL: global_vec},
+        [],
+        pub.get("ocr_source_path"),
     )
     shots = _shot_units_from_vecs(hier.shots, shot_vecs, shot_thumbs, thumb_key, global_vec)
     return [root, *shots, *kf_units]
@@ -212,30 +228,28 @@ def _video_visual_units(
 ) -> list[PreparedSegmentUnit]:
     thumb_key, thumb_path, vec, pts_ms = _encode_global_video_thumb(store, runtime, asset, version, raw_path, tmp_dir)
     if hierarchical_enabled:
-        return build_hierarchical_video_units(
-            runtime,
-            asset.id,
-            raw_path,
-            thumb_key,
-            vec,
-            pts_ms,
-            dur_ms,
+        kw = dict(
             store=store,
             workspace_id=asset.workspace_id,
             version_sha256=version.sha256,
             tmp_dir=tmp_dir,
+            ocr_source_path=thumb_path,
         )
+        return build_hierarchical_video_units(runtime, asset.id, raw_path, thumb_key, vec, pts_ms, dur_ms, **kw)
     end_ms = max(1, dur_ms or (pts_ms[-1] + 1000 if pts_ms else 1000))
     return [
         PreparedSegmentUnit(
-            unit_key="global",
-            kind="clip",
-            start_ms=0,
-            end_ms=end_ms,
-            thumbnail_key=thumb_key,
-            metadata={"frame_pts_ms": pts_ms},
-            vectors={QdrantStore.VECTOR_NAME_VISUAL: vec},
-            ocr_source_path=thumb_path,
+            "global",
+            "clip",
+            0,
+            end_ms,
+            None,
+            None,
+            thumb_key,
+            {"frame_pts_ms": pts_ms},
+            {QdrantStore.VECTOR_NAME_VISUAL: vec},
+            [],
+            thumb_path,
         )
     ]
 
@@ -269,32 +283,3 @@ def prepare_video_units(
         parent_unit_key="global",
     )
     return attach_audio_artifacts_to_root(units, aud_units, aud_arts, aud_meta), aud_meta
-
-
-def build_region_image_units(runtime: Any, version: AssetVersion, raw_path: Path) -> list[PreparedSegmentUnit]:
-    """Batch-encode whole image plus overlapping multi-scale regions in bounded <= 12 batches."""
-    from PIL import Image
-
-    pil_img = Image.open(raw_path).convert("RGB")
-    regions = generate_multiscale_regions(pil_img)
-    vecs = encode_images_batched(runtime, [pil_img, *[r.image for r in regions]])
-    root = PreparedSegmentUnit(
-        unit_key="global",
-        kind="image",
-        thumbnail_key=version.blob_key,
-        vectors={QdrantStore.VECTOR_NAME_VISUAL: np.asarray(vecs[0], dtype=np.float32)},
-        ocr_source_path=raw_path,
-    )
-    children = [
-        PreparedSegmentUnit(
-            unit_key=reg.unit_key,
-            kind="image_region",
-            bbox=list(reg.bbox_norm),
-            parent_unit_key="global",
-            thumbnail_key=version.blob_key,
-            metadata={"scale_label": reg.scale_label},
-            vectors={QdrantStore.VECTOR_NAME_VISUAL: np.asarray(vecs[idx], dtype=np.float32)},
-        )
-        for idx, reg in enumerate(regions, start=1)
-    ]
-    return [root, *children]

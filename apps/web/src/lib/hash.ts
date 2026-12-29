@@ -1,9 +1,22 @@
+import { StreamingSha256 } from "./sha256-stream";
+
+const STREAM_THRESHOLD_BYTES = 8 * 1024 * 1024;
+const STREAM_CHUNK_BYTES = 4 * 1024 * 1024;
+
 export async function sha256Hex(file: File): Promise<string> {
-  const buf = await file.arrayBuffer();
-  const digest = await crypto.subtle.digest("SHA-256", buf);
-  return Array.from(new Uint8Array(digest))
-    .map((b) => b.toString(16).padStart(2, "0"))
-    .join("");
+  if (file.size <= STREAM_THRESHOLD_BYTES) {
+    const buf = await file.arrayBuffer();
+    const digest = await crypto.subtle.digest("SHA-256", buf);
+    return Array.from(new Uint8Array(digest))
+      .map((b) => b.toString(16).padStart(2, "0"))
+      .join("");
+  }
+  const hasher = new StreamingSha256();
+  for (let off = 0; off < file.size; off += STREAM_CHUNK_BYTES) {
+    const chunk = await file.slice(off, off + STREAM_CHUNK_BYTES).arrayBuffer();
+    hasher.update(new Uint8Array(chunk));
+  }
+  return hasher.digestHex();
 }
 
 export function formatBytes(bytes: number): string {

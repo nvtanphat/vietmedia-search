@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
+from threading import Event, Thread
 
 from sqlalchemy import or_, select, update
 from sqlalchemy.orm import Session
@@ -18,6 +20,7 @@ from apps.api.services.job_ops import (
 __all__ = [
     "ACTIVE_JOB_STATES",
     "JobSupersededError",
+    "LeaseHeartbeat",
     "assert_job_fence_and_asset_live",
     "cancel_active_asset_jobs",
     "claim_job_atomic",
@@ -27,6 +30,7 @@ __all__ = [
     "make_owner_token",
     "purge_asset_data",
     "recover_expired_job_leases",
+    "renew_job_lease",
 ]
 
 
@@ -66,6 +70,55 @@ def claim_job_atomic(db: Session, job_id: str, *, lease_seconds: int, now: datet
     claimed_attempt = db.execute(stmt.execution_options(synchronize_session=False)).scalar_one_or_none()
     db.commit()
     return int(claimed_attempt) if claimed_attempt is not None else None
+
+
+def renew_job_lease(
+    db: Session, job_id: str, *, fence_attempt: int, lease_seconds: int, now: datetime | None = None
+) -> bool:
+    """Extend lease_until only while this worker still owns the active fencing token."""
+    ts = now or datetime.now(UTC)
+    res = db.execute(
+        update(Job)
+        .where(Job.id == job_id, Job.attempt == fence_attempt, Job.state.in_(ACTIVE_JOB_STATES))
+        .values(lease_until=ts + timedelta(seconds=lease_seconds), updated_at=ts)
+        .execution_options(synchronize_session=False)
+    )
+    db.commit()
+    return (res.rowcount or 0) == 1
+
+
+class LeaseHeartbeat:
+    """Background daemon renewing a claimed job's lease until ingestion exits."""
+
+    def __init__(self, session_factory: Callable[[], Session], job_id: str, fence_attempt: int, lease_seconds: int):
+        self._factory = session_factory
+        self._job_id = job_id
+        self._fence = fence_attempt
+        self._lease_s = max(30, int(lease_seconds))
+        self._interval_s = max(10.0, self._lease_s / 3.0)
+        self._stop = Event()
+        self._thread: Thread | None = None
+
+    def _run(self) -> None:
+        while not self._stop.wait(self._interval_s):
+            sess = self._factory()
+            try:
+                if not renew_job_lease(sess, self._job_id, fence_attempt=self._fence, lease_seconds=self._lease_s):
+                    return
+            except Exception:
+                sess.rollback()
+            finally:
+                sess.close()
+
+    def __enter__(self) -> LeaseHeartbeat:
+        self._thread = Thread(target=self._run, name=f"vms-lease-{self._job_id[:8]}", daemon=True)
+        self._thread.start()
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join(timeout=2.0)
 
 
 def complete_job_fenced(

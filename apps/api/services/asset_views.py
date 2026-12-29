@@ -39,7 +39,9 @@ def build_intent_response(
     store: ObjectStore, settings: Settings, asset: Asset, ver: AssetVersion, *, replay: bool
 ) -> dict[str, Any]:
     """Never reissue a writable PUT URL once an asset leaves UPLOADING."""
-    upload_url = store.presign_put(ver.blob_key, ver.mime) if asset.status == "UPLOADING" else ""
+    upload_url = (
+        store.presign_put(ver.blob_key, ver.mime, content_length=int(ver.bytes)) if asset.status == "UPLOADING" else ""
+    )
     return {
         "asset_id": asset.id,
         "asset_version_id": ver.id,

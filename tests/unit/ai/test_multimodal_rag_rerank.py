@@ -184,7 +184,7 @@ class TestV32VLRerankerAndConfigs(unittest.TestCase):
         from sqlalchemy.orm import sessionmaker
 
         from apps.api.db import Asset, AssetVersion, Base
-        from apps.api.services.qa_pipeline.rag_orchestrator import _load_visual_for_candidate
+        from apps.api.services.qa_pipeline.candidate_media import load_visual_for_candidate
 
         class _CopyStore:
             def __init__(self, src: Path) -> None:
@@ -192,7 +192,7 @@ class TestV32VLRerankerAndConfigs(unittest.TestCase):
 
             def download_to_file(self, _key: str, dst: Path) -> str:
                 dst.write_bytes(self.src.read_bytes())
-                return "ok"
+                return "b" * 64
 
         eng = create_engine("sqlite://")
         Base.metadata.create_all(eng)
@@ -215,7 +215,7 @@ class TestV32VLRerankerAndConfigs(unittest.TestCase):
                     cand = CandidateEvidence(
                         "c0", a.id, asset_version_id=v.id, modality="visual_vi", start_ms=0, end_ms=3000
                     )
-                    img, frames, fts = _load_visual_for_candidate(db, _CopyStore(vp), cand, Path(td), max_frames=4)
+                    img, frames, fts = load_visual_for_candidate(db, _CopyStore(vp), cand, Path(td), max_frames=4)
                     self.assertIsNone(img)
                     self.assertTrue(len(frames) >= 1 and len(frames) == len(fts))
         finally:

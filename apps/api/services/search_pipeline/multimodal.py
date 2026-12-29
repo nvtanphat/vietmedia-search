@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import numpy as np
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from apps.api.db import Artifact, Asset, Segment
@@ -23,6 +24,7 @@ from apps.api.storage import ObjectStore, QdrantStore
 from src.vietmedia.perception.audio_clap import CLAP_EMBEDDING_DIM, translate_acoustic_query_vi_to_en
 from src.vietmedia.retrieval import (
     CANONICAL_MOMENT_CONFIG,
+    TemporalEvidenceSpan,
     TemporalProposal,
     VietnameseBM25Index,
     retrieve_multiscale_moments,
@@ -104,18 +106,67 @@ def run_asr_lexical_branch(
     return ranked, seg_to_asset, meta
 
 
-def _candidate_video_ids(dense_hits: list[dict[str, Any]], cap: int = MAX_CANDIDATE_VIDEOS) -> list[str]:
+def _add_video_id(aid: str, seen: set[str], ordered: list[str], cap: int) -> None:
+    if aid and aid not in seen and len(ordered) < cap:
+        seen.add(aid)
+        ordered.append(aid)
+
+
+def _candidate_video_ids(
+    dense_hits: list[dict[str, Any]],
+    clap_hits: list[dict[str, Any]] | None = None,
+    aux_asset_ids: list[str] | None = None,
+    cap: int = MAX_CANDIDATE_VIDEOS,
+) -> list[str]:
     ordered: list[str] = []
     seen: set[str] = set()
-    for h in dense_hits:
+    for h in (*dense_hits, *(clap_hits or ())):
         pl = h.get("payload") or {}
-        aid = str(pl.get("asset_id") or "")
-        if pl.get("kind") == "video" and aid and aid not in seen:
-            ordered.append(aid)
-            seen.add(aid)
-            if len(ordered) >= cap:
-                break
+        if pl.get("kind") == "video":
+            _add_video_id(str(pl.get("asset_id") or ""), seen, ordered, cap)
+    for aid in aux_asset_ids or ():
+        _add_video_id(aid, seen, ordered, cap)
     return ordered
+
+
+def _spans_for_video(
+    db: Session, video_id: str, ranked: list[tuple[str, float]] | None, modality: str
+) -> list[TemporalEvidenceSpan]:
+    if not ranked:
+        return []
+    score_map = {sid: float(sc) for sid, sc in ranked if sid}
+    rows = db.execute(select(Segment.id, Segment.start_ms, Segment.end_ms).where(Segment.id.in_(score_map))).all()
+    return [
+        TemporalEvidenceSpan(sid, int(s), max(int(s) + 1, int(e)), score_map[sid], modality, video_id)
+        for sid, s, e in rows
+        if s is not None and e is not None
+    ]
+
+
+def _clap_spans_for_video(clap_hits: list[dict[str, Any]] | None, video_id: str) -> list[TemporalEvidenceSpan]:
+    out: list[TemporalEvidenceSpan] = []
+    for h in clap_hits or ():
+        pl = h.get("payload") or {}
+        if str(pl.get("asset_id") or "") != video_id:
+            continue
+        s, e, sid = pl.get("start_ms"), pl.get("end_ms"), str(pl.get("segment_id") or "")
+        if sid and s is not None and e is not None:
+            out.append(TemporalEvidenceSpan(sid, int(s), max(int(s) + 1, int(e)), float(h["score"]), "clap", video_id))
+    return out
+
+
+def _video_aux_spans(
+    db: Session,
+    video_id: str,
+    ocr_ranked: list[tuple[str, float]] | None,
+    asr_ranked: list[tuple[str, float]] | None,
+    clap_hits: list[dict[str, Any]] | None,
+) -> tuple[list[TemporalEvidenceSpan], list[TemporalEvidenceSpan], list[TemporalEvidenceSpan]]:
+    return (
+        _spans_for_video(db, video_id, ocr_ranked, "ocr"),
+        _spans_for_video(db, video_id, asr_ranked, "asr"),
+        _clap_spans_for_video(clap_hits, video_id),
+    )
 
 
 @dataclass
@@ -127,7 +178,7 @@ class MomentResult:
 
 def _moments_for_video(
     video: VideoTimeline,
-    aux: tuple[list[str] | None, list[str] | None, list[str] | None],
+    aux_spans: tuple[list[TemporalEvidenceSpan], list[TemporalEvidenceSpan], list[TemporalEvidenceSpan]],
     per_video_k: int,
     rk_ctx: tuple[ObjectStore | None, Any, str, bool],
     result: MomentResult,
@@ -146,9 +197,9 @@ def _moments_for_video(
         pool_method=cfg.pool_method,
         contrast_beta=cfg.contrast_beta,
         smooth_kernel=cfg.smooth_kernel,
-        ocr_ranked_ids=aux[0],
-        asr_ranked_ids=aux[1],
-        clap_ranked_ids=aux[2],
+        ocr_spans=aux_spans[0] or None,
+        asr_spans=aux_spans[1] or None,
+        clap_spans=aux_spans[2] or None,
     )
     reranked = False
     if rk_ctx[3]:
@@ -157,7 +208,6 @@ def _moments_for_video(
             props, reranked = maybe_rerank_moments(rk_ctx[0], rk_ctx[1], rk_ctx[2], video, props)
         finally:
             result.rerank_ms += (time.perf_counter() - started) * 1000
-    # Refinement can map different windows to the same evidence interval.
     unique: dict[tuple[int, int], TemporalProposal] = {}
     for proposal in props:
         unique.setdefault((proposal.start_ms, proposal.end_ms), proposal)
@@ -172,24 +222,26 @@ def localize_video_moments(
     qdrant: QdrantStore | None = None,
     workspace_id: str | None = None,
     query_vector: np.ndarray | None = None,
-    ocr_ranked_ids: list[str] | None = None,
-    asr_ranked_ids: list[str] | None = None,
-    clap_ranked_ids: list[str] | None = None,
+    ocr_ranked: list[tuple[str, float]] | None = None,
+    asr_ranked: list[tuple[str, float]] | None = None,
+    clap_hits: list[dict[str, Any]] | None = None,
+    aux_video_ids: list[str] | None = None,
     top_k: int = 5,
     store: ObjectStore | None = None,
     runtime: Any = None,
     query_vi: str = "",
     rerank_moments: bool = False,
 ) -> MomentResult:
-    """Only complete, version-pinned timelines participate in the global ranking."""
-    aux, rk_ctx = (ocr_ranked_ids, asr_ranked_ids, clap_ranked_ids), (store, runtime, query_vi, rerank_moments)
+    """Only complete, version-pinned timelines participate; audio/OCR video hits are included."""
+    rk_ctx = (store, runtime, query_vi, rerank_moments)
     result = MomentResult()
-    for aid in _candidate_video_ids(dense_hits):
+    for aid in _candidate_video_ids(dense_hits, clap_hits, aux_video_ids):
         try:
             video = fetch_candidate_video_frames(
                 db, qdrant, workspace_id=workspace_id, generation=generation, asset_id=aid, query_vector=query_vector
             )
-            result.moments.extend(_moments_for_video(video, aux, min(3, top_k), rk_ctx, result))
+            aux_spans = _video_aux_spans(db, aid, ocr_ranked, asr_ranked, clap_hits)
+            result.moments.extend(_moments_for_video(video, aux_spans, min(3, top_k), rk_ctx, result))
         except MomentUnavailable as exc:
             result.reason = result.reason or str(exc)
     result.moments.sort(key=lambda m: -float(m["score"]))

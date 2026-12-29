@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from src.vietmedia.qa.context_selector import CandidateEvidence, SelectionResult
+from src.vietmedia.qa.grounding_context import has_numeric_conflict
 from src.vietmedia.qa.query_planner import QueryPlan
 from src.vietmedia.retrieval.hybrid import tokenize_vi
 
@@ -91,11 +92,16 @@ def _check_temporal_overlap(cited_evs: list[CandidateEvidence], target: tuple[in
     return any(c.start_ms is not None and c.start_ms <= t1 and (c.end_ms or c.start_ms) >= t0 for c in cited_evs)
 
 
+def _claim_supported_by_ev(cl: str, c: CandidateEvidence) -> bool:
+    txt = c.combined_text()
+    return _has_token_support(cl, txt) and not has_numeric_conflict(cl, [txt])
+
+
 def _partition_claims(claims: list[str], cited_evs: list[CandidateEvidence]) -> tuple[list[str], list[str]]:
     supported: list[str] = []
     unsupported: list[str] = []
     for cl in claims:
-        target = supported if any(_has_token_support(cl, c.combined_text()) for c in cited_evs) else unsupported
+        target = supported if any(_claim_supported_by_ev(cl, c) for c in cited_evs) else unsupported
         target.append(cl)
     return supported, unsupported
 
@@ -114,7 +120,7 @@ def evaluate_claim_grounding(
     claims = _split_claims(answer_vi)
     if not cited_evs or not claims:
         return ClaimGroundingReport(id_valid, 0.0, 0.0, 0.0, "unannotated_not_evaluated", None, tuple(claims))
-    relevant = sum(1 for c in cited_evs if any(_has_token_support(cl, c.combined_text()) for cl in claims))
+    relevant = sum(1 for c in cited_evs if any(_claim_supported_by_ev(cl, c) for cl in claims))
     supported, unsupported = _partition_claims(claims, cited_evs)
     return ClaimGroundingReport(
         citation_id_valid=id_valid,
