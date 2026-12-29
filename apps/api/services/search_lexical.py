@@ -18,6 +18,7 @@ from src.vietmedia.retrieval.fusion import resolve_branch_weights
 LEXICAL_MODALITIES = ("ocr", "asr", "transcript", "caption")
 LEXICAL_MODALITIES_NO_ASR = ("ocr", "caption")
 VALID_TARGET_KINDS = ("image", "video", "audio")
+_SCORE_TYPES = {"ocr_bm25": "bm25", "asr_bm25": "bm25", "audio_clap": "clap_cosine", "visual_vi": "siglip_cosine"}
 _BM25_CACHE_MAX = 16
 _BM25_CACHE: OrderedDict[tuple[Any, ...], Any] = OrderedDict()
 
@@ -121,11 +122,13 @@ def run_lexical_branch(
     if not doc_ids:
         return [], s2a, meta, sources
     ck = (workspace_id, generation, target_kind, lexical_only_ocr, include_asr, corpus_sig(doc_ids, texts))
-    if lexical_only_ocr:
-        idx = cached_bm25_index(ck, lambda: build_ocr_bm25_index(dict(zip(doc_ids, texts, strict=True))))
-        return idx.search(query_vi, top_k=min(100, max(bm25_top_k_cfg, top_k))), s2a, meta, sources
-    idx = cached_bm25_index(ck, lambda: VietnameseBM25Index(doc_ids, texts))
-    return idx.search(query_vi, top_k=min(100, max(bm25_top_k_cfg, top_k * 5))), s2a, meta, sources
+    limit = min(100, max(bm25_top_k_cfg, top_k * 5))
+    build = (
+        (lambda: build_ocr_bm25_index(dict(zip(doc_ids, texts, strict=True))))
+        if lexical_only_ocr
+        else (lambda: VietnameseBM25Index(doc_ids, texts))
+    )
+    return cached_bm25_index(ck, build).search(query_vi, top_k=limit), s2a, meta, sources
 
 
 def _collapse_ranked_to_assets(
@@ -170,21 +173,29 @@ def _branch_tag_and_snippet(
 def _collect_provenance(
     matched: list[str],
     aid: str,
-    branch_best: dict[str, dict[str, str]],
-    rank_maps: dict[str, dict[str, int]],
+    b_best: dict[str, dict[str, str]],
+    ranks: dict[str, dict[str, int]],
     lex_meta: dict[str, dict[str, str]],
-) -> tuple[str, str, list[dict[str, Any]]]:
+) -> tuple[str, str, str, list[dict[str, Any]]]:
     tags: list[str] = []
-    snippet = ""
+    snippet, snip_src = "", ""
     contrib: list[dict[str, Any]] = []
-    for branch in matched:
-        tag, snip = _branch_tag_and_snippet(branch, aid, branch_best, lex_meta)
-        snippet = snippet or snip
+    for br in matched:
+        tag, snip = _branch_tag_and_snippet(br, aid, b_best, lex_meta)
+        if not snippet and snip:
+            snippet, snip_src = snip, tag
         if tag not in tags:
             tags.append(tag)
-        contrib.append({"modality": tag, "segment_id": branch_best[branch][aid], "rank": rank_maps[branch][aid]})
+        contrib.append(
+            {
+                "modality": tag,
+                "segment_id": b_best[br][aid],
+                "rank": ranks[br][aid],
+                "score_type": _SCORE_TYPES.get(br, "raw"),
+            }
+        )
     mod = f"hybrid:{'+'.join(tags)}" if len(tags) >= 2 else (tags[0] if tags else "bm25")
-    return mod, snippet, contrib
+    return mod, snippet, snip_src, contrib
 
 
 def _format_asset_hit(
@@ -200,13 +211,16 @@ def _format_asset_hit(
     present = [b for b in ("visual_vi", "audio_clap", "ocr_bm25", "asr_bm25") if aid in b_best[b]]
     matched = [b for b in present if eff_w.get(b, 0.0) > 0.0] or present
     top_b = max(matched, key=lambda b: (eff_w.get(b, 1.0) / (rrf_k + ranks[b][aid]), -ranks[b][aid]))
-    mod, snippet, contrib = _collect_provenance(matched, aid, b_best, ranks, lex_meta)
+    mod, snippet, snip_src, contrib = _collect_provenance(matched, aid, b_best, ranks, lex_meta)
     return {
         "asset_id": aid,
         "segment_id": b_best[top_b][aid],
         "score": round(float(score), 6),
+        "score_type": "rrf" if len(matched) >= 2 else _SCORE_TYPES.get(top_b, "raw"),
+        "branch_rank": ranks[top_b][aid],
         "matched_modality": mod,
         "snippet": snippet or None,
+        "snippet_source": snip_src or None,
         "contributing_segments": contrib,
     }
 
@@ -254,41 +268,3 @@ def fuse_rankings(
         return _single_branch_assets(active, b_best, b_sc, ranks, eff_w, lex_meta, rrf_k, top_k)
     fused = fuse_multimodal_rankings(active, method=method, branch_weights=branch_weights, rrf_k=rrf_k, top_k=top_k)
     return [_format_asset_hit(aid, sc, b_best, ranks, eff_w, lex_meta, rrf_k) for aid, sc in fused]
-
-
-def summarize_visual_signals(dense_hits: list[dict[str, Any]]) -> dict[str, float]:
-    """Compute top-1 visual score and margin for selective-answering signal extraction."""
-    top1 = round(float(dense_hits[0]["score"]), 4) if dense_hits else 0.0
-    margin = round(float(dense_hits[0]["score"]) - float(dense_hits[1]["score"]), 4) if len(dense_hits) > 1 else 0.0
-    return {"top1_visual": top1, "visual_margin": margin}
-
-
-def build_search_response(
-    run_id: str,
-    generation: str,
-    routed: str,
-    degraded: bool,
-    degraded_reason: str | None,
-    lexical_sources: set[str],
-    results: list[dict[str, Any]],
-    dense_hits: list[dict[str, Any]],
-    bm25_ranked: list[tuple[str, float]],
-    total_ms: float,
-    retrieval_ms: float,
-    rerank_ms: float = 0.0,
-    routing_uncertainty: str | None = None,
-) -> dict[str, Any]:
-    """Assemble final search API response payload."""
-    bm25_top1 = round(float(bm25_ranked[0][1]), 4) if bm25_ranked else 0.0
-    return {
-        "search_run_id": run_id,
-        "index_generation": generation,
-        "routed_intent": routed,
-        "routing_uncertainty": routing_uncertainty,
-        "degraded": degraded,
-        "degraded_reason": degraded_reason,
-        "lexical_sources": sorted(lexical_sources),
-        "results": results,
-        "retrieval_signals": {**summarize_visual_signals(dense_hits), "bm25_top1": bm25_top1},
-        "latency_ms": {"total": round(total_ms, 2), "retrieval": round(retrieval_ms, 2), "rerank": round(rerank_ms, 2)},
-    }

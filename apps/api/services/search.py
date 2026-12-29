@@ -10,8 +10,13 @@ from typing import Any
 import numpy as np
 from sqlalchemy.orm import Session
 
-from apps.api.services.search_lexical import build_search_response, fuse_rankings
-from apps.api.services.search_pipeline.hydration import finalize_search_run, hydrate_search_results, record_search_run
+from apps.api.services.search_lexical import fuse_rankings
+from apps.api.services.search_pipeline.hydration import (
+    build_search_response,
+    finalize_search_run,
+    hydrate_search_results,
+    record_search_run,
+)
 from apps.api.services.search_pipeline.multimodal import (
     MomentResult,
     localize_video_moments,

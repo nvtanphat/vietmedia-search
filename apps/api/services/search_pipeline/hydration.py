@@ -10,7 +10,6 @@ from sqlalchemy.orm import Session
 
 from apps.api.db import Asset, SearchRun, Segment
 from apps.api.services.qa_pipeline.media_loaders import resolve_hit_or_seg_bounds
-from apps.api.services.search_lexical import build_search_response
 from apps.api.services.search_pipeline.multimodal import MomentResult
 from apps.api.services.search_pipeline.provenance import resolve_segments
 from apps.api.storage import ObjectStore
@@ -96,9 +95,13 @@ def _build_hit_item(
         **s_attrs,
         "matched_modality": mod,
         "snippet": hit.get("snippet"),
+        "snippet_source": hit.get("snippet_source"),
+        "score_type": hit.get("score_type"),
+        "branch_rank": hit.get("branch_rank"),
         "rank": rank,
         "ranking_score": round(float(hit["score"]), 6),
         "thumbnail_url": _presign_thumb(store, seg),
+        "contributing_segments": hit.get("contributing_segments") or [],
         "evidence": _build_evidence_list(asset, seg, hit, mode, rows),
     }
 
@@ -182,3 +185,41 @@ def finalize_search_run(
     out["moments"] = moments.moments
     logger.info("search_done gen=%s intent=%s deg=%s ms=%.1f", gen, plan.intent, out["degraded"], timings[1])
     return out
+
+
+def summarize_visual_signals(dense_hits: list[dict[str, Any]]) -> dict[str, float]:
+    """Compute top-1 visual score and margin for selective-answering signal extraction."""
+    top1 = round(float(dense_hits[0]["score"]), 4) if dense_hits else 0.0
+    margin = round(float(dense_hits[0]["score"]) - float(dense_hits[1]["score"]), 4) if len(dense_hits) > 1 else 0.0
+    return {"top1_visual": top1, "visual_margin": margin}
+
+
+def build_search_response(
+    run_id: str,
+    generation: str,
+    routed: str,
+    degraded: bool,
+    degraded_reason: str | None,
+    lexical_sources: set[str],
+    results: list[dict[str, Any]],
+    dense_hits: list[dict[str, Any]],
+    bm25_ranked: list[tuple[str, float]],
+    total_ms: float,
+    retrieval_ms: float,
+    rerank_ms: float = 0.0,
+    routing_uncertainty: str | None = None,
+) -> dict[str, Any]:
+    """Assemble final search API response payload."""
+    bm25_top1 = round(float(bm25_ranked[0][1]), 4) if bm25_ranked else 0.0
+    return {
+        "search_run_id": run_id,
+        "index_generation": generation,
+        "routed_intent": routed,
+        "routing_uncertainty": routing_uncertainty,
+        "degraded": degraded,
+        "degraded_reason": degraded_reason,
+        "lexical_sources": sorted(lexical_sources),
+        "results": results,
+        "retrieval_signals": {**summarize_visual_signals(dense_hits), "bm25_top1": bm25_top1},
+        "latency_ms": {"total": round(total_ms, 2), "retrieval": round(retrieval_ms, 2), "rerank": round(rerank_ms, 2)},
+    }

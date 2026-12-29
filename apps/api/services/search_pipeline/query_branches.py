@@ -63,25 +63,36 @@ class BranchOutput:
 
 
 def _append_bm25_pool(b: BranchOutput, bm25_k: int, seen: set[str], pool: list[dict[str, Any]]) -> None:
-    for seg_id, sc in b.bm25_ranked[:bm25_k]:
+    added = 0
+    for seg_id, sc in b.bm25_ranked:
+        if added >= bm25_k:
+            break
         aid = b.seg_to_asset.get(seg_id, "")
         if not aid or aid in seen:
             continue
         seen.add(aid)
         meta = b.lex_meta.get(seg_id, {})
+        mod = meta.get("matched_modality") or "ocr"
         pool.append(
             {
                 "asset_id": aid,
                 "segment_id": seg_id,
                 "score": float(sc),
-                "matched_modality": meta.get("matched_modality") or "ocr",
+                "score_type": "bm25",
+                "branch_rank": added + 1,
+                "matched_modality": mod,
                 "snippet": meta.get("snippet") or None,
+                "snippet_source": mod if meta.get("snippet") else None,
             }
         )
+        added += 1
 
 
 def _append_dense_pool(b: BranchOutput, siglip_k: int, seen: set[str], pool: list[dict[str, Any]]) -> None:
-    for h in b.dense_hits[:siglip_k]:
+    added = 0
+    for h in b.dense_hits:
+        if added >= siglip_k:
+            break
         pl = h.get("payload") or {}
         aid, sid = str(pl.get("asset_id") or ""), str(pl.get("segment_id") or "")
         if not aid or aid in seen:
@@ -92,10 +103,14 @@ def _append_dense_pool(b: BranchOutput, siglip_k: int, seen: set[str], pool: lis
                 "asset_id": aid,
                 "segment_id": sid,
                 "score": float(h["score"]),
+                "score_type": "siglip_cosine",
+                "branch_rank": added + 1,
                 "matched_modality": "visual_vi",
                 "snippet": None,
+                "snippet_source": None,
             }
         )
+        added += 1
 
 
 def _merge_union_pool(b: BranchOutput, bm25_k: int, siglip_k: int) -> list[dict[str, Any]]:
@@ -122,7 +137,7 @@ def _append_seg_entry(
     pool.append(entry)
 
 
-def _clap_cand_entry(h: dict[str, Any]) -> dict[str, Any]:
+def _clap_cand_entry(h: dict[str, Any], rank: int) -> dict[str, Any]:
     pl = h.get("payload") or {}
     return {
         "asset_id": str(pl.get("asset_id") or ""),
@@ -130,9 +145,23 @@ def _clap_cand_entry(h: dict[str, Any]) -> dict[str, Any]:
         "start_ms": pl.get("start_ms"),
         "end_ms": pl.get("end_ms"),
         "score": float(h["score"]),
+        "score_type": "clap_cosine",
+        "branch_rank": rank,
         "matched_modality": "audio_clap",
         "snippet": None,
+        "snippet_source": None,
     }
+
+
+def _interleave_modalities(branches: list[list[dict[str, Any]]]) -> list[dict[str, Any]]:
+    """Round-robin interleave non-empty modalities so no branch starves another."""
+    out: list[dict[str, Any]] = []
+    max_len = max((len(b) for b in branches), default=0)
+    for idx in range(max_len):
+        for branch in branches:
+            if idx < len(branch):
+                out.append(branch[idx])
+    return out
 
 
 def _format_extra_candidates(
@@ -142,16 +171,19 @@ def _format_extra_candidates(
     asr_meta: dict[str, dict[str, str]],
     moments: list[dict[str, Any]],
 ) -> list[dict[str, Any]]:
-    clap = [_clap_cand_entry(h) for h in clap_hits[:4]]
+    clap = [_clap_cand_entry(h, r) for r, h in enumerate(clap_hits, start=1)]
     asr = [
         {
             "asset_id": asr_s2a.get(sid, ""),
             "segment_id": sid,
             "score": float(sc),
+            "score_type": "bm25",
+            "branch_rank": r,
             "matched_modality": "asr",
             "snippet": asr_meta.get(sid, {}).get("snippet"),
+            "snippet_source": "asr" if asr_meta.get(sid, {}).get("snippet") else None,
         }
-        for sid, sc in asr_ranked[:4]
+        for r, (sid, sc) in enumerate(asr_ranked, start=1)
     ]
     moms = [
         {
@@ -160,12 +192,15 @@ def _format_extra_candidates(
             "start_ms": m["start_ms"],
             "end_ms": m["end_ms"],
             "score": float(m["score"]),
+            "score_type": "temporal_moment",
+            "branch_rank": r,
             "matched_modality": m["modality"],
             "snippet": None,
+            "snippet_source": None,
         }
-        for m in moments[:4]
+        for r, m in enumerate(moments, start=1)
     ]
-    return clap + asr + moms
+    return _interleave_modalities([clap, asr, moms])
 
 
 def merge_multimodal_union_pool(
@@ -213,7 +248,7 @@ def run_union_candidate_branches(
         lexical_only_ocr=sq.lexical_only_ocr,
         include_asr=include_asr,
     )
-    dense = dense_fn(db, qdrant, rt, sq, limit=max(1, siglip_k))
+    dense = dense_fn(db, qdrant, rt, sq, limit=min(100, max(1, siglip_k * 5)))
     b = BranchOutput(dense[0], dense[1], dense[2], dense[3], lex[0], lex[1], lex[2], lex[3], dense[4])
     return _merge_union_pool(b, bm25_k, siglip_k), b
 
