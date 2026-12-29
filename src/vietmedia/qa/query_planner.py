@@ -18,6 +18,11 @@ _ENTITY_PHRASE_RE = re.compile(r"\b(?:[A-ZĐÀ-Ỹ][a-zà-ỹđ]*(?:\s+[A-ZĐÀ-
 _SPLIT_FACET_RE = re.compile(r"\s+(?:và|so với|hay|cũng như|đồng thời)\s+|;", re.IGNORECASE)
 
 _MULTI_CUES = ("so sánh", "chênh lệch", "cả hai", "hai ảnh", "các ảnh", "những ảnh", "lần lượt", "hơn hay kém")
+_MULTI_ASSET_RE = re.compile(
+    r"\b(?:hai|các|những|cả\s+hai|nhiều)\s+(?:ảnh|hình|video|clip|nguồn|tài\s+liệu|tài\s+nguyên)\b"
+    r"|\bảnh\s+\w+\s+và\s+ảnh\s+\w+",
+    re.IGNORECASE,
+)
 _NUMERIC_CUES = ("tổng số", "tổng cộng", "tổng chiều", "tổng lượng", "tổng", "hiệu số", "trung bình", "bao nhiêu %")
 _TEMPORAL_CUES = ("khi nào", "lúc nào", "đoạn", "cảnh", "sau khi", "trước khi", "khoảnh khắc", "video", "clip")
 _SPEECH_CUES = ("nói gì", "phát biểu", "phỏng vấn", "lời thoại", "transcript", "nghe thấy", "thuyết minh")
@@ -76,6 +81,8 @@ class QueryPlan:
     expected_min_sources: int
     is_complex: bool
     expanded_queries: tuple[str, ...]
+    require_multi_asset: bool = False
+    require_cross_modal: bool = False
 
 
 def _norm(text: str) -> str:
@@ -177,4 +184,27 @@ def plan_vietnamese_query(question_vi: str) -> QueryPlan:
         expected_min_sources=2 if is_multi else 1,
         is_complex=is_multi or len(expanded) > 1 or intent in {"temporal_event", "cross_modal_multihop"},
         expanded_queries=expanded,
+        require_multi_asset=bool(_MULTI_ASSET_RE.search(orig)),
+        require_cross_modal=(intent == "cross_modal_multihop"),
     )
+
+
+STRICT_MULTI_CUES: tuple[str, ...] = (
+    "so sánh",
+    "chênh lệch",
+    "cả hai",
+    "hai ảnh",
+    "các ảnh",
+    "những ảnh",
+    "lần lượt",
+    "hơn hay kém",
+    "giữa ",
+    "tổng số",
+    "tổng mức",
+)
+
+
+def is_strict_multi_query(plan: QueryPlan) -> bool:
+    """Strict multi-source detector matching the validated stage3c selector (ignores plan.is_complex)."""
+    q_low = plan.original_query.lower()
+    return plan.expected_min_sources >= 2 or any(c in q_low for c in STRICT_MULTI_CUES)

@@ -51,46 +51,17 @@ class RAGTrace:
     vlm_calls: int = 0
 
 
-def _has_verified_visual_channel(c: CandidateEvidence) -> bool:
-    """Require OCR text, visual embedding, or an explicit visual-only modality (never bare 'video' + ASR only)."""
-    if c.ocr_text.strip() or c.visual_embedding is not None:
-        return True
-    mod = c.modality.lower()
-    if c.asr_text.strip() or c.audio_events:
-        return False
-    return mod in {"image", "image_region", "ocr", "visual", "visual_vi", "video_keyframe", "video_shot"}
-
-
-def _present_cross_modal_families(selected: list[CandidateEvidence]) -> set[str]:
-    """Group evidence into cross-modal families using verified content rather than bare asset kind."""
-    families: set[str] = set()
-    for c in selected:
-        mod = c.modality.lower()
-        if _has_verified_visual_channel(c):
-            families.add("visual_or_ocr")
-        if c.asr_text.strip() or c.audio_events or any(t in mod for t in ("asr", "transcript", "clap", "audio")):
-            families.add("audio_or_speech")
-    return families
-
-
-_MULTI_ASSET_RE = re.compile(
-    r"\b(?:hai|các|những|cả\s+hai|nhiều)\s+(?:ảnh|hình|video|clip|nguồn|tài\s+liệu|tài\s+nguyên)\b"
-    r"|\bảnh\s+\w+\s+và\s+ảnh\s+\w+",
-    re.IGNORECASE,
-)
-
-
 def _has_missing_required_sources(plan: QueryPlan, selection: SelectionResult) -> bool:
-    """Distinguish explicit multi-asset queries, cross-modal queries, and single-chart comparisons."""
-    if plan.expected_min_sources < 2:
-        return False
-    if plan.intent == "cross_modal_multihop":
-        families = _present_cross_modal_families(selection.selected)
+    """Read explicit QueryPlan requirements and CandidateEvidence.channel_families() (single source of truth)."""
+    if plan.require_cross_modal:
+        families: set[str] = set()
+        for c in selection.selected:
+            families.update(c.channel_families())
         return not (len(families) >= 2 and not selection.missing_facets)
-    if not _MULTI_ASSET_RE.search(plan.original_query):
-        return False
-    distinct_assets = {c.asset_id for c in selection.selected if c.asset_id}
-    return len(distinct_assets) < plan.expected_min_sources
+    if plan.require_multi_asset:
+        distinct_assets = {c.asset_id for c in selection.selected if c.asset_id}
+        return len(distinct_assets) < plan.expected_min_sources
+    return False
 
 
 def _missing_required_dates(plan: QueryPlan, selection: SelectionResult) -> tuple[str, ...]:

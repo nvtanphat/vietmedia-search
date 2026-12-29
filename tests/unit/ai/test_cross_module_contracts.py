@@ -754,6 +754,75 @@ class CrossModuleContractsTests(unittest.TestCase):
             "missing_evidence",
         )
 
+    def test_unified_contract_flags_and_hydrated_visual_media_truth(self) -> None:
+        # QueryPlan explicit flags eliminate downstream intent guessing.
+        p_sum = plan_vietnamese_query("Tổng doanh thu là bao nhiêu?")
+        self.assertFalse(p_sum.require_multi_asset)
+        self.assertFalse(p_sum.require_cross_modal)
+        p_multi = plan_vietnamese_query("So sánh doanh thu giữa ảnh A và ảnh B")
+        self.assertTrue(p_multi.require_multi_asset)
+        self.assertFalse(p_multi.require_cross_modal)
+        p_xm = plan_vietnamese_query("Trong video có tiếng chó sủa, bảng giá hiển thị thông tin gì?")
+        self.assertFalse(p_xm.require_multi_asset)
+        self.assertTrue(p_xm.require_cross_modal)
+
+        # Hydrated DB segment kind drives has_visual_media and channel_families() deterministically.
+        db = _sqlite_session()
+        ws = Workspace(id="w1", name="WS")
+        v1 = Asset(id="v1", workspace_id="w1", kind="video", filename="v.mp4", status="READY", active_generation="g1")
+        ver = AssetVersion(
+            id="vv1", asset_id="v1", sha256="a" * 64, blob_key="k", mime="video/mp4", bytes=10, duration_ms=30000
+        )
+        s_kf = Segment(
+            id="s_kf",
+            asset_version_id="vv1",
+            generation="g1",
+            kind="keyframe",
+            unit_key="kf_0",
+            start_ms=0,
+            end_ms=4000,
+        )
+        s_aud = Segment(
+            id="s_aud",
+            asset_version_id="vv1",
+            generation="g1",
+            kind="audio_chunk",
+            unit_key="aud_0",
+            start_ms=0,
+            end_ms=4000,
+        )
+        a_asr_kf = Artifact(
+            id="a1",
+            segment_id="s_kf",
+            modality="asr",
+            text_content="chó sủa",
+            producer_version="w@1",
+            source_hash="1" * 64,
+        )
+        a_asr_aud = Artifact(
+            id="a2",
+            segment_id="s_aud",
+            modality="asr",
+            text_content="chó sủa",
+            producer_version="w@1",
+            source_hash="2" * 64,
+        )
+        db.add_all([ws, v1, ver, s_kf, s_aud, a_asr_kf, a_asr_aud])
+        db.commit()
+        cands, _ = hydrate_expanded_candidates(
+            db,
+            "w1",
+            "g1",
+            [
+                {"asset_id": "v1", "segment_id": "s_kf", "kind": "video", "score": 0.8},
+                {"asset_id": "v1", "segment_id": "s_aud", "kind": "video", "score": 0.7},
+            ],
+        )
+        self.assertTrue(cands[0].has_visual_media)
+        self.assertEqual(cands[0].channel_families(), frozenset({"visual_or_ocr", "audio_or_speech"}))
+        self.assertFalse(cands[1].has_visual_media)
+        self.assertEqual(cands[1].channel_families(), frozenset({"audio_or_speech"}))
+
 
 if __name__ == "__main__":
     unittest.main()

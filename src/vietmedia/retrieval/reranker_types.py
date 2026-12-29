@@ -142,6 +142,13 @@ def _fallback_rows(
     return [(c, round(nb, 6), None) for c, nb in zip(candidates, norm_base, strict=True)]
 
 
+def ranking_sort_key(
+    *, is_reranked: bool, score: float, base_rank: int = 0, evidence_id: str = ""
+) -> tuple[int, float, int, str]:
+    """Single canonical ordering key: reranked candidates always precede unscored ones."""
+    return (0 if is_reranked else 1, -float(score), int(base_rank), evidence_id)
+
+
 def _fuse_rerank_scores(
     candidates: list[RerankerCandidate],
     norm_base: list[float],
@@ -156,7 +163,11 @@ def _fuse_rerank_scores(
         rsc = rerank_map.get(i)
         fused = nb if rsc is None else (rerank_weight * rsc + base_weight * nb) / w_tot
         ranked.append((cand, round(fused, 6), rsc))
-    ranked.sort(key=lambda row: (0 if row[2] is not None else 1, -row[1], row[0].base_rank, row[0].evidence_id))
+    ranked.sort(
+        key=lambda row: ranking_sort_key(
+            is_reranked=row[2] is not None, score=row[1], base_rank=row[0].base_rank, evidence_id=row[0].evidence_id
+        )
+    )
     return ranked
 
 

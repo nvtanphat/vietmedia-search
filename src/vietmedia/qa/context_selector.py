@@ -7,8 +7,9 @@ from typing import Any
 
 import numpy as np
 
-from src.vietmedia.qa.query_planner import QueryPlan
+from src.vietmedia.qa.query_planner import QueryPlan, is_strict_multi_query
 from src.vietmedia.retrieval.hybrid import tokenize_vi
+from src.vietmedia.retrieval.reranker_types import ranking_sort_key
 
 
 @dataclass(frozen=True, slots=True)
@@ -41,11 +42,32 @@ class CandidateEvidence:
     rerank_score: float | None = None
     fused_score: float = 0.0
     visual_embedding: np.ndarray | None = None
+    has_visual_media: bool | None = None
 
     def combined_text(self) -> str:
         return " ".join(
             t for t in (self.ocr_text, self.asr_text, " ".join(self.audio_events), self.caption) if t.strip()
         )
+
+    def channel_families(self) -> frozenset[str]:
+        """Single source of truth for cross-modal family coverage (no downstream substring guessing)."""
+        fams: set[str] = set()
+        mod = self.modality.lower()
+        has_audio_text = bool(self.asr_text.strip() or self.audio_events)
+        if _has_visual_family(self, mod, has_audio_text):
+            fams.add("visual_or_ocr")
+        if has_audio_text or any(t in mod for t in ("asr", "transcript", "clap", "audio")):
+            fams.add("audio_or_speech")
+        return frozenset(fams)
+
+
+_VISUAL_MODS = frozenset({"image", "image_region", "ocr", "visual", "visual_vi", "video_keyframe", "video_shot"})
+
+
+def _has_visual_family(c: CandidateEvidence, mod: str, has_audio_text: bool) -> bool:
+    if c.has_visual_media is True or c.ocr_text.strip() or c.visual_embedding is not None:
+        return True
+    return False if (c.has_visual_media is False or has_audio_text) else (mod in _VISUAL_MODS)
 
 
 @dataclass(frozen=True, slots=True)
@@ -85,9 +107,13 @@ def _primary_score(cand: CandidateEvidence) -> float:
     return float(cand.base_score)
 
 
-def _rank_key(cand: CandidateEvidence) -> tuple[int, float, str]:
-    """Preserve upstream reranker contract: scored candidates always precede unscored ones."""
-    return (0 if cand.rerank_score is not None else 1, -_primary_score(cand), cand.evidence_id)
+def _rank_key(cand: CandidateEvidence) -> tuple[int, float, int, str]:
+    return ranking_sort_key(
+        is_reranked=cand.rerank_score is not None,
+        score=_primary_score(cand),
+        base_rank=cand.branch_rank or 0,
+        evidence_id=cand.evidence_id,
+    )
 
 
 def _is_cosine_redundant(cand: CandidateEvidence, chosen: list[CandidateEvidence], thr: float) -> bool:
@@ -138,14 +164,11 @@ def _pick_next(
     facet_map: dict[str, set[str]],
     cov_bonus: float,
 ) -> CandidateEvidence:
-    return max(
-        remaining,
-        key=lambda c: (
-            1 if c.rerank_score is not None else 0,
-            _score_utility(c, facet_map[c.evidence_id] - covered, c.asset_id not in chosen_assets, cov_bonus),
-            _primary_score(c),
-        ),
-    )
+    def _k(c: CandidateEvidence) -> tuple[int, float, float]:
+        util = _score_utility(c, facet_map[c.evidence_id] - covered, c.asset_id not in chosen_assets, cov_bonus)
+        return (1 if c.rerank_score is not None else 0, util, _primary_score(c))
+
+    return max(remaining, key=_k)
 
 
 def _run_selection_loop(
@@ -182,27 +205,6 @@ def _run_selection_loop(
         chosen_assets.add(cand.asset_id)
         covered.update(new_f)
     return chosen, dropped_red, dropped_low, covered
-
-
-STRICT_MULTI_CUES: tuple[str, ...] = (
-    "so sánh",
-    "chênh lệch",
-    "cả hai",
-    "hai ảnh",
-    "các ảnh",
-    "những ảnh",
-    "lần lượt",
-    "hơn hay kém",
-    "giữa ",
-    "tổng số",
-    "tổng mức",
-)
-
-
-def is_strict_multi_query(plan: QueryPlan) -> bool:
-    """Strict multi-source detector matching the validated stage3c selector (ignores plan.is_complex)."""
-    q_low = plan.original_query.lower()
-    return plan.expected_min_sources >= 2 or any(c in q_low for c in STRICT_MULTI_CUES)
 
 
 def _cand_rk_score(cand: CandidateEvidence) -> float:
@@ -252,12 +254,10 @@ def select_strict_multimodal_evidence(
     )
     chosen_ids = {c.evidence_id for c in chosen}
     dropped = [c.evidence_id for c in ranked if c.evidence_id not in chosen_ids]
-    covered: set[str] = set()
-    for c in chosen:
-        covered.update(_candidate_covered_facets(c, plan.facets))
-    miss = tuple(f for f in plan.facets if f not in covered)
     per_img_px = min(1_003_520, max(per_image_min_pixels, total_pixel_budget // max(1, len(chosen))))
-    return SelectionResult(chosen, [], dropped, tuple(sorted(covered)), miss, per_img_px)
+    cov = tuple(sorted({f for c in chosen for f in _candidate_covered_facets(c, plan.facets)}))
+    miss = tuple(f for f in plan.facets if f not in cov)
+    return SelectionResult(chosen, [], dropped, cov, miss, per_img_px)
 
 
 def select_budgeted_evidence(

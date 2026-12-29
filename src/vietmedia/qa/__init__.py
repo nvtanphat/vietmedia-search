@@ -11,10 +11,8 @@ from .adaptive_rag import (
     try_grounded_arithmetic,
 )
 from .context_selector import (
-    STRICT_MULTI_CUES,
     CandidateEvidence,
     SelectionResult,
-    is_strict_multi_query,
     select_budgeted_evidence,
     select_strict_multimodal_evidence,
 )
@@ -47,7 +45,7 @@ from .preprocessing import (
     resize_images_dynamic,
     resolve_vision_grid_spec,
 )
-from .query_planner import QueryPlan, plan_vietnamese_query
+from .query_planner import STRICT_MULTI_CUES, QueryPlan, is_strict_multi_query, plan_vietnamese_query
 from .qwen import DEFAULT_MODEL_ID, AdapterVerificationError, Qwen3VLAdapter
 from .rag import (
     SelectiveAnswerPolicy,

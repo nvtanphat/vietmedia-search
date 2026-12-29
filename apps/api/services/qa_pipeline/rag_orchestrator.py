@@ -91,6 +91,14 @@ def _candidate_provenance(hit: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _has_visual_media(seg: Segment | None, hit: dict[str, Any]) -> bool:
+    seg_kind = seg.kind.lower() if seg is not None else ""
+    raw_kind = str(hit.get("kind") or "").lower()
+    if raw_kind == "audio" or seg_kind == "audio_chunk":
+        return False
+    return seg_kind in {"image", "keyframe", "shot", "region", "clip"} or raw_kind == "image"
+
+
 def _build_single_candidate(
     idx: int,
     hit: dict[str, Any],
@@ -120,6 +128,7 @@ def _build_single_candidate(
         ocr_text=ocr_txt,
         asr_text=asr_txt,
         audio_events=audio_labels,
+        has_visual_media=_has_visual_media(seg, hit),
         **_candidate_provenance(hit),
         **_seg_attrs(seg, hit),
     )
