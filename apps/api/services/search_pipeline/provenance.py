@@ -194,19 +194,22 @@ def _append_contrib_items(
 
 
 def expand_contributing_hits(hits: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Expand distinct (asset_id, segment_id, start_ms, end_ms) units and contributing segments."""
+    """Expand distinct evidence units with two passes so primary hits always precede/override contributing entries."""
     expanded: list[dict[str, Any]] = []
     seen_keys: set[EvidenceKey] = set()
     seen_segs: set[tuple[str, str]] = set()
+    primaries: list[tuple[dict[str, Any], str]] = []
     for hit in hits:
         aid = str(hit.get("asset_id") or "")
         if not aid:
             continue
+        primaries.append((hit, aid))
         pk = evidence_key(hit)
         if pk not in seen_keys:
             expanded.append(hit)
             seen_keys.add(pk)
             seen_segs.add((aid, str(hit.get("segment_id") or "")))
+    for hit, aid in primaries:
         _append_contrib_items(hit, aid, seen_keys, seen_segs, expanded)
     return expanded
 

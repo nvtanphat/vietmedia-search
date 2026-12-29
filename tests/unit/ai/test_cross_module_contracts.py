@@ -656,6 +656,59 @@ class CrossModuleContractsTests(unittest.TestCase):
         sel_one_channel = select_strict_multimodal_evidence(plan, [ocr_only_vid], max_images=4)
         self.assertEqual(assess_evidence_sufficiency(plan, sel_one_channel).status, "missing_evidence")
 
+        # Two OCR-only images (zero audio/ASR) must NOT satisfy cross_modal_multihop despite 2 assets.
+        ocr_img_2 = CandidateEvidence(
+            "c3",
+            "v3",
+            modality="image",
+            rerank_score=0.90,
+            fused_score=0.90,
+            ocr_text="tiếng chó sủa bảng giá hiển thị thông tin",
+        )
+        sel_two_ocr = select_strict_multimodal_evidence(plan, [ocr_only_vid, ocr_img_2], max_images=4)
+        self.assertEqual(assess_evidence_sufficiency(plan, sel_two_ocr).status, "missing_evidence")
+
+        # A video candidate with ONLY ASR text (no OCR/visual content) must NOT count as visual_or_ocr.
+        asr_only_vid = CandidateEvidence(
+            "c4",
+            "v4",
+            modality="video",
+            rerank_score=0.90,
+            fused_score=0.90,
+            asr_text="tiếng chó sủa bảng giá hiển thị thông tin",
+        )
+        sel_asr_only = select_strict_multimodal_evidence(plan, [asr_only_vid], max_images=4)
+        self.assertEqual(assess_evidence_sufficiency(plan, sel_asr_only).status, "missing_evidence")
+
+    def test_primary_hit_is_never_shadowed_by_earlier_contributing_entry(self) -> None:
+        hits = [
+            {
+                "asset_id": "v1",
+                "segment_id": "parent",
+                "start_ms": 0,
+                "end_ms": 5000,
+                "score": 0.1,
+                "contributing_segments": [
+                    {"segment_id": "shared", "start_ms": 10000, "end_ms": 12000, "modality": "ocr"}
+                ],
+            },
+            {
+                "asset_id": "v1",
+                "segment_id": "shared",
+                "start_ms": 10000,
+                "end_ms": 12000,
+                "score": 0.9,
+                "ranking_score": 0.9,
+                "snippet": "Doanh thu 90 ty",
+                "snippet_source": "ocr",
+            },
+        ]
+        out = expand_contributing_hits(hits)
+        shared = [h for h in out if h["segment_id"] == "shared"]
+        self.assertEqual(len(shared), 1)
+        self.assertEqual(shared[0]["score"], 0.9)
+        self.assertEqual(shared[0]["snippet"], "Doanh thu 90 ty")
+
 
 if __name__ == "__main__":
     unittest.main()
