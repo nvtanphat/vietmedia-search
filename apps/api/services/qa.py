@@ -17,14 +17,13 @@ from apps.api.db import Asset
 from apps.api.services.qa_evidence import (
     QATimings,
     _resolve_exact_segment_and_version,
-    apply_selective_gate,
     build_insufficient_qa_payload,
     finalize_qa_payload,
     load_evidence_entries,
-    resolve_qa_policy_and_model,
 )
 from apps.api.services.qa_pipeline.media_loaders import validate_entry_bounds_before_gpu
-from apps.api.services.qa_pipeline.retrieval import retrieve_workspace_entries, score_selected_for_selective
+from apps.api.services.qa_pipeline.payloads import apply_selective_gate, resolve_qa_policy_and_model
+from apps.api.services.qa_pipeline.retrieval import retrieve_workspace_entries_with_meta, score_selected_for_selective
 from apps.api.storage import ObjectStore, QdrantStore
 from src.vietmedia.config import RetrievalPolicyConfig, SelectivePolicyConfig
 from src.vietmedia.serving.endpoints.timing import collect_timings
@@ -171,7 +170,7 @@ def _score_if_selective(
 
 def _resolve_qa_candidates(
     db: Session, store: ObjectStore, qdrant: QdrantStore, runtime: RuntimeProtocol, **kw: Any
-) -> tuple[list[tuple[Asset, dict[str, Any] | None]], str, dict[str, float]]:
+) -> tuple[list[tuple[Asset, dict[str, Any] | None]], str, dict[str, float], dict[str, Any]]:
     ws = kw["workspace_id"]
     if refs := kw.get("evidence_refs"):
         a_map = {
@@ -181,14 +180,14 @@ def _resolve_qa_candidates(
             (a_map[str(r["asset_id"])], dict(r)) for r in refs if str(r.get("asset_id") or "") in a_map
         ]
         validate_entry_bounds_before_gpu(db, runtime.active_generation, entries, _resolve_exact_segment_and_version)
-        return entries, "QA-S", _score_if_selective(db, store, runtime, kw, entries)
+        return entries, "QA-S", _score_if_selective(db, store, runtime, kw, entries), {}
     if asset_ids := kw.get("asset_ids"):
         sel_entries: list[tuple[Asset, dict[str, Any] | None]] = [
             (a, None) for a in _resolve_explicit_assets(db, ws, asset_ids)
         ]
-        return sel_entries, "QA-S", _score_if_selective(db, store, runtime, kw, sel_entries)
-    ret_entries, signals = retrieve_workspace_entries(db, store, qdrant, runtime, **kw)
-    return ret_entries, "QA-C0", signals
+        return sel_entries, "QA-S", _score_if_selective(db, store, runtime, kw, sel_entries), {}
+    ret_entries, signals, rag_meta = retrieve_workspace_entries_with_meta(db, store, qdrant, runtime, **kw)
+    return ret_entries, "QA-C0", signals, rag_meta
 
 
 def _make_qa_ctx(
@@ -229,10 +228,14 @@ def _resolve_and_run_qa(
     )
     started = time.perf_counter()
     with collect_timings() as measured:
-        entries, qa_mode, signals = _resolve_qa_candidates(db, store, qdrant, runtime, **cand_kw)
+        entries, qa_mode, signals, rag_meta = _resolve_qa_candidates(db, store, qdrant, runtime, **cand_kw)
     timings.record_retrieval(started, measured)
     if not entries:
         return build_insufficient_qa_payload(request_id, qa_mode, _MSG_NO_MEDIA, model_ver, adapter_sha, timings)
+    suff_status = str(rag_meta.get("sufficiency_status") or "")
+    suff_reason = str(rag_meta.get("sufficiency_reason") or "")
+    if suff_status == "insufficient" or (suff_status == "missing_evidence" and suff_reason == "low_rerank_confidence"):
+        return build_insufficient_qa_payload(request_id, qa_mode, _MSG_LOW_CONFIDENCE, model_ver, adapter_sha, timings)
     ctx = _make_qa_ctx(
         request_id, qa_mode, cand_kw["question_vi"], bool(sel_cfg.enabled), signals, model_ver, adapter_sha
     )

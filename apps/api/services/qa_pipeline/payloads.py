@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import logging
 import time
 from dataclasses import dataclass
 from typing import Any
+
+logger = logging.getLogger(__name__)
 
 UNANNOTATED_STATUS = "unannotated_not_evaluated"
 
@@ -142,3 +145,51 @@ def finalize_qa_payload(
         timings=timings,
         numeric_consistency_status=str(getattr(resp, "numeric_consistency_status", "not_evaluated")),
     )
+
+
+def resolve_qa_policy_and_model(
+    runtime: Any, top_k: int | None, ret_cfg_cls: Any, sel_cfg_cls: Any
+) -> tuple[Any, Any, int, str, str | None]:
+    """Resolve QA retrieval/selective policy configs and model version identifiers."""
+    rp = runtime.runtime_policy
+    ret_cfg = rp.retrieval if rp is not None else ret_cfg_cls(mode="hybrid", selection_policy="fixed_top_k")
+    sel_cfg = rp.selective if rp is not None else sel_cfg_cls()
+    eff_top_k = max(1, min(int(top_k if top_k is not None else ret_cfg.top_k), 4))
+    eff_qa = runtime.effective_qa_config
+    model_version = f"{eff_qa.model_id}@{eff_qa.model_revision[:8]}"
+    adapter_sha = eff_qa.adapter.sha256 if eff_qa.adapter else None
+    return ret_cfg, sel_cfg, eff_top_k, model_version, adapter_sha
+
+
+def apply_selective_gate(
+    runtime: Any,
+    question_vi: str,
+    resp: Any,
+    images: list[Any],
+    evidence: list[Any],
+    retrieval_signals: dict[str, float],
+    timings: QATimings,
+    low_conf_msg: str,
+) -> tuple[str, str]:
+    """Run selective answering gate if enabled and return final (status, answer)."""
+    t_ver0 = time.perf_counter()
+    try:
+        sel_res = runtime.evaluate_selective_gate(
+            question_vi=question_vi,
+            candidate_answer=resp.answer_vi,
+            images=images,
+            ocr_snippets=[e.ocr_text or "" for e in evidence],
+            retrieval_signals=retrieval_signals,
+            mean_logprob=resp.mean_logprob,
+        )
+    except ValueError as exc:
+        if "missing_selective_feature" in str(exc):
+            logger.warning("selective_missing_feature_refusal err=%s", exc)
+            return "insufficient_evidence", low_conf_msg
+        raise
+    timings.selective_verify_ms = max(
+        (time.perf_counter() - t_ver0) * 1000.0, float(sel_res.get("verify_latency_ms") or 0.0)
+    )
+    if sel_res.get("enabled") and not sel_res.get("should_answer", True):
+        return "insufficient_evidence", low_conf_msg
+    return resp.status, resp.answer_vi

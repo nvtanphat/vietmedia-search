@@ -188,7 +188,7 @@ def _apply_rerank_selection_entries(
     eff_top_k: int,
     use_strict: bool,
     signals: dict[str, float],
-) -> tuple[list[tuple[Asset, dict[str, Any] | None]], dict[str, float]]:
+) -> tuple[list[tuple[Asset, dict[str, Any] | None]], dict[str, float], dict[str, Any]]:
     sel_mode = "strict_m3_s_prune" if use_strict else "budgeted"
     chosen, rk_meta = rerank_and_select_hits(
         db,
@@ -202,13 +202,13 @@ def _apply_rerank_selection_entries(
     )
     if rk_meta.get("rerank_top1") is not None:
         signals["rerank_top1"] = float(rk_meta["rerank_top1"])
-    return _resolve_live_entries(db, ws, chosen), signals
+    return _resolve_live_entries(db, ws, chosen), signals, rk_meta
 
 
-def retrieve_workspace_entries(
+def retrieve_workspace_entries_with_meta(
     db: Session, store: ObjectStore, qdrant: QdrantStore, runtime: RuntimeProtocol, **kw: Any
-) -> tuple[list[tuple[Asset, dict[str, Any] | None]], dict[str, float]]:
-    """Retrieve workspace segment-level evidence using union pool + multimodal rerank when configured."""
+) -> tuple[list[tuple[Asset, dict[str, Any] | None]], dict[str, float], dict[str, Any]]:
+    """Retrieve workspace evidence alongside RAG sufficiency metadata for fail-closed control flow."""
     ws, q_vi, ret_cfg, eff_top_k = kw["workspace_id"], kw["question_vi"], kw["ret_cfg"], kw["eff_top_k"]
     use_rk, pool_size, lex_ocr_only = _resolve_rag_plan_and_pool(runtime, q_vi, eff_top_k)
     use_strict = use_rk and ret_cfg.strategy == "vl_rerank_strict_m3"
@@ -220,7 +220,15 @@ def retrieve_workspace_entries(
     hits = list(search_res["results"])
     if use_rk and hits:
         return _apply_rerank_selection_entries(db, store, runtime, ws, q_vi, hits, eff_top_k, use_strict, signals)
-    return _select_candidate_entries(db, ws, hits, ret_cfg, q_vi, eff_top_k), signals
+    return _select_candidate_entries(db, ws, hits, ret_cfg, q_vi, eff_top_k), signals, {}
+
+
+def retrieve_workspace_entries(
+    db: Session, store: ObjectStore, qdrant: QdrantStore, runtime: RuntimeProtocol, **kw: Any
+) -> tuple[list[tuple[Asset, dict[str, Any] | None]], dict[str, float]]:
+    """Retrieve workspace segment-level evidence using union pool + multimodal rerank when configured."""
+    entries, signals, _meta = retrieve_workspace_entries_with_meta(db, store, qdrant, runtime, **kw)
+    return entries, signals
 
 
 def retrieve_workspace_assets(

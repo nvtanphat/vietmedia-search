@@ -2,15 +2,11 @@
 
 from __future__ import annotations
 
-import logging
-import time
 from pathlib import Path
 from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
-
-logger = logging.getLogger(__name__)
 
 from apps.api.db import Asset, AssetVersion, Segment
 from apps.api.services.asset_views import get_asset_latest_version
@@ -34,14 +30,12 @@ from src.vietmedia.grounding import EvidenceItem
 __all__ = [
     "UNANNOTATED_STATUS",
     "QATimings",
-    "apply_selective_gate",
     "build_insufficient_qa_payload",
     "build_qa_payload",
     "filter_valid_citations",
     "finalize_qa_payload",
     "load_evidence_entries",
     "load_evidence_items",
-    "resolve_qa_policy_and_model",
 ]
 
 
@@ -136,7 +130,9 @@ def _load_video_asset_evidence(
     m_type = "video_shot" if (seg is not None and seg.kind == "shot") else "video_keyframe"
     out = []
     for i, (frame, pts) in enumerate(sampled):
-        ev, meta = _pack_evidence_entry(asset, ver, seg, f"ev_{start_idx + i}", m_type, pts, end_ms, bbox, texts)
+        # Attach segment-level OCR/ASR/acoustic text once on frame 0 to avoid N× duplication in VLM context.
+        frame_texts = texts if i == 0 else (None, None, ())
+        ev, meta = _pack_evidence_entry(asset, ver, seg, f"ev_{start_idx + i}", m_type, pts, end_ms, bbox, frame_texts)
         meta.update(start_ms=start_ms, frame_ms=pts)
         out.append((frame, ev, meta))
     return out
@@ -197,6 +193,30 @@ def _frames_per_video(assets: list[Asset], requested: int, max_total_visual: int
     return max(1, min(int(requested), 4 if n_vid == 1 else avail // n_vid, avail // n_vid))
 
 
+def _append_loaded_item(
+    loaded: list[tuple[Any, EvidenceItem, dict[str, Any]]],
+    is_audio: bool,
+    images: list[Any],
+    evidence: list[EvidenceItem],
+    citation_meta: dict[str, dict[str, Any]],
+    audio_count: int,
+    max_total_visual: int,
+    max_total_audio: int,
+) -> int:
+    for pil_img, ev, meta in loaded:
+        if pil_img is not None and len(images) >= max_total_visual:
+            break
+        if is_audio and audio_count >= max_total_audio:
+            break
+        if pil_img is not None:
+            images.append(pil_img)
+        elif is_audio:
+            audio_count += 1
+        evidence.append(ev)
+        citation_meta[ev.evidence_id] = meta
+    return audio_count
+
+
 def load_evidence_entries(
     db: Session,
     store: ObjectStore,
@@ -206,26 +226,25 @@ def load_evidence_entries(
     *,
     num_video_frames: int = 4,
     max_total_visual: int = 8,
+    max_total_audio: int = 4,
 ) -> tuple[list[Any], list[EvidenceItem], dict[str, dict[str, Any]]]:
-    """Load distinct segment-level evidence entries without collapsing same-asset segments."""
+    """Load distinct segment-level evidence with separate visual and audio budgets."""
     images: list[Any] = []
     evidence: list[EvidenceItem] = []
     citation_meta: dict[str, dict[str, Any]] = {}
+    audio_count = 0
     vid_cap = _frames_per_video([a for a, _ in entries], num_video_frames, max_total_visual=max_total_visual)
     for asset, hm in entries:
-        if len(images) >= max_total_visual and asset.kind != "audio":
+        is_audio = asset.kind == "audio"
+        if (audio_count >= max_total_audio) if is_audio else (len(images) >= max_total_visual):
             continue
         per_vid = min(vid_cap, max(1, max_total_visual - len(images))) if asset.kind == "video" else 1
         loaded = _load_single_evidence_asset(
             db, store, asset, generation, len(evidence), tmp_dir, hit_meta=hm, num_video_frames=per_vid
         )
-        for pil_img, ev, meta in loaded:
-            if len(evidence) >= max_total_visual:
-                break
-            if pil_img is not None:
-                images.append(pil_img)
-            evidence.append(ev)
-            citation_meta[ev.evidence_id] = meta
+        audio_count = _append_loaded_item(
+            loaded, is_audio, images, evidence, citation_meta, audio_count, max_total_visual, max_total_audio
+        )
     return images, evidence, citation_meta
 
 
@@ -245,51 +264,3 @@ def load_evidence_items(
     return load_evidence_entries(
         db, store, entries, generation, tmp_dir, num_video_frames=num_video_frames, max_total_visual=max_total_visual
     )
-
-
-def resolve_qa_policy_and_model(
-    runtime: Any, top_k: int | None, ret_cfg_cls: Any, sel_cfg_cls: Any
-) -> tuple[Any, Any, int, str, str | None]:
-    """Resolve QA retrieval/selective policy configs and model version identifiers."""
-    rp = runtime.runtime_policy
-    ret_cfg = rp.retrieval if rp is not None else ret_cfg_cls(mode="hybrid", selection_policy="fixed_top_k")
-    sel_cfg = rp.selective if rp is not None else sel_cfg_cls()
-    eff_top_k = max(1, min(int(top_k if top_k is not None else ret_cfg.top_k), 4))
-    eff_qa = runtime.effective_qa_config
-    model_version = f"{eff_qa.model_id}@{eff_qa.model_revision[:8]}"
-    adapter_sha = eff_qa.adapter.sha256 if eff_qa.adapter else None
-    return ret_cfg, sel_cfg, eff_top_k, model_version, adapter_sha
-
-
-def apply_selective_gate(
-    runtime: Any,
-    question_vi: str,
-    resp: Any,
-    images: list[Any],
-    evidence: list[Any],
-    retrieval_signals: dict[str, float],
-    timings: QATimings,
-    low_conf_msg: str,
-) -> tuple[str, str]:
-    """Run selective answering gate if enabled and return final (status, answer)."""
-    t_ver0 = time.perf_counter()
-    try:
-        sel_res = runtime.evaluate_selective_gate(
-            question_vi=question_vi,
-            candidate_answer=resp.answer_vi,
-            images=images,
-            ocr_snippets=[e.ocr_text or "" for e in evidence],
-            retrieval_signals=retrieval_signals,
-            mean_logprob=resp.mean_logprob,
-        )
-    except ValueError as exc:
-        if "missing_selective_feature" in str(exc):
-            logger.warning("selective_missing_feature_refusal err=%s", exc)
-            return "insufficient_evidence", low_conf_msg
-        raise
-    timings.selective_verify_ms = max(
-        (time.perf_counter() - t_ver0) * 1000.0, float(sel_res.get("verify_latency_ms") or 0.0)
-    )
-    if sel_res.get("enabled") and not sel_res.get("should_answer", True):
-        return "insufficient_evidence", low_conf_msg
-    return resp.status, resp.answer_vi
