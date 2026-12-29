@@ -95,14 +95,14 @@ def _load_wav_48k_mono(
 
     from src.vietmedia.perception.audio_asr import extract_audio_wav_pcm
 
-    wav_path = audio_path
-    if audio_path.suffix.lower() != ".wav":
-        ext = extract_audio_wav_pcm(audio_path, tmp_dir / "a48k.wav", sample_rate=CLAP_SAMPLE_RATE)
-        if ext["status"] != "ok":
-            return None
-        wav_path = Path(ext["wav_path"])
-    with wave.open(str(wav_path), "rb") as wf:
-        raw, _sr, ch, _sw = _read_bounded_wav_bytes(wf, max_seconds)
+    raw = b""
+    ch = 1
+    if audio_path.suffix.lower() == ".wav":
+        try:
+            with wave.open(str(audio_path), "rb") as wf:
+                raw, _sr, ch, _sw = _read_bounded_wav_bytes(wf, max_seconds)
+        except wave.Error:
+            raw = b""
     if not raw:
         ext = extract_audio_wav_pcm(audio_path, tmp_dir / "a48k.wav", sample_rate=CLAP_SAMPLE_RATE)
         if ext["status"] != "ok":

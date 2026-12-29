@@ -883,6 +883,66 @@ class CrossModuleContractsTests(unittest.TestCase):
         self.assertEqual(by_id["p2"], "hybrid_moment")
         self.assertEqual(by_id["p1"], "visual_moment")
 
+    def test_numeric_parser_attached_units_ranges_and_clap_f32le_fallback(self) -> None:
+        import struct
+        import wave
+
+        from src.vietmedia.numeric_grounding import parse_quantities
+        from src.vietmedia.perception.audio_clap import _load_wav_48k_mono
+
+        # Attached metric units must not backtrack '1.300kg' -> 1.0.
+        self.assertEqual(parse_quantities("1.300kg"), [(1300.0, "scalar", 1300.0)])
+        self.assertEqual(parse_quantities("32,25m"), [(32.25, "scalar", 32.25)])
+        # Range hyphens must not be consumed as unary minus signs; genuine unary minus stays negative.
+        self.assertEqual(parse_quantities("0,5%-1%"), [(0.5, "percent", 0.5), (1.0, "percent", 1.0)])
+        self.assertEqual(
+            [q[2] for q in parse_quantities("26/7 -11/8/2024")],
+            [26.0, 7.0, 11.0, 8.0, 2024.0],
+        )
+        self.assertEqual(parse_quantities("Nhiệt độ -5°C"), [(-5.0, "scalar", -5.0)])
+        self.assertEqual(
+            evaluate_numeric_claim("26/7 - 11/8/2024, Pháp", ["26/7 -11/8/2024, PHÁP"]).status,
+            "consistent",
+        )
+
+        # CLAP _load_wav_48k_mono must catch wave.Error on IEEE-float WAV (format tag 3) and invoke FFmpeg fallback.
+        with tempfile.TemporaryDirectory() as td:
+            f32_wav = Path(td) / "float32.wav"
+            # Minimal valid IEEE-float (wFormatTag=3) WAV header that stdlib wave.open rejects with Error: unknown format: 3.
+            sr, ch, bps = 16000, 1, 32
+            data_bytes = b"\x00\x00\x00\x00" * 160
+            fmt_chunk = struct.pack("<HHIIHH", 3, ch, sr, sr * ch * (bps // 8), ch * (bps // 8), bps)
+            riff = (
+                b"RIFF"
+                + struct.pack("<I", 36 + len(data_bytes))
+                + b"WAVEfmt "
+                + struct.pack("<I", len(fmt_chunk))
+                + fmt_chunk
+                + b"data"
+                + struct.pack("<I", len(data_bytes))
+                + data_bytes
+            )
+            f32_wav.write_bytes(riff)
+            pcm16_wav = Path(td) / "pcm16.wav"
+            with wave.open(str(pcm16_wav), "wb") as wf:
+                wf.setnchannels(1)
+                wf.setsampwidth(2)
+                wf.setframerate(48000)
+                wf.writeframes(b"\x00\x00" * 480)
+            called: list[Path] = []
+
+            def _fake_extract(src: Path, _out: Path, *, sample_rate: int) -> dict[str, str]:
+                called.append(src)
+                self.assertEqual(sample_rate, 48000)
+                return {"status": "ok", "wav_path": str(pcm16_wav)}
+
+            with patch("src.vietmedia.perception.audio_asr.extract_audio_wav_pcm", side_effect=_fake_extract):
+                arr = _load_wav_48k_mono(f32_wav, Path(td))
+            self.assertEqual(called, [f32_wav])
+            self.assertIsNotNone(arr)
+            assert arr is not None
+            self.assertEqual(arr.shape, (480,))
+
 
 if __name__ == "__main__":
     unittest.main()

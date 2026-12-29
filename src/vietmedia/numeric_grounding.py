@@ -13,8 +13,8 @@ from typing import Any
 
 _CLAUSE_SPLIT_RE = re.compile(r"[\n|;]+|(?<=\D)\.(?=\s)|(?<=\d)\.(?=\s)")
 _QTY_RE = re.compile(
-    r"(?<![\w])([-+]?\d{1,3}(?:\.\d{3})+(?:,\d+)?|[-+]?\d{1,3}(?:,\d{3})+(?:\.\d+)?|[-+]?\d+(?:[.,]\d+)?)"
-    r"(?:\s*(%|nghìn|ngàn|triệu|tỷ|tỉ))?(?![\w])",
+    r"(?<![\w])([-+])?(\d{1,3}(?:\.\d{3})+(?:,\d+)?|\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:[.,]\d+)?)"
+    r"(?:\s*(%|nghìn|ngàn|triệu|tỷ|tỉ)(?![\w]))?(?!\d|[.,]\d)",
     re.IGNORECASE,
 )
 _UNIT_SCALES = {
@@ -65,12 +65,24 @@ def _normalize_numeric_raw(raw: str) -> str:
     return raw.replace(",", ".")
 
 
+def _is_range_hyphen(text: str, sign_idx: int) -> bool:
+    """True when '-' joins two numeric/date bounds (e.g. '0,5%-1%', '26/7 -11/8') rather than negating."""
+    j = sign_idx - 1
+    while j >= 0 and text[j].isspace():
+        j -= 1
+    return j >= 0 and (text[j].isdigit() or text[j] in "%°")
+
+
 def parse_quantities(text: str) -> list[Quantity]:
-    """Return (scaled_value, unit_group, raw_value) preserving locale decimals and VI scales."""
+    """Return (scaled_value, unit_group, raw_value) preserving locale decimals, attached units, and ranges."""
+    src = str(text or "")
     out: list[Quantity] = []
-    for raw, unit in _QTY_RE.findall(str(text or "")):
+    for m in _QTY_RE.finditer(src):
+        sign, num, unit = m.group(1) or "", m.group(2), m.group(3) or ""
+        if sign == "-" and _is_range_hyphen(src, m.start(1)):
+            sign = ""
         try:
-            rv = float(_normalize_numeric_raw(raw))
+            rv = float(_normalize_numeric_raw(f"{sign}{num}"))
         except ValueError:
             continue
         grp, scale = _UNIT_SCALES.get(unit.lower(), ("scalar", 1.0))
