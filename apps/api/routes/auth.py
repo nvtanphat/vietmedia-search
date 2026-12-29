@@ -33,11 +33,22 @@ _LOGIN_LOCK = Lock()
 _LOGIN_ATTEMPTS: dict[str, deque[float]] = defaultdict(deque)
 _LOGIN_WINDOW_S = 60.0
 _LOGIN_MAX_ATTEMPTS = 15
+_LOGIN_MAX_KEYS = 4096
+
+
+def _prune_login_attempts(now: float) -> None:
+    stale = [k for k, dq in _LOGIN_ATTEMPTS.items() if not dq or now - dq[-1] > _LOGIN_WINDOW_S]
+    for k in stale:
+        _LOGIN_ATTEMPTS.pop(k, None)
+    while len(_LOGIN_ATTEMPTS) >= _LOGIN_MAX_KEYS:
+        _LOGIN_ATTEMPTS.pop(next(iter(_LOGIN_ATTEMPTS)), None)
 
 
 def _check_login_rate_limit(key: str) -> None:
     now = time.monotonic()
     with _LOGIN_LOCK:
+        if len(_LOGIN_ATTEMPTS) >= _LOGIN_MAX_KEYS and key not in _LOGIN_ATTEMPTS:
+            _prune_login_attempts(now)
         bucket = _LOGIN_ATTEMPTS[key]
         while bucket and now - bucket[0] > _LOGIN_WINDOW_S:
             bucket.popleft()

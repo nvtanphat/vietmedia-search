@@ -5,98 +5,22 @@ from __future__ import annotations
 import re
 import unicodedata
 
-from src.vietmedia.grounding import EvidenceItem
+from src.vietmedia.grounding import EvidenceItem, has_numeric_conflict, parse_numeric_values, parse_quantities
 from src.vietmedia.retrieval.hybrid import tokenize_vi
 
+__all__ = [
+    "build_multimodal_qa_context",
+    "compute_question_aware_allocation_weights",
+    "format_evidence_line",
+    "has_numeric_conflict",
+    "parse_numeric_values",
+    "parse_quantities",
+    "select_grounded_citations",
+    "select_relevant_ocr_context",
+    "verify_citation_support",
+]
+
 _SEG_SPLIT_RE = re.compile(r"[\n|;]+")
-_CLAUSE_SPLIT_RE = re.compile(r"[\n|;]+|(?<=\D)\.(?=\s)|(?<=\d)\.(?=\s)")
-_NUM_TOKEN_RE = re.compile(
-    r"(?<![\w])[-+]?\d{1,3}(?:\.\d{3})+(?:,\d+)?(?![\w])"
-    r"|(?<![\w])[-+]?\d{1,3}(?:,\d{3})+(?:\.\d+)?(?![\w])"
-    r"|(?<![\w])[-+]?\d+(?:[.,]\d+)?(?![\w])"
-)
-_ARITH_CUES = ("tổng", "cộng", "gộp", "chênh", "hiệu", "trung bình", "tbc", "sum", "total", "diff", "average", "mean")
-
-
-def _normalize_numeric_raw(raw: str) -> str:
-    if "." in raw and "," in raw:
-        return raw.replace(".", "").replace(",", ".") if raw.rfind(",") > raw.rfind(".") else raw.replace(",", "")
-    if raw.count(".") > 1 or (raw.count(".") == 1 and len(raw.split(".")[-1]) == 3):
-        return raw.replace(".", "")
-    if raw.count(",") > 1 or (raw.count(",") == 1 and len(raw.split(",")[-1]) == 3):
-        return raw.replace(",", "")
-    return raw.replace(",", ".")
-
-
-def parse_numeric_values(text: str) -> list[float]:
-    """Parse Vietnamese/English numeric literals preserving thousands grouping (e.g. 1.234.567)."""
-    vals: list[float] = []
-    for raw in _NUM_TOKEN_RE.findall(str(text or "")):
-        try:
-            vals.append(float(_normalize_numeric_raw(raw)))
-        except ValueError:
-            continue
-    return vals
-
-
-def _is_year(n: float) -> bool:
-    return n.is_integer() and 1900 <= n <= 2100
-
-
-def _clause_year_vals(clause: str) -> tuple[int, list[float]] | None:
-    nums = parse_numeric_values(clause)
-    yrs = {int(n) for n in nums if _is_year(n)}
-    vals = [n for n in nums if not _is_year(n)]
-    return (next(iter(yrs)), vals) if len(yrs) == 1 and vals else None
-
-
-def _year_value_map(texts: list[str]) -> dict[int, set[float]]:
-    ymap: dict[int, set[float]] = {}
-    for txt in texts:
-        for cl in _CLAUSE_SPLIT_RE.split(str(txt or "")):
-            if pair := _clause_year_vals(cl):
-                ymap.setdefault(pair[0], set()).update(pair[1])
-    return ymap
-
-
-def _derived_arithmetic_set(ev_vals: list[float]) -> set[float]:
-    if len(ev_vals) < 2:
-        return set()
-    out, cap = {sum(ev_vals), sum(ev_vals) / len(ev_vals)}, ev_vals[:16]
-    for i, a in enumerate(cap):
-        for b in cap[i + 1 :]:
-            out.update((a + b, abs(a - b), (a + b) / 2.0))
-    return out
-
-
-def _matches_any(val: float, pool: set[float]) -> bool:
-    return any(abs(val - ref) <= 1e-6 for ref in pool)
-
-
-def _year_conflict(answer_vi: str, evidence_texts: list[str]) -> bool:
-    ev_ymap = _year_value_map(evidence_texts)
-    for y, vs in _year_value_map([answer_vi]).items():
-        if (ref := ev_ymap.get(y)) and any(not _matches_any(v, ref) for v in vs):
-            return True
-    return False
-
-
-def _allowed_pool(answer_vi: str, ev_all: list[float]) -> set[float]:
-    pool = set(ev_all)
-    if any(cue in str(answer_vi or "").lower() for cue in _ARITH_CUES):
-        pool.update(_derived_arithmetic_set([n for n in ev_all if not _is_year(n)]))
-    return pool
-
-
-def has_numeric_conflict(answer_vi: str, evidence_texts: list[str], *, question_vi: str = "") -> bool:
-    """Deterministic lexical/numeric consistency check (year-bound swaps, thousands parsing, simple sums)."""
-    ev_all = [n for t in evidence_texts for n in parse_numeric_values(t)]
-    if not ev_all:
-        return False
-    if _year_conflict(answer_vi, evidence_texts):
-        return True
-    pool, q_set = _allowed_pool(answer_vi, ev_all), set(parse_numeric_values(question_vi))
-    return any(not _matches_any(n, pool) for n in parse_numeric_values(answer_vi) if not _matches_any(n, q_set))
 
 
 def _norm_tokens(text: str) -> set[str]:
@@ -142,9 +66,7 @@ def select_relevant_ocr_context(question_vi: str, ocr_text: str | None, *, max_c
 
 
 def _base_weight(idx: int, retrieval_scores: list[float] | None, max_sc: float, use_scores: bool) -> float:
-    if use_scores and retrieval_scores:
-        return 0.8 + 0.2 * (max(0.0, float(retrieval_scores[idx])) / max_sc)
-    return 1.0
+    return 0.8 + 0.2 * (max(0.0, float(retrieval_scores[idx])) / max_sc) if (use_scores and retrieval_scores) else 1.0
 
 
 def compute_question_aware_allocation_weights(
@@ -248,24 +170,29 @@ def verify_citation_support(
     }
 
 
+def _format_ocr_field(item: EvidenceItem, question_vi: str, max_ocr_chars: int) -> str:
+    if not item.ocr_text:
+        return ""
+    return (
+        select_relevant_ocr_context(question_vi, item.ocr_text, max_chars=max_ocr_chars)
+        if question_vi
+        else item.ocr_text[:max_ocr_chars]
+    )
+
+
 def format_evidence_line(
     item: EvidenceItem, *, question_vi: str = "", max_ocr_chars: int = 600, max_asr_chars: int = 600
 ) -> str:
     """Format one EvidenceItem into a compact Vietnamese multimodal proxy line."""
     parts = [f"- [{item.evidence_id}] source={item.source_image_id} type={item.media_type}"]
     if item.timestamp_ms is not None:
-        end_part = f"..{item.end_timestamp_ms}ms" if item.end_timestamp_ms is not None else "ms"
-        parts.append(f"t={item.timestamp_ms}{end_part}")
+        parts.append(
+            f"t={item.timestamp_ms}{'..' + str(item.end_timestamp_ms) + 'ms' if item.end_timestamp_ms is not None else 'ms'}"
+        )
     if item.bbox is not None:
         parts.append(f"bbox=[{','.join(f'{v:.2f}' for v in item.bbox)}]")
-    if item.ocr_text:
-        ocr_sel = (
-            select_relevant_ocr_context(question_vi, item.ocr_text, max_chars=max_ocr_chars)
-            if question_vi
-            else item.ocr_text[:max_ocr_chars]
-        )
-        if ocr_sel:
-            parts.append(f"OCR: {ocr_sel}")
+    if ocr_sel := _format_ocr_field(item, question_vi, max_ocr_chars):
+        parts.append(f"OCR: {ocr_sel}")
     if item.asr_text:
         parts.append(f"ASR_transcript: {item.asr_text[:max_asr_chars]}")
     if item.audio_events:

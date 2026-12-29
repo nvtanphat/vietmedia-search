@@ -54,8 +54,8 @@ def build_intent_response(
 
 
 def check_workspace_quota(db: Session, workspace_id: str, new_bytes: int) -> None:
-    """Fail closed with HTTP 413 when live workspace bytes + new_bytes exceeds quota."""
-    ws = db.get(Workspace, workspace_id)
+    """Fail closed with HTTP 413 when live workspace bytes + new_bytes exceeds quota (row-locked on PG)."""
+    ws = db.scalar(select(Workspace).where(Workspace.id == workspace_id).with_for_update())
     if ws is None:
         return
     stmt = (
