@@ -59,15 +59,33 @@ def _append_unique(parts: list[str], text: str | None) -> None:
         parts.append(clean)
 
 
-def _target_segment_ids(db: Session, seg: Segment, win_s: int | None, win_e: int | None) -> list[str]:
+def _is_narrow_overlap(kind: str, ukey: str, ss: int | None, se: int | None, win_s: int, win_e: int) -> bool:
+    return not (kind == "clip" and ukey == "global") and _overlaps_window(ss, se, win_s, win_e)
+
+
+def _is_strictly_wider(ss: int | None, se: int | None, win_s: int, win_e: int) -> bool:
+    return (ss is not None and ss < win_s) or (se is not None and se > win_e)
+
+
+def _partition_window_rows(rows: list[Any], seg_id: str, win_s: int, win_e: int) -> tuple[list[str], set[str]]:
+    has_narrow = any(_is_narrow_overlap(k, u, ss, se, win_s, win_e) for _sid, k, u, ss, se in rows)
+    wider_ids = {sid for sid, _k, _u, ss, se in rows if has_narrow and _is_strictly_wider(ss, se, win_s, win_e)}
+    target = [sid for sid, _k, _u, ss, se in rows if sid == seg_id or _overlaps_window(ss, se, win_s, win_e)]
+    return target, wider_ids
+
+
+def _target_segment_ids(db: Session, seg: Segment, win_s: int | None, win_e: int | None) -> tuple[list[str], set[str]]:
+    """Return overlapping segment IDs and IDs of wider root clips whose untimed text must not leak."""
     if win_s is None or win_e is None or win_e <= win_s:
-        return [seg.id]
-    rows = db.execute(
-        select(Segment.id, Segment.start_ms, Segment.end_ms).where(
-            Segment.asset_version_id == seg.asset_version_id, Segment.generation == seg.generation
-        )
-    ).all()
-    return [sid for sid, ss, se in rows if sid == seg.id or _overlaps_window(ss, se, win_s, win_e)]
+        return [seg.id], set()
+    rows = list(
+        db.execute(
+            select(Segment.id, Segment.kind, Segment.unit_key, Segment.start_ms, Segment.end_ms).where(
+                Segment.asset_version_id == seg.asset_version_id, Segment.generation == seg.generation
+            )
+        ).all()
+    )
+    return _partition_window_rows(rows, seg.id, win_s, win_e)
 
 
 def _consume_artifact_row(
@@ -77,34 +95,38 @@ def _consume_artifact_row(
     win_s: int | None,
     win_e: int | None,
     buckets: tuple[list[str], list[str], list[str]],
+    *,
+    is_wider_parent: bool = False,
 ) -> None:
     if mod in ("asr", "transcript"):
         span_txt = _spans_text_in_window(spans, win_s, win_e)
         if span_txt is not None:
             _append_unique(buckets[1], span_txt)
             return
-        if _has_timed_spans(spans):
+        if _has_timed_spans(spans) or is_wider_parent:
             return
+    elif mod == "ocr" and is_wider_parent:
+        return
     _append_artifact_text(mod, txt, *buckets)
 
 
 def load_segment_multimodal_texts(
     db: Session, seg: Segment | None, *, start_ms: int | None = None, end_ms: int | None = None
 ) -> tuple[str | None, str | None, tuple[str, ...]]:
-    """Load OCR/ASR/CLAP texts joined to [start_ms, end_ms] when given, avoiding cross-segment mismatch."""
+    """Load OCR/ASR/CLAP texts joined to [start_ms, end_ms] without leaking global clip OCR/ASR into sub-windows."""
     if seg is None:
         return None, None, ()
     win_s = start_ms if start_ms is not None else seg.start_ms
     win_e = end_ms if end_ms is not None else seg.end_ms
-    target_ids = _target_segment_ids(db, seg, win_s, win_e)
-    stmt = select(Artifact.modality, Artifact.text_content, Artifact.spans_json).where(
+    target_ids, wider_ids = _target_segment_ids(db, seg, win_s, win_e)
+    stmt = select(Artifact.segment_id, Artifact.modality, Artifact.text_content, Artifact.spans_json).where(
         Artifact.segment_id.in_(target_ids),
         Artifact.modality.in_(("ocr", "asr", "transcript", "audio_events", "clap")),
         Artifact.text_content.is_not(None),
     )
     buckets: tuple[list[str], list[str], list[str]] = ([], [], [])
-    for mod, txt, spans in db.execute(stmt).all():
-        _consume_artifact_row(mod, txt, spans, win_s, win_e, buckets)
+    for sid, mod, txt, spans in db.execute(stmt).all():
+        _consume_artifact_row(mod, txt, spans, win_s, win_e, buckets, is_wider_parent=(sid in wider_ids))
     return (
         " | ".join(dict.fromkeys(buckets[0])) or None,
         " | ".join(dict.fromkeys(buckets[1])) or None,

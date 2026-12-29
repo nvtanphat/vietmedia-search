@@ -29,8 +29,8 @@ from apps.api.services.jobs import claim_job_atomic, renew_job_lease
 from apps.api.services.qa_pipeline.candidate_media import fetch_verified_blob
 from apps.api.services.qa_pipeline.media_loaders import load_segment_multimodal_texts
 from apps.api.services.qa_pipeline.rag_orchestrator import _resolve_modality_and_text
-from apps.api.services.search_lexical import fuse_rankings, run_lexical_branch
-from apps.api.services.search_pipeline.multimodal import _candidate_video_ids
+from apps.api.services.search_lexical import _corpus_sig, fuse_rankings, run_lexical_branch
+from apps.api.services.search_pipeline.multimodal import _candidate_video_ids, _spans_for_video
 from offline.evaluation.validation.common import build_connected_component_splits, compute_paired_bootstrap_ci
 from offline.training.joint.balanced_qa import build_balanced_train_split
 from src.vietmedia.grounding import EvidenceItem
@@ -39,7 +39,7 @@ from src.vietmedia.perception.audio_clap import translate_acoustic_query_vi_to_e
 from src.vietmedia.qa.adaptive_rag import evaluate_claim_grounding
 from src.vietmedia.qa.context_selector import CandidateEvidence
 from src.vietmedia.qa.contracts import wrap_direct_answer_as_grounded_response
-from src.vietmedia.qa.grounding_context import verify_citation_support
+from src.vietmedia.qa.grounding_context import has_numeric_conflict, parse_numeric_values, verify_citation_support
 from src.vietmedia.retrieval import TemporalEvidenceSpan, TemporalProposal, fuse_temporal_modalities
 
 
@@ -72,6 +72,44 @@ class TestVideoFusionOcrAndClap(unittest.TestCase):
         clap_hits = [{"payload": {"kind": "video", "asset_id": "v_aud"}}]
         vids = _candidate_video_ids([], clap_hits=clap_hits, aux_asset_ids=["v_ocr"])
         self.assertEqual(vids, ["v_aud", "v_ocr"])
+        dense_full = [{"payload": {"kind": "video", "asset_id": f"v{i}"}} for i in range(6)]
+        fair = _candidate_video_ids(dense_full, clap_hits=clap_hits, aux_asset_ids=["v_ocr"], cap=5)
+        self.assertIn("v_aud", fair)
+        self.assertIn("v_ocr", fair)
+
+    def test_spans_for_video_never_leak_cross_video_or_root_thumb_ocr(self) -> None:
+        db = _sqlite_session()
+        ws = Workspace(id="w1", name="WS")
+        a_vid = Asset(id="A", workspace_id="w1", kind="video", filename="a.mp4", status="READY", active_generation="g1")
+        b_vid = Asset(id="B", workspace_id="w1", kind="video", filename="b.mp4", status="READY", active_generation="g1")
+        va = AssetVersion(id="va", asset_id="A", sha256="1" * 64, blob_key="ka", mime="video/mp4", bytes=10)
+        vb = AssetVersion(id="vb", asset_id="B", sha256="2" * 64, blob_key="kb", mime="video/mp4", bytes=10)
+        s_a_kf = Segment(
+            id="s_a_kf",
+            asset_version_id="va",
+            generation="g1",
+            kind="keyframe",
+            unit_key="kf_0",
+            start_ms=1000,
+            end_ms=5000,
+            feature_state="ready",
+        )
+        s_a_root = Segment(
+            id="s_a_root",
+            asset_version_id="va",
+            generation="g1",
+            kind="clip",
+            unit_key="global",
+            start_ms=0,
+            end_ms=30000,
+            feature_state="ready",
+        )
+        db.add_all([ws, a_vid, b_vid, va, vb, s_a_kf, s_a_root])
+        db.commit()
+        ranked = [("s_a_kf", 2.5), ("s_a_root", 1.5)]
+        self.assertEqual(_spans_for_video(db, "w1", "g1", "B", ranked, "ocr"), [])
+        spans_a = _spans_for_video(db, "w1", "g1", "A", ranked, "ocr")
+        self.assertEqual([sp.segment_id for sp in spans_a], ["s_a_kf"])
 
     def test_hierarchical_video_units_attach_ocr_source_path(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -150,6 +188,18 @@ class TestSearchFusionAndQAGrounding(unittest.TestCase):
         b_hit = next(h for h in res if h["asset_id"] == "B")
         self.assertEqual(b_hit["matched_modality"], "visual_vi")
         self.assertIsNone(b_hit["snippet"])
+
+    def test_asset_fusion_no_long_video_bias_and_bm25_content_sig(self) -> None:
+        # 10 weak segments on A must NOT outrank 1 strong segment on B within the same modality.
+        weak_a = [{"score": 0.12, "payload": {"segment_id": f"a_{i}", "asset_id": "A"}} for i in range(10)]
+        strong_b = [{"score": 0.95, "payload": {"segment_id": "b_0", "asset_id": "B"}}]
+        s2a = {**{f"a_{i}": "A" for i in range(10)}, "b_0": "B"}
+        res = fuse_rankings(weak_a + strong_b, [], s2a, {}, rrf_k=60, top_k=5)
+        self.assertEqual(res[0]["asset_id"], "B")
+        self.assertAlmostEqual(res[0]["score"], 0.95, places=4)
+        self.assertAlmostEqual(res[1]["score"], 0.12, places=4)
+        # Same segment ID and same length text ("17 triệu" vs "99 triệu") must produce different BM25 cache keys.
+        self.assertNotEqual(_corpus_sig(["seg_1"], ["17 triệu"]), _corpus_sig(["seg_1"], ["99 triệu"]))
 
     def test_lexical_branch_excludes_asr_when_dedicated_asr_runs(self) -> None:
         db = _sqlite_session()
@@ -282,6 +332,64 @@ class TestSearchFusionAndQAGrounding(unittest.TestCase):
             "Doanh thu năm 2024 là 17 triệu đồng.", ev, question_vi="Doanh thu năm 2024 là bao nhiêu?"
         )
         self.assertEqual(ok.status, "answered")
+        # Adversarial numeric cases from commit 27ee466 audit:
+        self.assertEqual(parse_numeric_values("1.234.567 đồng"), [1234567.0])
+        self.assertEqual(parse_numeric_values("1.234.567,89"), [1234567.89])
+        self.assertTrue(has_numeric_conflict("2024: 99 triệu; 2025: 17 triệu", ["2024: 17 triệu; 2025: 99 triệu"]))
+        self.assertFalse(has_numeric_conflict("Tổng 30 triệu", ["10 triệu và 20 triệu"]))
+        self.assertFalse(has_numeric_conflict("2024: 17 triệu; 2025: 99 triệu", ["2024: 17 triệu; 2025: 99 triệu"]))
+
+    def test_qa_temporal_join_skips_wider_parent_untimed_ocr_and_asr(self) -> None:
+        db = _sqlite_session()
+        ws = Workspace(id="w1", name="WS")
+        a = Asset(id="a1", workspace_id="w1", kind="video", filename="v.mp4", status="READY", active_generation="g1")
+        v = AssetVersion(id="v1", asset_id="a1", sha256="3" * 64, blob_key="k", mime="video/mp4", bytes=10)
+        clip = Segment(
+            id="clip",
+            asset_version_id="v1",
+            generation="g1",
+            kind="clip",
+            unit_key="global",
+            start_ms=0,
+            end_ms=60000,
+            feature_state="ready",
+        )
+        kf = Segment(
+            id="kf45",
+            asset_version_id="v1",
+            generation="g1",
+            kind="keyframe",
+            unit_key="kf_45",
+            start_ms=40000,
+            end_ms=50000,
+            feature_state="ready",
+        )
+        db.add_all(
+            [
+                ws,
+                a,
+                v,
+                clip,
+                kf,
+                Artifact(
+                    segment_id="clip",
+                    modality="ocr",
+                    text_content="chữ thumbnail giây 0",
+                    producer_version="o",
+                    source_hash="1",
+                ),
+                Artifact(
+                    segment_id="kf45",
+                    modality="ocr",
+                    text_content="chữ slide giây 45",
+                    producer_version="o",
+                    source_hash="2",
+                ),
+            ]
+        )
+        db.commit()
+        ocr, _asr, _ev = load_segment_multimodal_texts(db, clip, start_ms=40000, end_ms=50000)
+        self.assertEqual(ocr, "chữ slide giây 45")
 
 
 class TestIntegrityLeakageAndBatchSafety(unittest.TestCase):

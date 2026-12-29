@@ -9,36 +9,94 @@ from src.vietmedia.grounding import EvidenceItem
 from src.vietmedia.retrieval.hybrid import tokenize_vi
 
 _SEG_SPLIT_RE = re.compile(r"[\n|;]+")
-_NUM_TOKEN_RE = re.compile(r"-?\d+(?:[.,]\d+)?")
+_CLAUSE_SPLIT_RE = re.compile(r"[\n|;]+|(?<=\D)\.(?=\s)|(?<=\d)\.(?=\s)")
+_NUM_TOKEN_RE = re.compile(
+    r"(?<![\w])[-+]?\d{1,3}(?:\.\d{3})+(?:,\d+)?(?![\w])"
+    r"|(?<![\w])[-+]?\d{1,3}(?:,\d{3})+(?:\.\d+)?(?![\w])"
+    r"|(?<![\w])[-+]?\d+(?:[.,]\d+)?(?![\w])"
+)
+_ARITH_CUES = ("tổng", "cộng", "gộp", "chênh", "hiệu", "trung bình", "tbc", "sum", "total", "diff", "average", "mean")
 
 
-def _parse_numeric_tokens(text: str) -> set[float]:
-    vals: set[float] = set()
+def _normalize_numeric_raw(raw: str) -> str:
+    if "." in raw and "," in raw:
+        return raw.replace(".", "").replace(",", ".") if raw.rfind(",") > raw.rfind(".") else raw.replace(",", "")
+    if raw.count(".") > 1 or (raw.count(".") == 1 and len(raw.split(".")[-1]) == 3):
+        return raw.replace(".", "")
+    if raw.count(",") > 1 or (raw.count(",") == 1 and len(raw.split(",")[-1]) == 3):
+        return raw.replace(",", "")
+    return raw.replace(",", ".")
+
+
+def parse_numeric_values(text: str) -> list[float]:
+    """Parse Vietnamese/English numeric literals preserving thousands grouping (e.g. 1.234.567)."""
+    vals: list[float] = []
     for raw in _NUM_TOKEN_RE.findall(str(text or "")):
-        norm = (
-            raw.replace(".", "").replace(",", ".")
-            if raw.count(".") >= 1 and raw.count(",") == 0 and len(raw.split(".")[-1]) == 3
-            else raw.replace(",", ".")
-        )
         try:
-            vals.add(float(norm))
+            vals.append(float(_normalize_numeric_raw(raw)))
         except ValueError:
             continue
     return vals
 
 
+def _is_year(n: float) -> bool:
+    return n.is_integer() and 1900 <= n <= 2100
+
+
+def _clause_year_vals(clause: str) -> tuple[int, list[float]] | None:
+    nums = parse_numeric_values(clause)
+    yrs = {int(n) for n in nums if _is_year(n)}
+    vals = [n for n in nums if not _is_year(n)]
+    return (next(iter(yrs)), vals) if len(yrs) == 1 and vals else None
+
+
+def _year_value_map(texts: list[str]) -> dict[int, set[float]]:
+    ymap: dict[int, set[float]] = {}
+    for txt in texts:
+        for cl in _CLAUSE_SPLIT_RE.split(str(txt or "")):
+            if pair := _clause_year_vals(cl):
+                ymap.setdefault(pair[0], set()).update(pair[1])
+    return ymap
+
+
+def _derived_arithmetic_set(ev_vals: list[float]) -> set[float]:
+    if len(ev_vals) < 2:
+        return set()
+    out, cap = {sum(ev_vals), sum(ev_vals) / len(ev_vals)}, ev_vals[:16]
+    for i, a in enumerate(cap):
+        for b in cap[i + 1 :]:
+            out.update((a + b, abs(a - b), (a + b) / 2.0))
+    return out
+
+
+def _matches_any(val: float, pool: set[float]) -> bool:
+    return any(abs(val - ref) <= 1e-6 for ref in pool)
+
+
+def _year_conflict(answer_vi: str, evidence_texts: list[str]) -> bool:
+    ev_ymap = _year_value_map(evidence_texts)
+    for y, vs in _year_value_map([answer_vi]).items():
+        if (ref := ev_ymap.get(y)) and any(not _matches_any(v, ref) for v in vs):
+            return True
+    return False
+
+
+def _allowed_pool(answer_vi: str, ev_all: list[float]) -> set[float]:
+    pool = set(ev_all)
+    if any(cue in str(answer_vi or "").lower() for cue in _ARITH_CUES):
+        pool.update(_derived_arithmetic_set([n for n in ev_all if not _is_year(n)]))
+    return pool
+
+
 def has_numeric_conflict(answer_vi: str, evidence_texts: list[str], *, question_vi: str = "") -> bool:
-    """Return True if answer asserts numbers contradicting numeric evidence (excluding question numbers)."""
-    ev_nums: set[float] = set()
-    for txt in evidence_texts:
-        ev_nums.update(_parse_numeric_tokens(txt))
-    if not ev_nums:
+    """Deterministic lexical/numeric consistency check (year-bound swaps, thousands parsing, simple sums)."""
+    ev_all = [n for t in evidence_texts for n in parse_numeric_values(t)]
+    if not ev_all:
         return False
-    q_nums = _parse_numeric_tokens(question_vi)
-    ans_nums = _parse_numeric_tokens(answer_vi) - q_nums
-    if not ans_nums:
-        return False
-    return any(all(abs(a - e) > 1e-6 for e in ev_nums) for a in ans_nums)
+    if _year_conflict(answer_vi, evidence_texts):
+        return True
+    pool, q_set = _allowed_pool(answer_vi, ev_all), set(parse_numeric_values(question_vi))
+    return any(not _matches_any(n, pool) for n in parse_numeric_values(answer_vi) if not _matches_any(n, q_set))
 
 
 def _norm_tokens(text: str) -> set[str]:
@@ -47,14 +105,11 @@ def _norm_tokens(text: str) -> set[str]:
 
 
 def _evidence_text_blob(item: EvidenceItem) -> str:
-    parts = [item.ocr_text or "", item.asr_text or "", " ".join(item.audio_events)]
-    return " ".join(p for p in parts if p.strip())
+    return " ".join(p for p in (item.ocr_text or "", item.asr_text or "", " ".join(item.audio_events)) if p.strip())
 
 
 def _token_overlap_ratio(query_toks: set[str], target_toks: set[str]) -> float:
-    if not query_toks or not target_toks:
-        return 0.0
-    return sum(1 for tok in query_toks if tok in target_toks) / len(query_toks)
+    return sum(1 for tok in query_toks if tok in target_toks) / len(query_toks) if (query_toks and target_toks) else 0.0
 
 
 def _pack_top_segments(segs: list[str], q_toks: set[str], max_chars: int) -> str:
@@ -152,11 +207,7 @@ def select_grounded_citations(
     if not supplied_evidence or max_citations <= 0:
         return []
     ans_toks, q_toks = _norm_tokens(answer_vi), _norm_tokens(question_vi)
-    scored = [
-        res
-        for idx, item in enumerate(supplied_evidence)
-        if (res := _score_citation_item(idx, item, ans_toks, q_toks)) is not None
-    ]
+    scored = [r for i, it in enumerate(supplied_evidence) if (r := _score_citation_item(i, it, ans_toks, q_toks))]
     if scored:
         scored.sort(reverse=True)
         return [eid for _sc, _nidx, eid in scored[:max_citations]]
@@ -164,43 +215,31 @@ def select_grounded_citations(
 
 
 def _is_supported_by_item(ans_toks: set[str], item: EvidenceItem | None) -> bool:
-    if not ans_toks or item is None:
-        return False
-    blob_toks = _norm_tokens(_evidence_text_blob(item))
+    blob_toks = _norm_tokens(_evidence_text_blob(item)) if (ans_toks and item is not None) else set()
     return bool(blob_toks) and _token_overlap_ratio(ans_toks, blob_toks) > 0.0
 
 
-def _support_status_label(
-    ref_valid: bool, supported_ids: list[str], has_text: bool, numeric_conflict: bool = False
-) -> str:
-    if numeric_conflict:
+def _support_status_label(ref_valid: bool, supported_ids: list[str], has_text: bool, conflict: bool = False) -> str:
+    if conflict:
         return "numeric_mismatch"
     if supported_ids:
         return "lexical_supported"
     return "unverified_visual" if (ref_valid and not has_text) else "unsupported"
 
 
-def _cited_blobs(cited_ids: list[str], ev_by_id: dict[str, EvidenceItem]) -> list[str]:
-    return [_evidence_text_blob(ev_by_id[c]) for c in cited_ids if c in ev_by_id]
-
-
 def verify_citation_support(
-    answer_vi: str,
-    cited_evidence_ids: list[str],
-    supplied_evidence: list[EvidenceItem],
-    *,
-    question_vi: str = "",
+    answer_vi: str, cited_evidence_ids: list[str], supplied_evidence: list[EvidenceItem], *, question_vi: str = ""
 ) -> dict[str, object]:
     """Distinguish reference membership from lexical/numeric answer-to-evidence support."""
     ev_by_id = {e.evidence_id: e for e in supplied_evidence}
     ans_toks = _norm_tokens(answer_vi)
     ref_valid = bool(cited_evidence_ids) and all(cid in ev_by_id for cid in cited_evidence_ids)
-    blobs = _cited_blobs(cited_evidence_ids, ev_by_id)
+    blobs = [_evidence_text_blob(ev_by_id[c]) for c in cited_evidence_ids if c in ev_by_id]
     conflict = ref_valid and has_numeric_conflict(answer_vi, blobs, question_vi=question_vi)
     supported_ids = (
         [] if conflict else [c for c in cited_evidence_ids if _is_supported_by_item(ans_toks, ev_by_id.get(c))]
     )
-    status = _support_status_label(ref_valid, supported_ids, any(blobs), numeric_conflict=conflict)
+    status = _support_status_label(ref_valid, supported_ids, any(blobs), conflict=conflict)
     return {
         "reference_valid": ref_valid,
         "supported_evidence_ids": supported_ids,

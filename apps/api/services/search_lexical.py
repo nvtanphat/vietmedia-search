@@ -35,7 +35,13 @@ def _cached_bm25_index(cache_key: tuple[Any, ...], build_fn: Any) -> Any:
 def _corpus_sig(doc_ids: list[str], texts: list[str]) -> str:
     h = hashlib.blake2b(digest_size=16)
     for did, txt in zip(doc_ids, texts, strict=True):
-        h.update(f"{did}\x00{len(txt)}\x00".encode())
+        db_bytes = did.encode("utf-8")
+        tb_bytes = txt.encode("utf-8")
+        h.update(f"{len(db_bytes)}:".encode("ascii"))
+        h.update(db_bytes)
+        h.update(f":{len(tb_bytes)}:".encode("ascii"))
+        h.update(tb_bytes)
+        h.update(b"\x00")
     return h.hexdigest()
 
 
@@ -126,109 +132,92 @@ def run_lexical_branch(
     return idx.search(query_vi, top_k=min(100, max(bm25_top_k_cfg, top_k * 5))), s2a, meta, sources
 
 
-def _resolve_mod_and_snippet(has_dense: bool, has_clap: bool, lm: dict[str, str] | None) -> tuple[str, str]:
-    if lm is not None:
-        parts = [p for flag, p in ((has_dense, "visual_vi"), (has_clap, "audio_clap")) if flag]
-        return (f"hybrid:{'+'.join(parts)}+" if parts else "") + lm["matched_modality"], lm.get("snippet") or ""
-    if has_dense and has_clap:
-        return "hybrid:visual_vi+audio_clap", ""
-    return ("audio_clap", "") if has_clap else (("visual_vi", "") if has_dense else ("bm25", ""))
+def _collapse_ranked_to_assets(
+    pairs: list[tuple[str, float]], s2a: dict[str, str]
+) -> tuple[list[str], dict[str, str], dict[str, float]]:
+    """Keep only each asset's single highest-scoring segment within a branch to avoid length bias."""
+    best_seg: dict[str, str] = {}
+    best_score: dict[str, float] = {}
+    for sid, raw_sc in pairs:
+        aid = s2a.get(sid, "")
+        sc = float(raw_sc)
+        if aid and (aid not in best_score or sc > best_score[aid]):
+            best_score[aid], best_seg[aid] = sc, sid
+    ordered = sorted(best_score, key=lambda a: (-best_score[a], a))
+    return ordered, best_seg, best_score
 
 
-def _hit_entry(
-    seg_id: str,
+def _collapse_dense_to_assets(
+    hits: list[dict[str, Any]], s2a: dict[str, str]
+) -> tuple[list[str], dict[str, str], dict[str, float]]:
+    pairs: list[tuple[str, float]] = []
+    for h in hits:
+        pl = h.get("payload") or {}
+        sid, aid = str(pl.get("segment_id") or ""), str(pl.get("asset_id") or "")
+        if sid:
+            if aid:
+                s2a[sid] = aid
+            pairs.append((sid, float(h["score"])))
+    return _collapse_ranked_to_assets(pairs, s2a)
+
+
+def _branch_tag_and_snippet(
+    branch: str, aid: str, branch_best: dict[str, dict[str, str]], lex_meta: dict[str, dict[str, str]]
+) -> tuple[str, str]:
+    if branch not in ("ocr_bm25", "asr_bm25"):
+        return branch, ""
+    lm = lex_meta.get(branch_best[branch][aid]) or {}
+    default_tag = "ocr" if branch == "ocr_bm25" else "asr"
+    return lm.get("matched_modality") or default_tag, lm.get("snippet") or ""
+
+
+def _collect_tags_and_snippet(
+    matched: list[str], aid: str, branch_best: dict[str, dict[str, str]], lex_meta: dict[str, dict[str, str]]
+) -> tuple[str, str]:
+    tags: list[str] = []
+    snippet = ""
+    for branch in matched:
+        tag, snip = _branch_tag_and_snippet(branch, aid, branch_best, lex_meta)
+        snippet = snippet or snip
+        if tag not in tags:
+            tags.append(tag)
+    mod = f"hybrid:{'+'.join(tags)}" if len(tags) >= 2 else (tags[0] if tags else "bm25")
+    return mod, snippet
+
+
+def _format_asset_hit(
+    aid: str,
     score: float,
-    s2a: dict[str, str],
-    dense_map: dict[str, dict[str, Any]],
+    branch_best: dict[str, dict[str, str]],
+    branch_scores: dict[str, dict[str, float]],
     lex_meta: dict[str, dict[str, str]],
-    matched_lex: set[str],
-    clap_map: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    active_lm = lex_meta.get(seg_id) if seg_id in matched_lex else None
-    mod, snippet = _resolve_mod_and_snippet(seg_id in dense_map, seg_id in (clap_map or {}), active_lm)
+    matched = [b for b in ("visual_vi", "audio_clap", "ocr_bm25", "asr_bm25") if aid in branch_best[b]]
+    top_b = max(matched, key=lambda b: branch_scores[b].get(aid, 0.0))
+    mod, snippet = _collect_tags_and_snippet(matched, aid, branch_best, lex_meta)
     return {
-        "asset_id": s2a.get(seg_id, ""),
-        "segment_id": seg_id,
-        "score": float(score),
+        "asset_id": aid,
+        "segment_id": branch_best[top_b][aid],
+        "score": round(float(score), 6),
         "matched_modality": mod,
         "snippet": snippet or None,
     }
 
 
-def _collect_dense_index(
-    hits: list[dict[str, Any]], s2a: dict[str, str]
-) -> tuple[list[str], dict[str, dict[str, Any]]]:
-    ids: list[str] = []
-    by_seg: dict[str, dict[str, Any]] = {}
-    for h in hits:
-        sid, aid = h["payload"].get("segment_id"), h["payload"].get("asset_id")
-        if sid:
-            ids.append(sid)
-            by_seg.setdefault(sid, h)
-            if aid:
-                s2a[sid] = aid
-    return ids, by_seg
-
-
-def _single_branch_hits(
-    d_ids: list[str],
-    d_map: dict[str, dict[str, Any]],
-    c_ids: list[str],
-    c_map: dict[str, dict[str, Any]],
-    lex: list[tuple[str, float]],
-    s2a: dict[str, str],
+def _single_branch_assets(
+    active: dict[str, list[str]],
+    branch_best: dict[str, dict[str, str]],
+    branch_scores: dict[str, dict[str, float]],
     lex_meta: dict[str, dict[str, str]],
-    matched_lex: set[str],
+    top_k: int,
 ) -> list[dict[str, Any]]:
-    if d_ids:
-        return [_hit_entry(s, float(d_map[s]["score"]), s2a, d_map, {}, set()) for s in d_ids]
-    if c_ids:
-        return [_hit_entry(s, float(c_map[s]["score"]), s2a, {}, lex_meta, set(), c_map) for s in c_ids]
-    return [_hit_entry(s, sc, s2a, {}, lex_meta, matched_lex) for s, sc in lex]
-
-
-def _merge_mod_tags(bucket: list[str], raw_mod: str) -> None:
-    for part in raw_mod.replace("hybrid:", "").split("+"):
-        if part and part not in bucket:
-            bucket.append(part)
-
-
-def _aggregate_by_asset(hits: list[dict[str, Any]], top_k: int) -> list[dict[str, Any]]:
-    """Accumulate multimodal scores across distinct segments of the same asset keeping best segment."""
-    best: dict[str, dict[str, Any]] = {}
-    scores: dict[str, float] = {}
-    mods: dict[str, list[str]] = {}
-    for h in hits:
-        aid = str(h.get("asset_id") or "")
-        if not aid:
-            continue
-        sc = float(h.get("score") or 0.0)
-        scores[aid] = scores.get(aid, 0.0) + max(0.0, sc)
-        _merge_mod_tags(mods.setdefault(aid, []), str(h.get("matched_modality") or ""))
-        if aid not in best or sc > float(best[aid]["score"]):
-            best[aid] = dict(h)
+    if not active:
+        return []
+    bname = next(iter(active))
     return [
-        {
-            **best[aid],
-            "score": round(scores[aid], 6),
-            "matched_modality": (
-                f"hybrid:{'+'.join(mods[aid])}" if len(mods[aid]) >= 2 else best[aid]["matched_modality"]
-            ),
-        }
-        for aid in sorted(best, key=lambda a: -scores[a])[:top_k]
+        _format_asset_hit(aid, branch_scores[bname][aid], branch_best, branch_scores, lex_meta)
+        for aid in active[bname][:top_k]
     ]
-
-
-def _active_branches(
-    d_ids: list[str], c_ids: list[str], bm25: list[tuple[str, float]], asr: list[tuple[str, float]]
-) -> dict[str, list[str]]:
-    pairs = (
-        ("visual_vi", d_ids),
-        ("audio_clap", c_ids),
-        ("ocr_bm25", [s for s, _ in bm25]),
-        ("asr_bm25", [s for s, _ in asr]),
-    )
-    return {k: v for k, v in pairs if v}
 
 
 def fuse_rankings(
@@ -243,23 +232,21 @@ def fuse_rankings(
     asr_ranked: list[tuple[str, float]] | None = None,
     branch_weights: dict[str, float] | None = None,
 ) -> list[dict[str, Any]]:
-    """Fuse visual, CLAP (512-d), OCR, and ASR rankings, accumulating evidence per asset honestly."""
-    d_ids, d_map = _collect_dense_index(dense_hits, seg_to_asset)
-    c_ids, c_map = _collect_dense_index(clap_hits or [], seg_to_asset)
-    asr_list = asr_ranked or []
-    matched_lex = {s for s, _ in bm25_ranked} | {s for s, _ in asr_list}
-    branches = _active_branches(d_ids, c_ids, bm25_ranked, asr_list)
-    if len(branches) >= 2:
-        method = "weighted_rrf" if branch_weights else "rrf"
-        fused = fuse_multimodal_rankings(
-            branches, method=method, branch_weights=branch_weights, rrf_k=rrf_k, top_k=min(200, max(50, top_k * 10))
-        )
-        hits = [_hit_entry(s, sc, seg_to_asset, d_map, lex_meta, matched_lex, c_map) for s, sc in fused]
-    else:
-        hits = _single_branch_hits(
-            d_ids, d_map, c_ids, c_map, bm25_ranked or asr_list, seg_to_asset, lex_meta, matched_lex
-        )
-    return _aggregate_by_asset(hits, top_k=top_k)
+    """Aggregate each branch to best-segment-per-asset first, then fuse across distinct modalities."""
+    d_ord, d_seg, d_sc = _collapse_dense_to_assets(dense_hits, seg_to_asset)
+    c_ord, c_seg, c_sc = _collapse_dense_to_assets(clap_hits or [], seg_to_asset)
+    o_ord, o_seg, o_sc = _collapse_ranked_to_assets(bm25_ranked, seg_to_asset)
+    a_ord, a_seg, a_sc = _collapse_ranked_to_assets(asr_ranked or [], seg_to_asset)
+    b_best = {"visual_vi": d_seg, "audio_clap": c_seg, "ocr_bm25": o_seg, "asr_bm25": a_seg}
+    b_scores = {"visual_vi": d_sc, "audio_clap": c_sc, "ocr_bm25": o_sc, "asr_bm25": a_sc}
+    active = {
+        k: v for k, v in (("visual_vi", d_ord), ("audio_clap", c_ord), ("ocr_bm25", o_ord), ("asr_bm25", a_ord)) if v
+    }
+    if len(active) < 2:
+        return _single_branch_assets(active, b_best, b_scores, lex_meta, top_k)
+    method = "weighted_rrf" if branch_weights else "rrf"
+    fused = fuse_multimodal_rankings(active, method=method, branch_weights=branch_weights, rrf_k=rrf_k, top_k=top_k)
+    return [_format_asset_hit(aid, sc, b_best, b_scores, lex_meta) for aid, sc in fused]
 
 
 def summarize_visual_signals(dense_hits: list[dict[str, Any]]) -> dict[str, float]:

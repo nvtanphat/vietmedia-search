@@ -9,11 +9,9 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from src.vietmedia.qa.context_selector import CandidateEvidence, SelectionResult
-from src.vietmedia.qa.grounding_context import has_numeric_conflict
+from src.vietmedia.qa.grounding_context import has_numeric_conflict, parse_numeric_values
 from src.vietmedia.qa.query_planner import QueryPlan
 from src.vietmedia.retrieval.hybrid import tokenize_vi
-
-_NUM_RE = re.compile(r"-?\d+(?:[.,]\d+)?")
 
 
 @dataclass(frozen=True, slots=True)
@@ -155,19 +153,8 @@ def try_grounded_arithmetic(
 
 
 def extract_numeric_literals(text: str) -> list[float]:
-    """Parse numeric literals safely without inventing missing values."""
-    out: list[float] = []
-    for raw in _NUM_RE.findall(str(text or "")):
-        norm = (
-            raw.replace(".", "").replace(",", ".")
-            if raw.count(".") >= 1 and raw.count(",") == 0 and len(raw.split(".")[-1]) == 3
-            else raw.replace(",", ".")
-        )
-        try:
-            out.append(float(norm))
-        except ValueError:
-            continue
-    return out
+    """Parse numeric literals safely using the canonical Vietnamese/English parser."""
+    return parse_numeric_values(text)
 
 
 def _run_corrective_round(

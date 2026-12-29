@@ -8,7 +8,6 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import numpy as np
-from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from apps.api.db import Artifact, Asset, Segment
@@ -112,35 +111,68 @@ def _add_video_id(aid: str, seen: set[str], ordered: list[str], cap: int) -> Non
         ordered.append(aid)
 
 
+def _video_ids_from_hits(hits: list[dict[str, Any]] | None) -> list[str]:
+    out: list[str] = []
+    for h in hits or ():
+        pl = h.get("payload") or {}
+        if pl.get("kind") == "video" and (aid := str(pl.get("asset_id") or "")):
+            out.append(aid)
+    return out
+
+
 def _candidate_video_ids(
     dense_hits: list[dict[str, Any]],
     clap_hits: list[dict[str, Any]] | None = None,
     aux_asset_ids: list[str] | None = None,
     cap: int = MAX_CANDIDATE_VIDEOS,
 ) -> list[str]:
+    """Interleave visual, audio, and lexical video candidates so audio-only hits are not starved."""
+    sources = [_video_ids_from_hits(dense_hits), _video_ids_from_hits(clap_hits), list(aux_asset_ids or ())]
     ordered: list[str] = []
     seen: set[str] = set()
-    for h in (*dense_hits, *(clap_hits or ())):
-        pl = h.get("payload") or {}
-        if pl.get("kind") == "video":
-            _add_video_id(str(pl.get("asset_id") or ""), seen, ordered, cap)
-    for aid in aux_asset_ids or ():
-        _add_video_id(aid, seen, ordered, cap)
+    max_len = max((len(src) for src in sources), default=0)
+    for idx in range(max_len):
+        for src in sources:
+            if idx < len(src):
+                _add_video_id(src[idx], seen, ordered, cap)
+        if len(ordered) >= cap:
+            break
     return ordered
 
 
+def _valid_span(sid: str, s: Any, e: Any, score: float, modality: str, video_id: str) -> TemporalEvidenceSpan | None:
+    if s is None or e is None:
+        return None
+    return TemporalEvidenceSpan(sid, int(s), max(int(s) + 1, int(e)), score, modality, video_id)
+
+
+def _query_span_rows(
+    db: Session, workspace_id: str, generation: str, video_id: str, seg_ids: set[str], modality: str
+) -> list[Any]:
+    stmt = (
+        live_segments(workspace_id, generation)
+        .with_only_columns(Segment.id, Segment.start_ms, Segment.end_ms)
+        .where(Asset.id == video_id, Segment.id.in_(seg_ids))
+    )
+    if modality == "ocr":
+        stmt = stmt.where(~((Segment.kind == "clip") & (Segment.unit_key == "global")))
+    return list(db.execute(stmt).all())
+
+
 def _spans_for_video(
-    db: Session, video_id: str, ranked: list[tuple[str, float]] | None, modality: str
+    db: Session,
+    workspace_id: str,
+    generation: str,
+    video_id: str,
+    ranked: list[tuple[str, float]] | None,
+    modality: str,
 ) -> list[TemporalEvidenceSpan]:
-    if not ranked:
+    score_map = {sid: float(sc) for sid, sc in (ranked or ()) if sid}
+    if not (score_map and workspace_id and generation):
         return []
-    score_map = {sid: float(sc) for sid, sc in ranked if sid}
-    rows = db.execute(select(Segment.id, Segment.start_ms, Segment.end_ms).where(Segment.id.in_(score_map))).all()
-    return [
-        TemporalEvidenceSpan(sid, int(s), max(int(s) + 1, int(e)), score_map[sid], modality, video_id)
-        for sid, s, e in rows
-        if s is not None and e is not None
-    ]
+    rows = _query_span_rows(db, workspace_id, generation, video_id, set(score_map), modality)
+    built = (_valid_span(sid, s, e, score_map[sid], modality, video_id) for sid, s, e in rows)
+    return [sp for sp in built if sp is not None]
 
 
 def _clap_spans_for_video(clap_hits: list[dict[str, Any]] | None, video_id: str) -> list[TemporalEvidenceSpan]:
@@ -157,14 +189,16 @@ def _clap_spans_for_video(clap_hits: list[dict[str, Any]] | None, video_id: str)
 
 def _video_aux_spans(
     db: Session,
+    workspace_id: str,
+    generation: str,
     video_id: str,
     ocr_ranked: list[tuple[str, float]] | None,
     asr_ranked: list[tuple[str, float]] | None,
     clap_hits: list[dict[str, Any]] | None,
 ) -> tuple[list[TemporalEvidenceSpan], list[TemporalEvidenceSpan], list[TemporalEvidenceSpan]]:
     return (
-        _spans_for_video(db, video_id, ocr_ranked, "ocr"),
-        _spans_for_video(db, video_id, asr_ranked, "asr"),
+        _spans_for_video(db, workspace_id, generation, video_id, ocr_ranked, "ocr"),
+        _spans_for_video(db, workspace_id, generation, video_id, asr_ranked, "asr"),
         _clap_spans_for_video(clap_hits, video_id),
     )
 
@@ -240,7 +274,7 @@ def localize_video_moments(
             video = fetch_candidate_video_frames(
                 db, qdrant, workspace_id=workspace_id, generation=generation, asset_id=aid, query_vector=query_vector
             )
-            aux_spans = _video_aux_spans(db, aid, ocr_ranked, asr_ranked, clap_hits)
+            aux_spans = _video_aux_spans(db, workspace_id or "", generation, aid, ocr_ranked, asr_ranked, clap_hits)
             result.moments.extend(_moments_for_video(video, aux_spans, min(3, top_k), rk_ctx, result))
         except MomentUnavailable as exc:
             result.reason = result.reason or str(exc)
