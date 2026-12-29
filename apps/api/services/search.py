@@ -48,14 +48,11 @@ class _SearchQuery:
     rerank_moments: bool = False
 
 
-_encode_query_vector = encode_query_vector
-
-
 def _search_dense_authorized(
     db: Session, qdrant: QdrantStore, rt: RuntimeProtocol, sq: _SearchQuery, limit: int
 ) -> tuple[list[dict[str, Any]], bool, bool, str | None, np.ndarray]:
     gen = rt.active_generation
-    qvec, cache_hit = _encode_query_vector(rt, sq)
+    qvec, cache_hit = encode_query_vector(rt, sq)
     try:
         hits = qdrant.search_vectors(
             generation=gen,
@@ -135,7 +132,7 @@ def _localize_if_video(
     asr_s2a: dict[str, str],
     clap_h: list[dict[str, Any]],
 ) -> MomentResult:
-    if plan.intent != "video_moment" and sq.target_kind != "video":
+    if not (getattr(plan, "wants_temporal", False) or plan.intent == "video_moment" or sq.target_kind == "video"):
         return MomentResult()
     return localize_video_moments(
         db,

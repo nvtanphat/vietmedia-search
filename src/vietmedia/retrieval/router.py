@@ -37,6 +37,7 @@ class QueryRoutePlan:
     reason: str
     negated: bool = False
     uncertainty_note: str | None = None
+    wants_temporal: bool = False
 
 
 def _has_any(text: str, cues: tuple[str, ...]) -> bool:
@@ -111,7 +112,9 @@ def _route_text_query(q: str, target_kind: str | None) -> QueryRoutePlan:
         note = "clap_similarity_does_not_verify_negation"
     elif "audio_clap" in weights:
         note = "clap_similarity_is_unverified_acoustic_match"
-    return QueryRoutePlan(intent, branches, weights, reason, negated=is_neg, uncertainty_note=note)
+    return QueryRoutePlan(
+        intent, branches, weights, reason, negated=is_neg, uncertainty_note=note, wants_temporal=has_vid
+    )
 
 
 def route_multimodal_query(

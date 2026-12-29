@@ -145,9 +145,6 @@ def _candidate_video_ids(
     return ordered
 
 
-_spans_for_video = load_video_evidence_spans
-
-
 def _clap_spans_for_video(clap_hits: list[dict[str, Any]] | None, video_id: str) -> list[TemporalEvidenceSpan]:
     out: list[TemporalEvidenceSpan] = []
     for h in clap_hits or ():
@@ -168,10 +165,11 @@ def _video_aux_spans(
     ocr_r: list[tuple[str, float]] | None,
     asr_r: list[tuple[str, float]] | None,
     clap_h: list[dict[str, Any]] | None,
+    query_vi: str = "",
 ) -> tuple[list[TemporalEvidenceSpan], list[TemporalEvidenceSpan], list[TemporalEvidenceSpan]]:
     return (
-        _spans_for_video(db, ws, gen, vid, ocr_r, "ocr"),
-        _spans_for_video(db, ws, gen, vid, asr_r, "asr"),
+        load_video_evidence_spans(db, ws, gen, vid, ocr_r, "ocr", query_vi=query_vi),
+        load_video_evidence_spans(db, ws, gen, vid, asr_r, "asr", query_vi=query_vi),
         _clap_spans_for_video(clap_h, vid),
     )
 
@@ -250,7 +248,9 @@ def localize_video_moments(
             video = fetch_candidate_video_frames(
                 db, qdrant, workspace_id=workspace_id, generation=generation, asset_id=aid, query_vector=query_vector
             )
-            aux_spans = _video_aux_spans(db, workspace_id or "", generation, aid, ocr_ranked, asr_ranked, clap_hits)
+            aux_spans = _video_aux_spans(
+                db, workspace_id or "", generation, aid, ocr_ranked, asr_ranked, clap_hits, query_vi=query_vi
+            )
             result.moments.extend(_moments_for_video(video, aux_spans, min(3, top_k), rk_ctx, result, branch_weights))
         except MomentUnavailable as exc:
             result.reason = result.reason or str(exc)

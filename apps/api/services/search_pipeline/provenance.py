@@ -9,6 +9,7 @@ from apps.api.db import Artifact, Asset, EmbeddingRef, Segment
 from apps.api.services.asset_views import latest_version_id
 from apps.api.services.qa_pipeline.media_loaders import extract_timed_chunks
 from src.vietmedia.retrieval import TemporalEvidenceSpan
+from src.vietmedia.retrieval.hybrid import tokenize_vi
 
 
 def live_segments(workspace_id: str, generation: str) -> Select[tuple[Asset, Segment]]:
@@ -92,13 +93,32 @@ def _query_span_texts(
     return texts, timed
 
 
+def filter_chunks_for_query(
+    chunks: tuple[tuple[int, int, str], ...], query_vi: str
+) -> tuple[tuple[int, int, str], ...]:
+    """Keep only ASR timed chunks overlapping query tokens so unrelated speech never boosts a window."""
+    if not chunks or not query_vi.strip():
+        return chunks
+    q_toks = {t for t in tokenize_vi(query_vi) if len(t) >= 2}
+    if not q_toks:
+        return chunks
+    return tuple(ch for ch in chunks if q_toks & set(tokenize_vi(ch[2])))
+
+
 def _build_sorted_spans(
-    db: Session, rows: list[Any], score_map: dict[str, float], mod: str, vid: str
+    db: Session, rows: list[Any], score_map: dict[str, float], mod: str, vid: str, query_vi: str = ""
 ) -> list[TemporalEvidenceSpan]:
     texts, timed = _query_span_texts(db, {r[0] for r in rows}, mod)
     spans = [
         TemporalEvidenceSpan(
-            sid, int(s), max(int(s) + 1, int(e)), score_map[sid], mod, vid, texts.get(sid, ""), timed.get(sid, ())
+            sid,
+            int(s),
+            max(int(s) + 1, int(e)),
+            score_map[sid],
+            mod,
+            vid,
+            texts.get(sid, ""),
+            filter_chunks_for_query(timed.get(sid, ()), query_vi) if mod == "asr" else timed.get(sid, ()),
         )
         for sid, s, e in rows
         if s is not None and e is not None
@@ -108,7 +128,7 @@ def _build_sorted_spans(
 
 
 def load_video_evidence_spans(
-    db: Session, ws: str, gen: str, vid: str, ranked: list[tuple[str, float]] | None, mod: str
+    db: Session, ws: str, gen: str, vid: str, ranked: list[tuple[str, float]] | None, mod: str, *, query_vi: str = ""
 ) -> list[TemporalEvidenceSpan]:
     """Load strictly version/asset-scoped evidence spans sorted by relevance score."""
     score_map = {sid: float(sc) for sid, sc in (ranked or ()) if sid}
@@ -122,4 +142,4 @@ def load_video_evidence_spans(
     if mod == "ocr":
         stmt = stmt.where(~((Segment.kind == "clip") & (Segment.unit_key == "global")))
     rows = list(db.execute(stmt).all())
-    return _build_sorted_spans(db, rows, score_map, mod, vid) if rows else []
+    return _build_sorted_spans(db, rows, score_map, mod, vid, query_vi=query_vi) if rows else []
