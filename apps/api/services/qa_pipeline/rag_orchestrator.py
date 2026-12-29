@@ -15,7 +15,8 @@ from apps.api.services.qa_pipeline.media_loaders import (
     load_segment_multimodal_texts,
     resolve_hit_or_seg_bounds,
 )
-from apps.api.services.search_pipeline.provenance import resolve_segments
+from apps.api.services.qa_pipeline.payloads import build_rag_meta
+from apps.api.services.search_pipeline.provenance import expand_contributing_hits, resolve_segments
 from src.vietmedia.qa.adaptive_rag import assess_evidence_sufficiency, evaluate_claim_grounding
 from src.vietmedia.qa.context_selector import (
     CandidateEvidence,
@@ -104,6 +105,8 @@ def _build_single_candidate(
     sid = str(hit.get("segment_id") or "") or None
     seg = seg_rows.get((aid, sid)) if sid else None
     if sid and seg is None:
+        if hit.get("_is_contributing"):
+            return None
         raise ValueError("stale_evidence")
     mod, ocr_txt, asr_txt, audio_labels = _resolve_modality_and_text(db, seg, hit)
     return CandidateEvidence(
@@ -122,13 +125,26 @@ def _build_single_candidate(
     )
 
 
+def hydrate_expanded_candidates(
+    db: Session, workspace_id: str, generation: str, hits: list[dict[str, Any]]
+) -> tuple[list[CandidateEvidence], list[dict[str, Any]]]:
+    """Expand contributing_segments and hydrate each authorized segment as an independent CandidateEvidence."""
+    expanded = expand_contributing_hits(hits)
+    seg_rows = {key: s for key, (_, s) in resolve_segments(db, workspace_id, generation, expanded).items()}
+    cands: list[CandidateEvidence] = []
+    aligned_hits: list[dict[str, Any]] = []
+    for i, h in enumerate(expanded):
+        if (cand := _build_single_candidate(i, h, workspace_id, generation, db, seg_rows)) is not None:
+            cands.append(cand)
+            aligned_hits.append(h)
+    return cands, aligned_hits
+
+
 def hydrate_candidate_evidence(
     db: Session, workspace_id: str, generation: str, hits: list[dict[str, Any]]
 ) -> list[CandidateEvidence]:
-    """Hydrate authorized search hits into typed CandidateEvidence sharing canonical artifact loading."""
-    seg_rows = {key: s for key, (_, s) in resolve_segments(db, workspace_id, generation, hits).items()}
-    built = [_build_single_candidate(i, h, workspace_id, generation, db, seg_rows) for i, h in enumerate(hits)]
-    return [c for c in built if c is not None]
+    """Hydrate authorized search hits (including distinct contributing segments) into CandidateEvidence."""
+    return hydrate_expanded_candidates(db, workspace_id, generation, hits)[0]
 
 
 def _to_reranker_candidate(
@@ -163,31 +179,6 @@ def _to_reranker_candidate(
         video_frames=frames,
         frame_timestamps_ms=frame_ts,
     )
-
-
-def _build_rag_meta(
-    plan: QueryPlan,
-    pool_size: int,
-    selected_count: int,
-    rk_meta: dict[str, Any],
-    fb: str | None,
-    suff: Any,
-    dropped: int,
-    rerank_top1: float | None = None,
-) -> dict[str, Any]:
-    return {
-        "intent": plan.intent,
-        "expected_min_sources": plan.expected_min_sources,
-        "candidate_pool_size": pool_size,
-        "selected_count": selected_count,
-        "rerank_used": bool(rk_meta.get("rerank_used")),
-        "rerank_top1": round(float(rerank_top1), 6) if rerank_top1 is not None else None,
-        "rerank_fallback_reason": fb,
-        "rerank_latency_ms": float(rk_meta.get("latency_ms") or 0.0),
-        "sufficiency_status": suff.status,
-        "sufficiency_reason": suff.reason,
-        "dropped_low_score": dropped,
-    }
 
 
 def _rerank_policy_opts(runtime: Any) -> tuple[int, float, float]:
@@ -239,7 +230,7 @@ def rerank_and_select_hits(
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Run query planning, fail-closed Qwen3-VL-Reranker-2B via runtime, and budgeted selection."""
     plan = plan_vietnamese_query(question_vi)
-    cands = hydrate_candidate_evidence(db, workspace_id, runtime.active_generation, hits)
+    cands, aligned_hits = hydrate_expanded_candidates(db, workspace_id, runtime.active_generation, hits)
     max_frames, w_rk, w_base = _rerank_policy_opts(runtime)
     with tempfile.TemporaryDirectory(prefix="vms_rk_") as td:
         tmp_dir = Path(td) if store is not None else None
@@ -255,12 +246,12 @@ def rerank_and_select_hits(
         cands,
         ranked_rows,
         rk_meta,
-        hits=hits,
+        hits=aligned_hits,
         max_images=max_images,
         use_rerank_pruning=use_rerank_pruning,
         selection_mode=selection_mode,
     )
-    meta = _build_rag_meta(plan, len(hits), len(chosen_hits), rk_meta, fb_reason, suff, dropped, top_rk)
+    meta = build_rag_meta(plan, len(cands), len(chosen_hits), rk_meta, fb_reason, suff, dropped, top_rk)
     return chosen_hits, meta
 
 

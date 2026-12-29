@@ -148,3 +148,84 @@ def load_video_evidence_spans(
         stmt = stmt.where(~((Segment.kind == "clip") & (Segment.unit_key == "global")))
     rows = list(db.execute(stmt).all())
     return _build_sorted_spans(db, rows, score_map, mod, vid, query_vi=query_vi) if rows else []
+
+
+def _derived_contrib_hit(parent: dict[str, Any], item: dict[str, Any], aid: str, cid: str) -> dict[str, Any]:
+    sc = float(parent.get("ranking_score") or parent.get("score") or 0.0)
+    return {
+        "asset_id": aid,
+        "segment_id": cid,
+        "kind": parent.get("kind"),
+        "matched_modality": str(item.get("modality") or "visual"),
+        "score": sc,
+        "ranking_score": sc,
+        "branch_rank": item.get("rank") or parent.get("branch_rank") or parent.get("rank"),
+        "score_type": str(item.get("score_type") or parent.get("score_type") or "raw"),
+        "snippet": None,
+        "snippet_source": None,
+        "contributing_segments": (),
+        "parent_segment_id": str(parent.get("segment_id") or "") or None,
+        "_is_contributing": True,
+    }
+
+
+def _append_contrib_items(
+    hit: dict[str, Any], aid: str, seen: set[tuple[str, str]], expanded: list[dict[str, Any]]
+) -> None:
+    for item in hit.get("contributing_segments") or ():
+        cid = str(item.get("segment_id") or "")
+        if cid and (aid, cid) not in seen:
+            expanded.append(_derived_contrib_hit(hit, item, aid, cid))
+            seen.add((aid, cid))
+
+
+def expand_contributing_hits(hits: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Expand distinct contributing_segments into independent hits without duplicating snippets."""
+    expanded: list[dict[str, Any]] = []
+    seen: set[tuple[str, str]] = set()
+    for hit in hits:
+        aid = str(hit.get("asset_id") or "")
+        if not aid:
+            continue
+        p_key = (aid, str(hit.get("segment_id") or ""))
+        if p_key not in seen:
+            expanded.append(hit)
+            seen.add(p_key)
+        _append_contrib_items(hit, aid, seen, expanded)
+    return expanded
+
+
+def hit_modalities(entry: dict[str, Any]) -> set[str]:
+    """Extract normalized modality tags from a single or hybrid matched_modality field."""
+    raw = str(entry.get("matched_modality") or "").strip().lower()
+    if raw.startswith("hybrid:"):
+        return {m for m in raw[7:].split("+") if m}
+    return {raw} if raw else set()
+
+
+def append_multimodal_candidate(
+    pool: list[dict[str, Any]],
+    seen: set[EvidenceKey],
+    seen_mods: dict[str, set[str]],
+    same_mod_counts: dict[tuple[str, str], int],
+    entry: dict[str, Any],
+    cap_same_modality: int = 2,
+    max_modalities_per_asset: int = 4,
+) -> None:
+    """Allow novel modalities on an asset up to max_modalities_per_asset while capping repeats."""
+    key = evidence_key(entry)
+    aid = key[0]
+    if not aid or key in seen:
+        return
+    mods = hit_modalities(entry)
+    cur_mods = seen_mods.setdefault(aid, set())
+    if mods - cur_mods:
+        if len(cur_mods) >= max_modalities_per_asset:
+            return
+    elif mods and all(same_mod_counts.get((aid, m), 0) >= cap_same_modality for m in mods):
+        return
+    seen.add(key)
+    cur_mods.update(mods)
+    for m in mods:
+        same_mod_counts[(aid, m)] = same_mod_counts.get((aid, m), 0) + 1
+    pool.append(entry)

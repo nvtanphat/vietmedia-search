@@ -11,7 +11,11 @@ import numpy as np
 from sqlalchemy.orm import Session
 
 from apps.api.services.search_lexical import run_lexical_branch
-from apps.api.services.search_pipeline.provenance import EvidenceKey, evidence_key
+from apps.api.services.search_pipeline.provenance import (
+    append_multimodal_candidate,
+    evidence_key,
+    hit_modalities,
+)
 from apps.api.storage import QdrantStore
 from src.vietmedia.perception import crop_normalized_bbox
 from src.vietmedia.retrieval import compose_multimodal_query_vector
@@ -121,22 +125,6 @@ def _merge_union_pool(b: BranchOutput, bm25_k: int, siglip_k: int) -> list[dict[
     return pool
 
 
-def _append_seg_entry(
-    pool: list[dict[str, Any]],
-    seen: set[EvidenceKey],
-    per_asset: dict[str, int],
-    entry: dict[str, Any],
-    cap_per_asset: int = 2,
-) -> None:
-    key = evidence_key(entry)
-    aid = key[0]
-    if not aid or key in seen or per_asset.get(aid, 0) >= cap_per_asset:
-        return
-    seen.add(key)
-    per_asset[aid] = per_asset.get(aid, 0) + 1
-    pool.append(entry)
-
-
 def _clap_cand_entry(h: dict[str, Any], rank: int) -> dict[str, Any]:
     pl = h.get("payload") or {}
     return {
@@ -213,14 +201,19 @@ def merge_multimodal_union_pool(
     *,
     extra_cap: int = 8,
 ) -> list[dict[str, Any]]:
-    """Append CLAP, ASR, and video-moment candidates preserving distinct (asset_id, segment_id) units."""
+    """Append CLAP, ASR, and video-moment candidates preserving distinct modalities per asset."""
     seen = {evidence_key(p) for p in base_pool}
-    per_asset: dict[str, int] = {}
+    seen_mods: dict[str, set[str]] = {}
+    same_mod_counts: dict[tuple[str, str], int] = {}
     for p in base_pool:
-        per_asset[str(p["asset_id"])] = per_asset.get(str(p["asset_id"]), 0) + 1
+        aid = str(p["asset_id"])
+        mods = hit_modalities(p)
+        seen_mods.setdefault(aid, set()).update(mods)
+        for m in mods:
+            same_mod_counts[(aid, m)] = same_mod_counts.get((aid, m), 0) + 1
     extras: list[dict[str, Any]] = []
     for cand in _format_extra_candidates(clap_hits, asr_ranked, asr_s2a, asr_meta, moments):
-        _append_seg_entry(extras, seen, per_asset, cand)
+        append_multimodal_candidate(extras, seen, seen_mods, same_mod_counts, cand)
     return base_pool + extras[:extra_cap]
 
 

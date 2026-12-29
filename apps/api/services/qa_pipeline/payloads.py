@@ -193,3 +193,30 @@ def apply_selective_gate(
     if sel_res.get("enabled") and not sel_res.get("should_answer", True):
         return "insufficient_evidence", low_conf_msg
     return resp.status, resp.answer_vi
+
+
+def build_rag_meta(
+    plan: Any,
+    pool_size: int,
+    selected_count: int,
+    rk_meta: dict[str, Any],
+    fb: str | None,
+    suff: Any,
+    dropped: int,
+    rerank_top1: float | None = None,
+) -> dict[str, Any]:
+    """Build canonical RAG diagnostics dictionary including sufficiency status and missing facets."""
+    return {
+        "intent": plan.intent,
+        "expected_min_sources": plan.expected_min_sources,
+        "candidate_pool_size": pool_size,
+        "selected_count": selected_count,
+        "rerank_used": bool(rk_meta.get("rerank_used")),
+        "rerank_top1": round(float(rerank_top1), 6) if rerank_top1 is not None else None,
+        "rerank_fallback_reason": fb,
+        "rerank_latency_ms": float(rk_meta.get("latency_ms") or 0.0),
+        "sufficiency_status": suff.status,
+        "sufficiency_reason": suff.reason,
+        "missing_facets": list(getattr(suff, "missing_facets", ())),
+        "dropped_low_score": dropped,
+    }
