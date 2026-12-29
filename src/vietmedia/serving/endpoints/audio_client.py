@@ -129,6 +129,7 @@ def serialize_rerank_candidate(c: Any) -> dict[str, Any]:
         "bbox": list(c.bbox) if c.bbox is not None else None,
         "base_score": float(c.base_score),
         "base_rank": int(c.base_rank),
+        "score_type": str(getattr(c, "score_type", "raw") or "raw"),
         "image_b64": encode_pil_png_bounded(c.image, max_side=512) if c.image is not None else None,
         "video_frames_b64": [encode_pil_png_bounded(f, max_side=512) for f in c.video_frames],
         "frame_timestamps_ms": list(c.frame_timestamps_ms),

@@ -113,9 +113,26 @@ class TestVideoFusionOcrAndClap(unittest.TestCase):
             end_ms=30000,
             feature_state="ready",
         )
-        db.add_all([ws, a_vid, b_vid, va, vb, s_a_kf, s_a_root])
+        a_ocr = Artifact(
+            segment_id="s_a_kf",
+            modality="ocr",
+            text_content="Slide 1 doanh thu",
+            producer_version="easyocr@1",
+            source_hash="1" * 64,
+        )
+        s_a_no_ocr = Segment(
+            id="s_a_no_ocr",
+            asset_version_id="va",
+            generation="g1",
+            kind="keyframe",
+            unit_key="kf_1",
+            start_ms=5000,
+            end_ms=9000,
+            feature_state="ready",
+        )
+        db.add_all([ws, a_vid, b_vid, va, vb, s_a_kf, s_a_no_ocr, s_a_root, a_ocr])
         db.commit()
-        ranked = [("s_a_kf", 2.5), ("s_a_root", 1.5)]
+        ranked = [("s_a_kf", 2.5), ("s_a_no_ocr", 2.2), ("s_a_root", 1.5)]
         self.assertEqual(load_video_evidence_spans(db, "w1", "g1", "B", ranked, "ocr"), [])
         spans_a = load_video_evidence_spans(db, "w1", "g1", "A", ranked, "ocr")
         self.assertEqual([sp.segment_id for sp in spans_a], ["s_a_kf"])

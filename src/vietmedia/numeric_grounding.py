@@ -25,7 +25,7 @@ _UNIT_SCALES = {
     "tỷ": ("mag", 1e9),
     "tỉ": ("mag", 1e9),
 }
-_SUM_RE = re.compile(r"\b(?:tổng\s+(?:cộng|số|là|mức|=|:|\d+)|cộng\s+lại|sum|total)\b", re.IGNORECASE)
+_SUM_RE = re.compile(r"\b(?:tổng\s+(?:cộng|số|lượng|là|mức|=|:|\d+)|cộng\s+lại|sum|total)\b", re.IGNORECASE)
 _DIFF_RE = re.compile(r"\b(?:chênh\s+lệch|hiệu\s+số|difference)\b", re.IGNORECASE)
 _MEAN_RE = re.compile(r"\b(?:trung\s+bình|tbc|average|mean)\b", re.IGNORECASE)
 _BIND_STOPWORDS = frozenset(
@@ -179,7 +179,21 @@ def _qty_justified(a: Quantity, expected: Quantity, ev_qs: list[Quantity]) -> bo
     return _qty_matches(a, expected) or any(_qty_matches(a, r) for r in ev_qs)
 
 
-def _verify_operation_claim(op: str, ans_qs: list[Quantity], ev_qs: list[Quantity]) -> NumericVerdict:
+def _is_multi_metric_doc(txt: str) -> bool:
+    clauses = [c.strip() for c in _CLAUSE_SPLIT_RE.split(str(txt or "")) if c.strip()]
+    text_only = sum(1 for c in clauses if not parse_quantities(c) and len(c) >= 3)
+    non_year_vals = sum(1 for q in parse_quantities(txt) if not _is_year(q))
+    return text_only >= 2 and non_year_vals >= 2
+
+
+def _is_multi_metric_ocr(evidence_texts: list[str]) -> bool:
+    """Detect structured multi-label OCR dumps where summing every number mixes competing metrics."""
+    return any(_is_multi_metric_doc(txt) for txt in evidence_texts)
+
+
+def _verify_operation_claim(
+    op: str, ans_qs: list[Quantity], ev_qs: list[Quantity], *, multi_metric: bool = False
+) -> NumericVerdict:
     expected, err = _compute_op(op, ev_qs)
     if err is not None:
         return NumericVerdict("unverified", op, (), err)
@@ -191,6 +205,8 @@ def _verify_operation_claim(op: str, ans_qs: list[Quantity], ev_qs: list[Quantit
     all_justified = all(_qty_justified(a, expected[0], ev_qs) for a in ans_qs)
     if has_expected and all_justified:
         return NumericVerdict("derived_exact", op, exp_raw, "matches_full_set_operation")
+    if multi_metric:
+        return NumericVerdict("unverified", op, (), "multi_metric_operands_ambiguous")
     return NumericVerdict("numeric_mismatch", op, exp_raw, "contradicts_full_set_operation")
 
 
@@ -215,12 +231,14 @@ def _resolve_requested_operation(
 
 
 def _verify_resolved_claim(
-    question_vi: str, answer_vi: str, ans_qs: list[Quantity], ev_qs: list[Quantity]
+    question_vi: str, answer_vi: str, ans_qs: list[Quantity], ev_qs: list[Quantity], *, multi_metric: bool = False
 ) -> NumericVerdict:
     op, mismatch = _resolve_requested_operation(question_vi, answer_vi, ev_qs)
     if mismatch is not None:
         return mismatch
-    return _verify_operation_claim(op, ans_qs, ev_qs) if op != "literal" else _verify_literal_claim(ans_qs, ev_qs)
+    if op != "literal":
+        return _verify_operation_claim(op, ans_qs, ev_qs, multi_metric=multi_metric)
+    return _verify_literal_claim(ans_qs, ev_qs)
 
 
 def evaluate_numeric_claim(answer_vi: str, evidence_texts: list[str], *, question_vi: str = "") -> NumericVerdict:
@@ -234,7 +252,9 @@ def evaluate_numeric_claim(answer_vi: str, evidence_texts: list[str], *, questio
         return NumericVerdict("no_answer_numbers", "none")
     if _binding_conflict(answer_vi, evidence_texts):
         return NumericVerdict("numeric_mismatch", "literal", (), "entity_or_year_binding_conflict")
-    return _verify_resolved_claim(question_vi, answer_vi, ans_qs, ev_qs)
+    return _verify_resolved_claim(
+        question_vi, answer_vi, ans_qs, ev_qs, multi_metric=_is_multi_metric_ocr(evidence_texts)
+    )
 
 
 def assess_numeric_consistency(answer_vi: str, evidence_texts: list[str], *, question_vi: str = "") -> str:

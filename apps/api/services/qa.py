@@ -32,7 +32,7 @@ from src.vietmedia.serving.runtime import RuntimeProtocol
 logger = logging.getLogger(__name__)
 
 _MSG_NO_MEDIA = "Không tìm thấy tài nguyên media phù hợp trong không gian làm việc để trả lời câu hỏi này."
-_MSG_NO_VALID_IMAGES = "Không có hình ảnh hợp lệ để trả lời câu hỏi này."
+_MSG_NO_VALID_IMAGES = "Không có bằng chứng hợp lệ (hình ảnh, văn bản hoặc âm thanh) để trả lời câu hỏi này."
 _MSG_LOW_CONFIDENCE = "Không đủ bằng chứng đáng tin cậy trong tài nguyên đã truy xuất để trả lời câu hỏi này."
 
 

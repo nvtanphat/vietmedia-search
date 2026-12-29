@@ -215,6 +215,7 @@ class RemoteAIRuntime:
             validation_error=data.get("validation_error"),
             latency_ms=float(data.get("latency_ms") or 0.0),
             mean_logprob=float(data["mean_logprob"]) if data.get("mean_logprob") is not None else None,
+            numeric_consistency_status=str(data.get("numeric_consistency_status") or "not_evaluated"),
         )
 
     def evaluate_selective_gate(

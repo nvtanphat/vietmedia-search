@@ -194,6 +194,7 @@ def _handle_internal_qa(rt: Any, body: InternalQARequest) -> dict[str, Any]:
         "cited_evidence_ids": resp.cited_evidence_ids,
         "invalid_evidence_ids": resp.invalid_evidence_ids,
         "validation_error": resp.validation_error,
+        "numeric_consistency_status": resp.numeric_consistency_status,
         "latency_ms": resp.latency_ms,
         "mean_logprob": resp.mean_logprob,
         "active_generation": getattr(rt, "active_generation", None),

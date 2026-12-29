@@ -129,6 +129,11 @@ def _proposals_from_shots(
     ]
 
 
+def _fused_lex_item(p: TemporalProposal, score: float, matched_lex: set[str]) -> TemporalProposal:
+    mod = "hybrid_moment" if p.segment_id in matched_lex else p.modality
+    return TemporalProposal(p.video_id, p.start_ms, p.end_ms, score, p.segment_id, mod, p.keyframe_ms)
+
+
 def _apply_lexical_rrf(
     proposals: list[TemporalProposal],
     ocr_ranked: list[str] | None,
@@ -137,22 +142,13 @@ def _apply_lexical_rrf(
     rrf_k: int = 60,
 ) -> list[TemporalProposal]:
     rankings = [[p.segment_id for p in sorted(proposals, key=lambda x: -x.score)]]
-    if ocr_ranked:
-        rankings.append(ocr_ranked)
-    if asr_ranked:
-        rankings.append(asr_ranked)
+    rankings.extend(r for r in (ocr_ranked, asr_ranked) if r)
     if len(rankings) == 1:
         return proposals
     fused = rrf_fuse_rankings(rankings, k=rrf_k, top_n=len(proposals))
     by_id = {p.segment_id: p for p in proposals}
-    out: list[TemporalProposal] = []
-    for seg_id, score in fused:
-        p = by_id.get(seg_id)
-        if p is not None:
-            out.append(
-                TemporalProposal(p.video_id, p.start_ms, p.end_ms, score, p.segment_id, "hybrid_moment", p.keyframe_ms)
-            )
-    return out
+    matched = set(ocr_ranked or ()) | set(asr_ranked or ())
+    return [_fused_lex_item(by_id[sid], sc, matched) for sid, sc in fused if sid in by_id]
 
 
 def _build_hierarchical_proposals(

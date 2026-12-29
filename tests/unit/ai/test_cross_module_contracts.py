@@ -823,6 +823,66 @@ class CrossModuleContractsTests(unittest.TestCase):
         self.assertFalse(cands[1].has_visual_media)
         self.assertEqual(cands[1].channel_families(), frozenset({"audio_or_speech"}))
 
+    def test_e2e_wire_parity_and_multi_metric_sum_and_temporal_label(self) -> None:
+        from src.vietmedia.qa.contracts import QAResponse
+        from src.vietmedia.retrieval.temporal import _apply_lexical_rrf
+        from src.vietmedia.serving.app import InternalQARequest, _handle_internal_qa
+        from src.vietmedia.serving.endpoints.audio_client import serialize_rerank_candidate
+        from src.vietmedia.serving.rerank_api import InternalRerankRequest, handle_internal_rerank
+
+        # 1. /internal/qa preserves numeric_consistency_status over the HTTP boundary.
+        fake_rt = SimpleNamespace(
+            active_generation="g1",
+            effective_qa_config=None,
+            answer_qa=lambda **_kw: QAResponse(
+                status="answered",
+                answer_vi="17,6",
+                qa_mode="QA-S",
+                numeric_consistency_status="consistent",
+            ),
+        )
+        qa_body = InternalQARequest(
+            question_vi="Bao nhiêu?",
+            images_b64=[],
+            evidence=[{"evidence_id": "ev_0", "source_image_id": "a1", "media_type": "image", "ocr_text": "17,6"}],
+            qa_mode="QA-S",
+        )
+        qa_wire = _handle_internal_qa(fake_rt, qa_body)
+        self.assertEqual(qa_wire["numeric_consistency_status"], "consistent")
+
+        # 2. /internal/rerank preserves score_type over the HTTP boundary.
+        seen_st: list[str] = []
+        rk_rt = SimpleNamespace(
+            active_generation="g1",
+            rerank_candidates=lambda *, candidates, **_kw: (
+                seen_st.extend(c.score_type for c in candidates),
+                ([(c, 0.5, 0.5) for c in candidates], None, {"rerank_used": True}),
+            )[1],
+        )
+        raw_c = serialize_rerank_candidate(
+            RerankerCandidate("e1", "a1", "ocr", ocr_text="abc", base_score=10.0, base_rank=1, score_type="bm25")
+        )
+        self.assertEqual(raw_c["score_type"], "bm25")
+        handle_internal_rerank(rk_rt, InternalRerankRequest(query_vi="q", candidates=[raw_c]), lambda x: [])
+        self.assertEqual(seen_st, ["bm25"])
+
+        # 3. Multi-metric EasyOCR infographics return unverified (never falsely reject exact sum "30,2").
+        ocr_23 = "VIỆT NAM | DU LỊCH | 2023 | Triệu lượt | 12,6 | Khách quốc tế | Khách nội địa | 108,2 | Nguồn số liệu"
+        ocr_24 = "VIỆT NAM | DU LỊCH | 2024 | Triệu lượt | 17,6 | Khách quốc tế | 110 | Khách nội địa | Nguồn số liệu"
+        v_sum = evaluate_numeric_claim(
+            "30,2", [ocr_23, ocr_24], question_vi="Tổng lượng khách quốc tế năm 2023 và năm 2024 là bao nhiêu?"
+        )
+        self.assertEqual(v_sum.status, "unverified")
+        self.assertEqual(v_sum.reason, "multi_metric_operands_ambiguous")
+
+        # 4. _apply_lexical_rrf only marks matched proposals as hybrid_moment.
+        p1 = TemporalProposal("v1", 0, 5000, 0.9, "p1", "visual_moment")
+        p2 = TemporalProposal("v1", 5000, 10000, 0.4, "p2", "visual_moment")
+        fused = _apply_lexical_rrf([p1, p2], ocr_ranked=["p2"], asr_ranked=None)
+        by_id = {p.segment_id: p.modality for p in fused}
+        self.assertEqual(by_id["p2"], "hybrid_moment")
+        self.assertEqual(by_id["p1"], "visual_moment")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -114,6 +114,8 @@ def _build_sorted_spans(
         if s is None or e is None:
             continue
         raw_chunks = timed.get(sid, ())
+        if sid not in texts and not raw_chunks:
+            continue
         matched_chunks = filter_chunks_for_query(raw_chunks, query_vi) if mod == "asr" else raw_chunks
         spans.append(
             TemporalEvidenceSpan(

@@ -64,6 +64,8 @@ def _run_ffmpeg_wav(media_path: Path, out_wav: Path, sample_rate: int, timeout_s
         "1",
         "-ar",
         str(int(sample_rate)),
+        "-c:a",
+        "pcm_s16le",
         "-f",
         "wav",
         str(out_wav),
@@ -82,7 +84,7 @@ def extract_audio_wav_pcm(
     out_wav: Path,
     *,
     sample_rate: int = 16000,
-    silence_rms_threshold: float = 0.002,
+    silence_rms_threshold: float = 0.0005,
     timeout_s: float = 120.0,
 ) -> dict[str, Any]:
     """Extract mono PCM16 WAV via FFmpeg at requested sample rate with explicit status and timeout checks."""
@@ -104,7 +106,7 @@ def extract_audio_wav_16k(
     media_path: Path,
     out_wav: Path,
     *,
-    silence_rms_threshold: float = 0.002,
+    silence_rms_threshold: float = 0.0005,
 ) -> dict[str, Any]:
     """Extract mono 16 kHz PCM WAV via FFmpeg with explicit no-audio/decode/silence checks."""
     return extract_audio_wav_pcm(media_path, out_wav, sample_rate=16000, silence_rms_threshold=silence_rms_threshold)
