@@ -9,7 +9,7 @@ Self-hosted **Vietnamese multimodal media search and citation-grounded QA engine
 
 ![VietMedia Search Evidence Studio Overview](docs/assets/demo/overview.gif)
 
-*End-to-end live flow on Tesla T4: bilingual retrieval over curated Vietnamese media, multi-image chart selection, numeric comparison QA (`17,6 > 12,6`), and interactive evidence citation focus.*
+*End-to-end live flow on Tesla T4: bilingual retrieval over curated Vietnamese media, multi-image chart selection, numeric comparison QA (`17,6 > 12,6`), and interactive evidence citation focus.* *(Post-audit code lock notes: see [docs/AI_PIPELINE.md](docs/AI_PIPELINE.md); GPU E2E re-verification after the latest fusion/grounding refactor is `NOT_EVALUATED`.)*
 
 ## Core Capabilities
 
@@ -40,7 +40,7 @@ Self-hosted **Vietnamese multimodal media search and citation-grounded QA engine
 
 ## Feature Demos
 
-All recordings below were captured via headless Chromium (`1920×1080` downscaled to crisp `1280×720` GIFs) against a live **Colab Tesla T4** backend (`PostgreSQL 16 + Redis + Qdrant v1.12.4 + moto S3 + Celery EasyOCR=true + FastAPI + ai-service GPU + Next.js`) over the curated public-license workspace **`Khám phá Du lịch Việt Nam`**. *(Long cold model-swap wait intervals between `Qwen3-VL-Reranker-2B` and `Qwen3-VL-8B` on T4 are trimmed in the GIFs; actual `latency_breakdown_ms` figures remain visible in the UI and benchmark tables below. A `56.04 s` `1080p` highlight clip is generated locally to `runs/acceptance/demo.mp4` outside Git via `scripts/` workflows.)*
+All recordings below were captured via headless Chromium (`1920×1080` downscaled to crisp `1280×720` GIFs) against a live **Colab Tesla T4** backend (`PostgreSQL 16 + Redis + Qdrant v1.12.4 + moto S3 + Celery EasyOCR=true + FastAPI + ai-service GPU + Next.js`) over the curated public-license workspace **`Khám phá Du lịch Việt Nam`**. *(Long cold model-swap wait intervals between `Qwen3-VL-Reranker-2B` and `Qwen3-VL-8B` on T4 are trimmed in the GIFs; actual `latency_breakdown_ms` figures remain visible in the UI and benchmark tables below.)*
 
 | Image & Region Retrieval (`I2I + Crop`) | Temporal Video & Audio Localization | Citation-Grounded QA & Selective Refusal |
 | :---: | :---: | :---: |

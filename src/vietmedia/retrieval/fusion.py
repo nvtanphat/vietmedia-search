@@ -24,9 +24,6 @@ def resolve_branch_weights(
     return {b: (w / total) * n for b, w in raw.items()}
 
 
-_resolve_weights = resolve_branch_weights
-
-
 def _accumulate_branch_scores(scores: dict[str, float], ranked: list[str], weight: float, rrf_k: int) -> None:
     if weight <= 0.0:
         return
@@ -56,7 +53,7 @@ def fuse_multimodal_rankings(
     active = [b for b, ranked in branch_rankings.items() if ranked]
     if not active:
         return []
-    weights = _resolve_weights(active, method, branch_weights)
+    weights = resolve_branch_weights(active, method, branch_weights)
     scores: dict[str, float] = defaultdict(float)
     for branch in active:
         _accumulate_branch_scores(scores, branch_rankings[branch], weights[branch], rrf_k)

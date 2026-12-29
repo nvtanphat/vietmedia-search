@@ -41,10 +41,6 @@ def corpus_sig(doc_ids: list[str], texts: list[str]) -> str:
     return h.hexdigest()
 
 
-_cached_bm25_index = cached_bm25_index
-_corpus_sig = corpus_sig
-
-
 def _load_lexical_rows(
     db: Session, ws_id: str, gen: str, target_kind: str | None, ocr_only: bool, include_asr: bool
 ) -> tuple[list[tuple[Asset, Segment]], dict[str, list[tuple[str, str]]]]:
@@ -124,11 +120,11 @@ def run_lexical_branch(
     doc_ids, texts, s2a, meta, sources = _collect_lexical_docs(rows, arts_map, ocr_only=lexical_only_ocr)
     if not doc_ids:
         return [], s2a, meta, sources
-    ck = (workspace_id, generation, target_kind, lexical_only_ocr, include_asr, _corpus_sig(doc_ids, texts))
+    ck = (workspace_id, generation, target_kind, lexical_only_ocr, include_asr, corpus_sig(doc_ids, texts))
     if lexical_only_ocr:
-        idx = _cached_bm25_index(ck, lambda: build_ocr_bm25_index(dict(zip(doc_ids, texts, strict=True))))
+        idx = cached_bm25_index(ck, lambda: build_ocr_bm25_index(dict(zip(doc_ids, texts, strict=True))))
         return idx.search(query_vi, top_k=min(100, max(bm25_top_k_cfg, top_k))), s2a, meta, sources
-    idx = _cached_bm25_index(ck, lambda: VietnameseBM25Index(doc_ids, texts))
+    idx = cached_bm25_index(ck, lambda: VietnameseBM25Index(doc_ids, texts))
     return idx.search(query_vi, top_k=min(100, max(bm25_top_k_cfg, top_k * 5))), s2a, meta, sources
 
 

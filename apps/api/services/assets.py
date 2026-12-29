@@ -27,7 +27,6 @@ from apps.api.storage import ObjectStore, build_object_key
 __all__ = ["complete_upload", "create_upload_intent", "request_delete", "request_reindex", "serialize_asset_detail"]
 
 logger = logging.getLogger(__name__)
-_ALLOWED_MIMES = ALLOWED_UPLOAD_MIMES
 
 
 def _safe_filename(name: str) -> str:
@@ -73,14 +72,14 @@ def _enqueue_job(
 
 
 def _validate_upload_request(mime: str, size_bytes: int, sha256: str, settings: Settings) -> tuple[str, str, str]:
-    if mime not in _ALLOWED_MIMES:
+    if mime not in ALLOWED_UPLOAD_MIMES:
         raise HTTPException(status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, detail=f"unsupported_mime:{mime}")
     if size_bytes <= 0 or size_bytes > settings.max_upload_bytes:
         raise HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail="upload_size_out_of_range")
     clean_sha = sha256.strip().lower()
     if not re.fullmatch(r"[0-9a-f]{64}", clean_sha):
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="invalid_sha256")
-    kind, ext = _ALLOWED_MIMES[mime]
+    kind, ext = ALLOWED_UPLOAD_MIMES[mime]
     return clean_sha, kind, ext
 
 
