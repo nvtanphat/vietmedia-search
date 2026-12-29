@@ -20,7 +20,7 @@ from apps.api.services.indexing_batch import (
     compensate_qdrant_points,
     delete_qdrant_points,
     format_batch_result,
-    upsert_qdrant_batch_from_units,
+    upsert_qdrant_batch_by_space,
 )
 from apps.api.services.indexing_pipeline.audio_units import build_standalone_audio_units
 from apps.api.services.indexing_pipeline.image_units import build_region_image_units
@@ -141,7 +141,7 @@ def _mark_job_and_asset_ready(db: Session, asset_id: str, gen: str, job_id: str 
 def _commit_batch_with_compensation(
     db: Session, qdrant: QdrantStore, runtime: Any, cfg: Settings | None, payload: IndexedBatchCommit
 ) -> None:
-    all_pids = list(payload.point_ids.values())
+    all_pids = sorted(set(payload.point_ids.values()) | set(payload.point_ids_by_space.values()))
     try:
         prev_pids = commit_indexed_batch(db, runtime, cfg, payload, _mark_job_and_asset_ready)
     except Exception:
@@ -150,7 +150,8 @@ def _commit_batch_with_compensation(
             qdrant, payload.generation, payload.workspace_id, payload.asset_id, all_pids, payload.owner_token
         )
         raise
-    stale_pids = [pid for pid in prev_pids if pid not in all_pids]
+    all_set = set(all_pids)
+    stale_pids = [pid for pid in prev_pids if pid not in all_set]
     delete_qdrant_points(qdrant, payload.generation, stale_pids)
 
 
@@ -169,7 +170,7 @@ def _run_batch_upsert_and_commit(
     fence: int | None,
 ) -> dict[str, str]:
     tok = make_owner_token(job_id, fence)
-    pm = upsert_qdrant_batch_from_units(
+    by_space = upsert_qdrant_batch_by_space(
         qdrant,
         rt,
         asset=asset,
@@ -180,7 +181,10 @@ def _run_batch_upsert_and_commit(
         indexing_mode=mode,
         owner_token=tok,
     )
-    payload = build_indexed_batch_commit(asset, ver, units, segs, pm, gen, mode, job_id, fence, tok)
+    pm: dict[str, str] = {}
+    for (seg_id, _vname), pid in by_space.items():
+        pm.setdefault(seg_id, pid)
+    payload = build_indexed_batch_commit(asset, ver, units, segs, pm, gen, mode, job_id, fence, tok, by_space)
     _commit_batch_with_compensation(db, qdrant, rt, cfg, payload)
     return pm
 

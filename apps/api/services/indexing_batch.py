@@ -63,6 +63,7 @@ class IndexedBatchCommit:
     fence_attempt: int | None
     owner_token: str | None
     default_vector_name: str = "visual_vi"
+    point_ids_by_space: dict[tuple[str, str], str] = field(default_factory=dict)
 
 
 def _build_qdrant_item(
@@ -160,15 +161,46 @@ def upsert_qdrant_batch_from_units(
     owner_token: str | None,
 ) -> dict[str, str]:
     """Batch-upsert across vector spaces with partial-upsert compensation on failure."""
+    by_space_out = upsert_qdrant_batch_by_space(
+        qdrant,
+        runtime,
+        asset=asset,
+        version=version,
+        units=units,
+        segments=segments,
+        generation=generation,
+        indexing_mode=indexing_mode,
+        owner_token=owner_token,
+    )
+    out: dict[str, str] = {}
+    for (seg_id, _vname), pid in by_space_out.items():
+        out.setdefault(seg_id, pid)
+    return out
+
+
+def upsert_qdrant_batch_by_space(
+    qdrant: Any,
+    runtime: Any,
+    *,
+    asset: Any,
+    version: Any,
+    units: list[PreparedSegmentUnit],
+    segments: list[Segment],
+    generation: str,
+    indexing_mode: str,
+    owner_token: str | None,
+) -> dict[tuple[str, str], str]:
+    """Batch-upsert across vector spaces preserving exact (segment_id, vector_name) -> point_id."""
     default_vec = str(getattr(qdrant, "VECTOR_NAME", "visual_vi"))
     by_space = _group_units_by_space(asset, version, units, segments, indexing_mode, owner_token)
-    out: dict[str, str] = {}
+    out: dict[tuple[str, str], str] = {}
     upserted_ids: list[str] = []
     try:
         for vname, items in by_space.items():
             part, ids = _upsert_one_space(qdrant, runtime, vname, default_vec, items, generation, owner_token)
             upserted_ids.extend(ids)
-            out.update(part)
+            for seg_id, pid in part.items():
+                out[(seg_id, vname)] = pid
     except Exception:
         compensate_qdrant_points(qdrant, generation, asset.workspace_id, asset.id, upserted_ids, owner_token)
         raise
@@ -198,6 +230,7 @@ def build_indexed_batch_commit(
     job_id: str | None,
     fence: int | None,
     tok: str | None,
+    point_ids_by_space: dict[tuple[str, str], str] | None = None,
 ) -> IndexedBatchCommit:
     """Construct IndexedBatchCommit binding asset, version, segments, and ownership token."""
     return IndexedBatchCommit(
@@ -214,6 +247,7 @@ def build_indexed_batch_commit(
         fence,
         tok,
         QdrantStore.VECTOR_NAME_VISUAL,
+        dict(point_ids_by_space or {}),
     )
 
 

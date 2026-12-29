@@ -25,6 +25,12 @@ def cleanup_stale_segments(db: Session, p: IndexedBatchCommit) -> list[str]:
     )
     db.execute(
         update(Segment)
+        .where(Segment.parent_segment_id.in_(stale))
+        .values(parent_segment_id=None)
+        .execution_options(synchronize_session=False)
+    )
+    db.execute(
+        update(Segment)
         .where(Segment.id.in_(stale))
         .values(parent_segment_id=None)
         .execution_options(synchronize_session=False)

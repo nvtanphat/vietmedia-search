@@ -220,6 +220,7 @@ def request_reindex(db: Session, *, workspace_id: str, asset_id: str, generation
     if existing is not None:
         existing.state = existing.stage = "QUEUED"
         existing.progress_pct, existing.last_error = 0, None
+        existing.retryable, existing.lease_until = True, None
         db.add(
             OutboxEvent(
                 event_type="asset.reindex",

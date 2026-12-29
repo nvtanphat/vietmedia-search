@@ -260,8 +260,8 @@ def _commit_one_segment(
     db: Session, runtime: Any, cfg: Settings | None, unit: PreparedSegmentUnit, seg: Segment, p: IndexedBatchCommit
 ) -> list[str]:
     replaced: list[str] = []
-    pid = p.point_ids.get(seg.id)
     for vec_name, vec in unit.vectors.items():
+        pid = p.point_ids_by_space.get((seg.id, vec_name)) or p.point_ids.get(seg.id)
         if pid is not None:
             prev = upsert_embedding_ref(
                 db, seg.id, p.generation, vec_name, pid, sha256_bytes(np.asarray(vec, dtype=np.float32).tobytes())
