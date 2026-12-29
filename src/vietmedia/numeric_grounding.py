@@ -195,13 +195,14 @@ def _verify_operation_claim(op: str, ans_qs: list[Quantity], ev_qs: list[Quantit
 
 
 def _verify_literal_or_question_op(ans_qs: list[Quantity], ev_qs: list[Quantity], question_vi: str) -> NumericVerdict:
+    # Check question-level operation BEFORE literal match so an operand (e.g. 20) never passes for "Tổng là bao nhiêu?".
+    q_op = _detect_operation(question_vi)
+    if q_op != "literal":
+        return _verify_operation_claim(q_op, ans_qs, ev_qs)
     if any(_has_unit_mismatch(a, ev_qs) for a in ans_qs):
         return NumericVerdict("unit_mismatch", "literal", (), "unit_group_or_scale_mismatch")
     if all(any(_qty_matches(a, r) for r in ev_qs) for a in ans_qs):
         return NumericVerdict("consistent", "literal", (), "literal_evidence_match")
-    q_op = _detect_operation(question_vi)
-    if q_op != "literal":
-        return _verify_operation_claim(q_op, ans_qs, ev_qs)
     return NumericVerdict("numeric_mismatch", "literal", (), "unmatched_numeric_value")
 
 

@@ -173,7 +173,7 @@ def _timed_text_in_window(timed: tuple[tuple[int, int, str], ...], start_ms: int
 
 def _span_text_in_window(sp: Any, start_ms: int, end_ms: int, *, require_timed_for_wider: bool) -> str:
     timed = tuple(getattr(sp, "timed_spans", ()) or ())
-    if timed:
+    if getattr(sp, "timed_spans_present", False) or timed:
         return _timed_text_in_window(timed, start_ms, end_ms)
     if require_timed_for_wider and (sp.start_ms < start_ms or sp.end_ms > end_ms):
         return ""
