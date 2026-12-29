@@ -51,9 +51,29 @@ class RAGTrace:
     vlm_calls: int = 0
 
 
+def _present_cross_modal_families(selected: list[CandidateEvidence]) -> set[str]:
+    """Group evidence into cross-modal families so one video with OCR+audio satisfies cross_modal_multihop."""
+    families: set[str] = set()
+    for c in selected:
+        mod = c.modality.lower()
+        if c.ocr_text.strip() or any(t in mod for t in ("ocr", "image", "video", "visual")):
+            families.add("visual_or_ocr")
+        if c.asr_text.strip() or c.audio_events or any(t in mod for t in ("asr", "transcript", "clap", "audio")):
+            families.add("audio_or_speech")
+    return families
+
+
 def _has_missing_required_sources(plan: QueryPlan, selection: SelectionResult) -> bool:
+    """Distinguish asset count, cross-modal family coverage, and facet coverage for multi-source queries."""
+    if plan.expected_min_sources < 2:
+        return False
     distinct_assets = {c.asset_id for c in selection.selected if c.asset_id}
-    return plan.expected_min_sources >= 2 and len(distinct_assets) < plan.expected_min_sources
+    if len(distinct_assets) >= plan.expected_min_sources:
+        return False
+    if plan.intent == "cross_modal_multihop":
+        families = _present_cross_modal_families(selection.selected)
+        return not (len(families) >= 2 and not selection.missing_facets)
+    return True
 
 
 def assess_evidence_sufficiency(

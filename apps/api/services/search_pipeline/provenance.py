@@ -155,6 +155,8 @@ def _derived_contrib_hit(parent: dict[str, Any], item: dict[str, Any], aid: str,
     return {
         "asset_id": aid,
         "segment_id": cid,
+        "start_ms": item.get("start_ms"),
+        "end_ms": item.get("end_ms"),
         "kind": parent.get("kind"),
         "matched_modality": str(item.get("modality") or "visual"),
         "score": sc,
@@ -170,28 +172,42 @@ def _derived_contrib_hit(parent: dict[str, Any], item: dict[str, Any], aid: str,
 
 
 def _append_contrib_items(
-    hit: dict[str, Any], aid: str, seen: set[tuple[str, str]], expanded: list[dict[str, Any]]
+    hit: dict[str, Any],
+    aid: str,
+    seen_keys: set[EvidenceKey],
+    seen_segs: set[tuple[str, str]],
+    expanded: list[dict[str, Any]],
 ) -> None:
     for item in hit.get("contributing_segments") or ():
         cid = str(item.get("segment_id") or "")
-        if cid and (aid, cid) not in seen:
-            expanded.append(_derived_contrib_hit(hit, item, aid, cid))
-            seen.add((aid, cid))
+        if not cid:
+            continue
+        has_span = item.get("start_ms") is not None or item.get("end_ms") is not None
+        ck = evidence_key(
+            {"asset_id": aid, "segment_id": cid, "start_ms": item.get("start_ms"), "end_ms": item.get("end_ms")}
+        )
+        if (not has_span and (aid, cid) in seen_segs) or ck in seen_keys:
+            continue
+        expanded.append(_derived_contrib_hit(hit, item, aid, cid))
+        seen_keys.add(ck)
+        seen_segs.add((aid, cid))
 
 
 def expand_contributing_hits(hits: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Expand distinct contributing_segments into independent hits without duplicating snippets."""
+    """Expand distinct (asset_id, segment_id, start_ms, end_ms) units and contributing segments."""
     expanded: list[dict[str, Any]] = []
-    seen: set[tuple[str, str]] = set()
+    seen_keys: set[EvidenceKey] = set()
+    seen_segs: set[tuple[str, str]] = set()
     for hit in hits:
         aid = str(hit.get("asset_id") or "")
         if not aid:
             continue
-        p_key = (aid, str(hit.get("segment_id") or ""))
-        if p_key not in seen:
+        pk = evidence_key(hit)
+        if pk not in seen_keys:
             expanded.append(hit)
-            seen.add(p_key)
-        _append_contrib_items(hit, aid, seen, expanded)
+            seen_keys.add(pk)
+            seen_segs.add((aid, str(hit.get("segment_id") or "")))
+        _append_contrib_items(hit, aid, seen_keys, seen_segs, expanded)
     return expanded
 
 

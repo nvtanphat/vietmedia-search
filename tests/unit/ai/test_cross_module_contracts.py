@@ -23,6 +23,7 @@ from apps.api.services.qa_pipeline.rag_orchestrator import (
 )
 from apps.api.services.search_lexical import fuse_rankings
 from apps.api.services.search_pipeline.moment_localization import _span_text_in_window
+from apps.api.services.search_pipeline.provenance import expand_contributing_hits
 from apps.api.services.search_pipeline.query_branches import (
     BranchOutput,
     _merge_union_pool,
@@ -593,8 +594,67 @@ class CrossModuleContractsTests(unittest.TestCase):
         bad = evaluate_numeric_claim("20 triệu", ev, question_vi="Tổng là bao nhiêu?")
         self.assertEqual(bad.status, "numeric_mismatch")
         self.assertEqual(bad.expected_values, (60_000_000.0,))
+        wrong_op = evaluate_numeric_claim("Trung bình là 20 triệu", ev, question_vi="Tổng là bao nhiêu?")
+        self.assertEqual(wrong_op.status, "numeric_mismatch")
+        self.assertEqual(wrong_op.operation, "sum")
+        self.assertEqual(wrong_op.expected_values, (60_000_000.0,))
+        self.assertIn("operation_mismatch:mean_vs_sum", wrong_op.reason)
         good = evaluate_numeric_claim("60 triệu", ev, question_vi="Tổng là bao nhiêu?")
         self.assertEqual(good.status, "derived_exact")
+
+    def test_expand_contributing_preserves_distinct_moments_same_clip_without_duplicating_seg(self) -> None:
+        hits = [
+            {"asset_id": "v1", "segment_id": "clip1", "start_ms": 1000, "end_ms": 3000, "score": 0.9},
+            {"asset_id": "v1", "segment_id": "clip1", "start_ms": 20000, "end_ms": 23000, "score": 0.8},
+            {
+                "asset_id": "v1",
+                "segment_id": "s10",
+                "start_ms": 10000,
+                "end_ms": 12000,
+                "score": 0.7,
+                "contributing_segments": [
+                    {"segment_id": "s10", "modality": "ocr"},
+                    {"segment_id": "s10", "start_ms": 20000, "end_ms": 23000, "modality": "asr"},
+                ],
+            },
+        ]
+        out = expand_contributing_hits(hits)
+        bounds = [(h["segment_id"], h.get("start_ms"), h.get("end_ms")) for h in out]
+        self.assertEqual(
+            bounds,
+            [
+                ("clip1", 1000, 3000),
+                ("clip1", 20000, 23000),
+                ("s10", 10000, 12000),
+                ("s10", 20000, 23000),
+            ],
+        )
+
+    def test_cross_modal_single_video_with_both_channels_and_facets_is_sufficient(self) -> None:
+        plan = plan_vietnamese_query("Trong video có tiếng chó sủa, bảng giá hiển thị thông tin gì?")
+        self.assertEqual(plan.intent, "cross_modal_multihop")
+        rich_vid = CandidateEvidence(
+            "c1",
+            "v1",
+            modality="video",
+            rerank_score=0.90,
+            fused_score=0.90,
+            ocr_text="bảng giá hiển thị thông tin 50k",
+            audio_events=("tiếng chó sủa",),
+        )
+        sel_rich = select_strict_multimodal_evidence(plan, [rich_vid], max_images=4)
+        self.assertEqual(assess_evidence_sufficiency(plan, sel_rich).status, "sufficient")
+
+        ocr_only_vid = CandidateEvidence(
+            "c2",
+            "v2",
+            modality="image",
+            rerank_score=0.90,
+            fused_score=0.90,
+            ocr_text="bảng giá hiển thị thông tin 50k",
+        )
+        sel_one_channel = select_strict_multimodal_evidence(plan, [ocr_only_vid], max_images=4)
+        self.assertEqual(assess_evidence_sufficiency(plan, sel_one_channel).status, "missing_evidence")
 
 
 if __name__ == "__main__":

@@ -194,16 +194,33 @@ def _verify_operation_claim(op: str, ans_qs: list[Quantity], ev_qs: list[Quantit
     return NumericVerdict("numeric_mismatch", op, exp_raw, "contradicts_full_set_operation")
 
 
-def _verify_literal_or_question_op(ans_qs: list[Quantity], ev_qs: list[Quantity], question_vi: str) -> NumericVerdict:
-    # Check question-level operation BEFORE literal match so an operand (e.g. 20) never passes for "Tổng là bao nhiêu?".
-    q_op = _detect_operation(question_vi)
-    if q_op != "literal":
-        return _verify_operation_claim(q_op, ans_qs, ev_qs)
+def _verify_literal_claim(ans_qs: list[Quantity], ev_qs: list[Quantity]) -> NumericVerdict:
     if any(_has_unit_mismatch(a, ev_qs) for a in ans_qs):
         return NumericVerdict("unit_mismatch", "literal", (), "unit_group_or_scale_mismatch")
     if all(any(_qty_matches(a, r) for r in ev_qs) for a in ans_qs):
         return NumericVerdict("consistent", "literal", (), "literal_evidence_match")
     return NumericVerdict("numeric_mismatch", "literal", (), "unmatched_numeric_value")
+
+
+def _resolve_requested_operation(
+    question_vi: str, answer_vi: str, ev_qs: list[Quantity]
+) -> tuple[str, NumericVerdict | None]:
+    q_op = _detect_operation(question_vi)
+    a_op = _detect_operation(answer_vi)
+    if q_op != "literal" and a_op != "literal" and q_op != a_op:
+        expected, err = _compute_op(q_op, ev_qs)
+        exp_raw = tuple(q[2] for q in expected) if err is None else ()
+        return q_op, NumericVerdict("numeric_mismatch", q_op, exp_raw, f"operation_mismatch:{a_op}_vs_{q_op}")
+    return (q_op if q_op != "literal" else a_op), None
+
+
+def _verify_resolved_claim(
+    question_vi: str, answer_vi: str, ans_qs: list[Quantity], ev_qs: list[Quantity]
+) -> NumericVerdict:
+    op, mismatch = _resolve_requested_operation(question_vi, answer_vi, ev_qs)
+    if mismatch is not None:
+        return mismatch
+    return _verify_operation_claim(op, ans_qs, ev_qs) if op != "literal" else _verify_literal_claim(ans_qs, ev_qs)
 
 
 def evaluate_numeric_claim(answer_vi: str, evidence_texts: list[str], *, question_vi: str = "") -> NumericVerdict:
@@ -217,12 +234,7 @@ def evaluate_numeric_claim(answer_vi: str, evidence_texts: list[str], *, questio
         return NumericVerdict("no_answer_numbers", "none")
     if _binding_conflict(answer_vi, evidence_texts):
         return NumericVerdict("numeric_mismatch", "literal", (), "entity_or_year_binding_conflict")
-    op = _detect_operation(answer_vi)
-    return (
-        _verify_operation_claim(op, ans_qs, ev_qs)
-        if op != "literal"
-        else _verify_literal_or_question_op(ans_qs, ev_qs, question_vi)
-    )
+    return _verify_resolved_claim(question_vi, answer_vi, ans_qs, ev_qs)
 
 
 def assess_numeric_consistency(answer_vi: str, evidence_texts: list[str], *, question_vi: str = "") -> str:
