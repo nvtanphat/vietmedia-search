@@ -171,36 +171,45 @@ def _branch_tag_and_snippet(
     return lm.get("matched_modality") or default_tag, lm.get("snippet") or ""
 
 
-def _collect_tags_and_snippet(
-    matched: list[str], aid: str, branch_best: dict[str, dict[str, str]], lex_meta: dict[str, dict[str, str]]
-) -> tuple[str, str]:
+def _collect_provenance(
+    matched: list[str],
+    aid: str,
+    branch_best: dict[str, dict[str, str]],
+    rank_maps: dict[str, dict[str, int]],
+    lex_meta: dict[str, dict[str, str]],
+) -> tuple[str, str, list[dict[str, Any]]]:
     tags: list[str] = []
     snippet = ""
+    contrib: list[dict[str, Any]] = []
     for branch in matched:
         tag, snip = _branch_tag_and_snippet(branch, aid, branch_best, lex_meta)
         snippet = snippet or snip
         if tag not in tags:
             tags.append(tag)
+        contrib.append({"modality": tag, "segment_id": branch_best[branch][aid], "rank": rank_maps[branch][aid]})
     mod = f"hybrid:{'+'.join(tags)}" if len(tags) >= 2 else (tags[0] if tags else "bm25")
-    return mod, snippet
+    return mod, snippet, contrib
 
 
 def _format_asset_hit(
     aid: str,
     score: float,
     branch_best: dict[str, dict[str, str]],
-    branch_scores: dict[str, dict[str, float]],
+    rank_maps: dict[str, dict[str, int]],
     lex_meta: dict[str, dict[str, str]],
+    rrf_k: int,
 ) -> dict[str, Any]:
+    """Select winning segment by rank contribution (never raw BM25 vs cosine) and keep all provenance."""
     matched = [b for b in ("visual_vi", "audio_clap", "ocr_bm25", "asr_bm25") if aid in branch_best[b]]
-    top_b = max(matched, key=lambda b: branch_scores[b].get(aid, 0.0))
-    mod, snippet = _collect_tags_and_snippet(matched, aid, branch_best, lex_meta)
+    top_b = max(matched, key=lambda b: (1.0 / (rrf_k + rank_maps[b][aid]), -rank_maps[b][aid]))
+    mod, snippet, contrib = _collect_provenance(matched, aid, branch_best, rank_maps, lex_meta)
     return {
         "asset_id": aid,
         "segment_id": branch_best[top_b][aid],
         "score": round(float(score), 6),
         "matched_modality": mod,
         "snippet": snippet or None,
+        "contributing_segments": contrib,
     }
 
 
@@ -208,14 +217,16 @@ def _single_branch_assets(
     active: dict[str, list[str]],
     branch_best: dict[str, dict[str, str]],
     branch_scores: dict[str, dict[str, float]],
+    rank_maps: dict[str, dict[str, int]],
     lex_meta: dict[str, dict[str, str]],
+    rrf_k: int,
     top_k: int,
 ) -> list[dict[str, Any]]:
     if not active:
         return []
     bname = next(iter(active))
     return [
-        _format_asset_hit(aid, branch_scores[bname][aid], branch_best, branch_scores, lex_meta)
+        _format_asset_hit(aid, branch_scores[bname][aid], branch_best, rank_maps, lex_meta, rrf_k)
         for aid in active[bname][:top_k]
     ]
 
@@ -242,11 +253,12 @@ def fuse_rankings(
     active = {
         k: v for k, v in (("visual_vi", d_ord), ("audio_clap", c_ord), ("ocr_bm25", o_ord), ("asr_bm25", a_ord)) if v
     }
+    rank_maps = {k: {aid: idx + 1 for idx, aid in enumerate(v)} for k, v in active.items()}
     if len(active) < 2:
-        return _single_branch_assets(active, b_best, b_scores, lex_meta, top_k)
+        return _single_branch_assets(active, b_best, b_scores, rank_maps, lex_meta, rrf_k, top_k)
     method = "weighted_rrf" if branch_weights else "rrf"
     fused = fuse_multimodal_rankings(active, method=method, branch_weights=branch_weights, rrf_k=rrf_k, top_k=top_k)
-    return [_format_asset_hit(aid, sc, b_best, b_scores, lex_meta) for aid, sc in fused]
+    return [_format_asset_hit(aid, sc, b_best, rank_maps, lex_meta, rrf_k) for aid, sc in fused]
 
 
 def summarize_visual_signals(dense_hits: list[dict[str, Any]]) -> dict[str, float]:

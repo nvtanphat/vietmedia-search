@@ -89,6 +89,19 @@ def _append_seg_entry(
     pool.append(entry)
 
 
+def _clap_cand_entry(h: dict[str, Any]) -> dict[str, Any]:
+    pl = h.get("payload") or {}
+    return {
+        "asset_id": str(pl.get("asset_id") or ""),
+        "segment_id": str(pl.get("segment_id") or ""),
+        "start_ms": pl.get("start_ms"),
+        "end_ms": pl.get("end_ms"),
+        "score": float(h["score"]),
+        "matched_modality": "audio_clap",
+        "snippet": None,
+    }
+
+
 def _format_extra_candidates(
     clap_hits: list[dict[str, Any]],
     asr_ranked: list[tuple[str, float]],
@@ -96,16 +109,7 @@ def _format_extra_candidates(
     asr_meta: dict[str, dict[str, str]],
     moments: list[dict[str, Any]],
 ) -> list[dict[str, Any]]:
-    clap = [
-        {
-            "asset_id": str((h.get("payload") or {}).get("asset_id") or ""),
-            "segment_id": str((h.get("payload") or {}).get("segment_id") or ""),
-            "score": float(h["score"]),
-            "matched_modality": "audio_clap",
-            "snippet": None,
-        }
-        for h in clap_hits[:4]
-    ]
+    clap = [_clap_cand_entry(h) for h in clap_hits[:4]]
     asr = [
         {
             "asset_id": asr_s2a.get(sid, ""),

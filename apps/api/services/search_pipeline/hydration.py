@@ -28,7 +28,53 @@ def _presign_thumb(store: ObjectStore, seg: Segment | None) -> str | None:
         return None
 
 
-def _build_hit_item(store: ObjectStore, asset: Asset, seg: Segment, hit: dict[str, Any], rank: int) -> dict[str, Any]:
+def _build_evidence_list(
+    asset: Asset,
+    seg: Segment,
+    hit: dict[str, Any],
+    mode: str,
+    rows: dict[tuple[str, str], tuple[Asset, Segment]],
+) -> list[dict[str, Any]]:
+    contrib = hit.get("contributing_segments") or []
+    out: list[dict[str, Any]] = []
+    for item in contrib:
+        cid = str(item.get("segment_id") or "")
+        pair = rows.get((asset.id, cid))
+        if pair is None or pair[1].asset_version_id != seg.asset_version_id:
+            continue
+        cseg = pair[1]
+        out.append(
+            {
+                "type": str(item.get("modality") or "visual"),
+                "segment_id": cseg.id,
+                "segment_kind": cseg.kind,
+                "start_ms": cseg.start_ms,
+                "end_ms": cseg.end_ms,
+                "indexing_mode": mode,
+            }
+        )
+    if out:
+        return out
+    return [
+        {
+            "type": hit.get("matched_modality") or "visual",
+            "segment_id": seg.id,
+            "segment_kind": seg.kind,
+            "start_ms": seg.start_ms,
+            "end_ms": seg.end_ms,
+            "indexing_mode": mode,
+        }
+    ]
+
+
+def _build_hit_item(
+    store: ObjectStore,
+    asset: Asset,
+    seg: Segment,
+    hit: dict[str, Any],
+    rank: int,
+    rows: dict[tuple[str, str], tuple[Asset, Segment]],
+) -> dict[str, Any]:
     mode = "whole_clip" if asset.kind == "video" else ("audio" if asset.kind == "audio" else "image")
     mod = hit.get("matched_modality")
     s_ms, e_ms, bbox = resolve_hit_or_seg_bounds(seg, hit)
@@ -42,7 +88,6 @@ def _build_hit_item(store: ObjectStore, asset: Asset, seg: Segment, hit: dict[st
         "asset_version_id": seg.asset_version_id,
         "generation": seg.generation,
     }
-    ev = [{"type": mod or "visual", "segment_id": seg.id, "segment_kind": seg.kind, "indexing_mode": mode}]
     return {
         "asset_id": asset.id,
         "filename": asset.filename,
@@ -54,8 +99,18 @@ def _build_hit_item(store: ObjectStore, asset: Asset, seg: Segment, hit: dict[st
         "rank": rank,
         "ranking_score": round(float(hit["score"]), 6),
         "thumbnail_url": _presign_thumb(store, seg),
-        "evidence": ev,
+        "evidence": _build_evidence_list(asset, seg, hit, mode, rows),
     }
+
+
+def _expand_provenance_hits(fused: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    expanded = list(fused)
+    for hit in fused:
+        aid = str(hit.get("asset_id") or "")
+        for item in hit.get("contributing_segments") or ():
+            if aid and (cid := str(item.get("segment_id") or "")):
+                expanded.append({"asset_id": aid, "segment_id": cid})
+    return expanded
 
 
 def record_search_run(
@@ -83,13 +138,13 @@ def hydrate_search_results(
     """Hydrate authorized search hits into API response items preserving winning segment provenance."""
     if not fused:
         return []
-    rows = resolve_segments(db, workspace_id, generation, fused)
+    rows = resolve_segments(db, workspace_id, generation, _expand_provenance_hits(fused))
     out: list[dict[str, Any]] = []
     for hit in fused:
         key = (str(hit.get("asset_id") or ""), str(hit.get("segment_id") or ""))
         if key in rows:
             asset, seg = rows[key]
-            out.append(_build_hit_item(store, asset, seg, hit, len(out) + 1))
+            out.append(_build_hit_item(store, asset, seg, hit, len(out) + 1, rows))
     return out
 
 

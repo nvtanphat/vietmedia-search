@@ -22,6 +22,7 @@ class TemporalEvidenceSpan:
     score: float = 1.0
     modality: str = "aux"
     video_id: str = ""
+    text: str = ""
 
 
 def normalize_branch_scores(scores: list[float] | np.ndarray) -> np.ndarray:
@@ -37,8 +38,31 @@ def normalize_branch_scores(scores: list[float] | np.ndarray) -> np.ndarray:
     return scaled
 
 
-def _spans_overlap(p_start: int, p_end: int, s_start: int, s_end: int) -> bool:
-    return max(p_start, s_start) < min(p_end, max(s_start + 1, s_end))
+def _overlap_f1(p_start: int, p_end: int, s_start: int, s_end: int, *, min_prop_cov: float = 0.10) -> float:
+    """Balanced temporal precision/recall rejecting long windows that barely graze a short span."""
+    safe_pe = max(p_start + 1, p_end)
+    safe_se = max(s_start + 1, s_end)
+    inter = max(0, min(safe_pe, safe_se) - max(p_start, s_start))
+    if inter <= 0:
+        return 0.0
+    prop_cov = inter / (safe_pe - p_start)
+    if prop_cov < min_prop_cov:
+        return 0.0
+    return 0.5 * (inter / (safe_se - s_start) + prop_cov)
+
+
+def _proposal_span_score(prop: TemporalProposal, spans: list[TemporalEvidenceSpan]) -> float:
+    best = 0.0
+    for rank, sp in enumerate(spans):
+        if sp.video_id and sp.video_id != prop.video_id:
+            continue
+        ov = _overlap_f1(prop.start_ms, prop.end_ms, sp.start_ms, sp.end_ms)
+        if ov > 0.0:
+            # Rank-space branch weight scaled by coverage quality avoids raw BM25 vs cosine comparison.
+            contrib = ov / (rank + 1.0)
+            if contrib > best:
+                best = contrib
+    return best
 
 
 def _map_spans_to_proposals(
@@ -48,14 +72,10 @@ def _map_spans_to_proposals(
         return [], set()
     best_by_prop: dict[str, float] = {}
     for prop in proposals:
-        for rank, sp in enumerate(spans):
-            if sp.video_id and sp.video_id != prop.video_id:
-                continue
-            if _spans_overlap(prop.start_ms, prop.end_ms, sp.start_ms, sp.end_ms):
-                contrib = float(sp.score) if sp.score > 0.0 else 1.0 / (rank + 1.0)
-                if contrib > best_by_prop.get(prop.segment_id, -1.0):
-                    best_by_prop[prop.segment_id] = contrib
-    ordered = [sid for sid, _sc in sorted(best_by_prop.items(), key=lambda kv: -kv[1])]
+        sc = _proposal_span_score(prop, spans)
+        if sc > 0.0:
+            best_by_prop[prop.segment_id] = sc
+    ordered = [sid for sid, _sc in sorted(best_by_prop.items(), key=lambda kv: (-kv[1], kv[0]))]
     return ordered, set(ordered)
 
 
