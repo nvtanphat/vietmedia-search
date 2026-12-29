@@ -73,15 +73,37 @@ def _present_cross_modal_families(selected: list[CandidateEvidence]) -> set[str]
     return families
 
 
+_MULTI_ASSET_RE = re.compile(
+    r"\b(?:hai|các|những|cả\s+hai|nhiều)\s+(?:ảnh|hình|video|clip|nguồn|tài\s+liệu|tài\s+nguyên)\b"
+    r"|\bảnh\s+\w+\s+và\s+ảnh\s+\w+",
+    re.IGNORECASE,
+)
+
+
 def _has_missing_required_sources(plan: QueryPlan, selection: SelectionResult) -> bool:
-    """Distinguish asset count, cross-modal family coverage, and facet coverage for multi-source queries."""
+    """Distinguish explicit multi-asset queries, cross-modal queries, and single-chart comparisons."""
     if plan.expected_min_sources < 2:
         return False
     if plan.intent == "cross_modal_multihop":
         families = _present_cross_modal_families(selection.selected)
         return not (len(families) >= 2 and not selection.missing_facets)
+    if not _MULTI_ASSET_RE.search(plan.original_query):
+        return False
     distinct_assets = {c.asset_id for c in selection.selected if c.asset_id}
     return len(distinct_assets) < plan.expected_min_sources
+
+
+def _missing_required_dates(plan: QueryPlan, selection: SelectionResult) -> tuple[str, ...]:
+    """Detect missing explicit date/year anchors on multi-date comparison queries (token overlap misses this)."""
+    if len(plan.date_terms) < 2:
+        return ()
+    corpus = " ".join(c.combined_text() for c in selection.selected)
+    return tuple(d for d in plan.date_terms if d not in corpus)
+
+
+def _has_low_rerank_confidence(selection: SelectionResult, min_rerank_score: float) -> bool:
+    rerank_vals = [c.rerank_score for c in selection.selected if c.rerank_score is not None]
+    return bool(rerank_vals) and max(rerank_vals) < min_rerank_score
 
 
 def assess_evidence_sufficiency(
@@ -95,10 +117,11 @@ def assess_evidence_sufficiency(
         return SufficiencyVerdict("insufficient", "no_candidates", plan.facets)
     if _has_missing_required_sources(plan, selection):
         return SufficiencyVerdict("missing_evidence", "missing_required_sources", selection.missing_facets)
+    if missing_dates := _missing_required_dates(plan, selection):
+        return SufficiencyVerdict("missing_evidence", "missing_required_date_terms", missing_dates)
     if selection.missing_facets and len(selection.selected) < plan.expected_min_sources:
         return SufficiencyVerdict("missing_evidence", "missing_required_source_facet", selection.missing_facets)
-    rerank_vals = [c.rerank_score for c in selection.selected if c.rerank_score is not None]
-    if rerank_vals and max(rerank_vals) < min_rerank_score:
+    if _has_low_rerank_confidence(selection, min_rerank_score):
         return SufficiencyVerdict("missing_evidence", "low_rerank_confidence", selection.missing_facets)
     if selection.missing_facets:
         return SufficiencyVerdict("missing_evidence", "uncovered_query_facets", selection.missing_facets)

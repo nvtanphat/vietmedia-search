@@ -709,6 +709,51 @@ class CrossModuleContractsTests(unittest.TestCase):
         self.assertEqual(shared[0]["score"], 0.9)
         self.assertEqual(shared[0]["snippet"], "Doanh thu 90 ty")
 
+    def test_single_infographic_aggregation_and_two_year_comparison_stay_sufficient(self) -> None:
+        # Single invoice covering all facets for numeric aggregation must NOT be refused.
+        p_sum = plan_vietnamese_query("Tổng doanh thu là bao nhiêu?")
+        inv = CandidateEvidence(
+            "c1",
+            "inv_1",
+            modality="image",
+            rerank_score=0.95,
+            fused_score=0.95,
+            ocr_text="Q1: 10 triệu, Q2: 20 triệu, Q3: 30 triệu, Tổng doanh thu: 60 triệu",
+        )
+        sel_sum = select_strict_multimodal_evidence(p_sum, [inv], max_images=4)
+        self.assertEqual(assess_evidence_sufficiency(p_sum, sel_sum).status, "sufficient")
+
+        # Single chart covering both years must be sufficient; missing one year must return missing_evidence.
+        p_cmp = plan_vietnamese_query("So sánh doanh thu năm 2024 và năm 2025?")
+        chart_both = CandidateEvidence(
+            "c2",
+            "ch_1",
+            modality="image",
+            rerank_score=0.95,
+            fused_score=0.95,
+            ocr_text="Doanh thu năm 2024 là 10 tỷ và năm 2025 là 15 tỷ",
+        )
+        self.assertEqual(
+            assess_evidence_sufficiency(
+                p_cmp, select_strict_multimodal_evidence(p_cmp, [chart_both], max_images=4)
+            ).status,
+            "sufficient",
+        )
+        chart_one = CandidateEvidence(
+            "c3",
+            "ch_2",
+            modality="image",
+            rerank_score=0.95,
+            fused_score=0.95,
+            ocr_text="Doanh thu năm 2024 là 10 tỷ",
+        )
+        self.assertEqual(
+            assess_evidence_sufficiency(
+                p_cmp, select_strict_multimodal_evidence(p_cmp, [chart_one], max_images=4)
+            ).status,
+            "missing_evidence",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

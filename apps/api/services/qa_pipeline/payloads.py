@@ -178,7 +178,7 @@ def apply_selective_gate(
             question_vi=question_vi,
             candidate_answer=resp.answer_vi,
             images=images,
-            ocr_snippets=[e.ocr_text or "" for e in evidence],
+            ocr_snippets=[e.ocr_text for e in evidence if (e.ocr_text or "").strip()][:8],
             retrieval_signals=retrieval_signals,
             mean_logprob=resp.mean_logprob,
         )
