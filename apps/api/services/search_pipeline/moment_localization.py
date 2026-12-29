@@ -167,13 +167,35 @@ def format_canonical_moment(video: VideoTimeline, prop: TemporalProposal, *, rer
     }
 
 
-def _overlapping_texts(spans: list[Any], asset_id: str, start_ms: int, end_ms: int, *, max_chars: int = 400) -> str:
+def _timed_text_in_window(timed: tuple[tuple[int, int, str], ...], start_ms: int, end_ms: int) -> str:
+    return " ".join(txt for cs, ce, txt in timed if cs < end_ms and ce > start_ms).strip()
+
+
+def _span_text_in_window(sp: Any, start_ms: int, end_ms: int, *, require_timed_for_wider: bool) -> str:
+    timed = tuple(getattr(sp, "timed_spans", ()) or ())
+    if timed:
+        return _timed_text_in_window(timed, start_ms, end_ms)
+    if require_timed_for_wider and (sp.start_ms < start_ms or sp.end_ms > end_ms):
+        return ""
+    overlaps = sp.start_ms < end_ms and sp.end_ms > start_ms
+    return str(getattr(sp, "text", "") or "").strip() if overlaps else ""
+
+
+def _overlapping_texts(
+    spans: list[Any],
+    asset_id: str,
+    start_ms: int,
+    end_ms: int,
+    *,
+    max_chars: int = 400,
+    require_timed_for_wider: bool = False,
+) -> str:
     kept: list[str] = []
     for sp in spans:
         if sp.video_id and sp.video_id != asset_id:
             continue
-        txt = str(getattr(sp, "text", "") or "").strip()
-        if txt and sp.start_ms < end_ms and sp.end_ms > start_ms and txt not in kept:
+        txt = _span_text_in_window(sp, start_ms, end_ms, require_timed_for_wider=require_timed_for_wider)
+        if txt and txt not in kept:
             kept.append(txt)
     return " | ".join(kept)[:max_chars]
 
@@ -191,7 +213,7 @@ def _build_proposal_candidates(
         ps, pe = int(prop.start_ms), int(prop.end_ms)
         sampled = sample_video_segment_frames(local_path, ps, pe, num_frames=n_frames)
         ocr_txt = _overlapping_texts(ocr_sp, asset_id, ps, pe)
-        asr_txt = _overlapping_texts(asr_sp, asset_id, ps, pe)
+        asr_txt = _overlapping_texts(asr_sp, asset_id, ps, pe, require_timed_for_wider=True)
         cands.append(
             RerankerCandidate(
                 evidence_id=prop.segment_id,

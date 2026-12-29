@@ -166,12 +166,23 @@ def validate_claims(
     )
 
 
+def _is_thousands_grouped(raw: str, sep: str) -> bool:
+    if raw.count(sep) > 1:
+        return True
+    if raw.count(sep) != 1:
+        return False
+    int_part, frac_part = raw.split(sep, 1)
+    # Leading "0" (e.g. 0,125 or 0.125) is a decimal fraction, never a thousands group.
+    clean_int = int_part.lstrip("+-")
+    return len(frac_part) == 3 and 1 <= len(clean_int) <= 3 and clean_int != "0"
+
+
 def _normalize_numeric_raw(raw: str) -> str:
     if "." in raw and "," in raw:
         return raw.replace(".", "").replace(",", ".") if raw.rfind(",") > raw.rfind(".") else raw.replace(",", "")
-    if raw.count(".") > 1 or (raw.count(".") == 1 and len(raw.split(".")[-1]) == 3):
+    if _is_thousands_grouped(raw, "."):
         return raw.replace(".", "")
-    if raw.count(",") > 1 or (raw.count(",") == 1 and len(raw.split(",")[-1]) == 3):
+    if _is_thousands_grouped(raw, ","):
         return raw.replace(",", "")
     return raw.replace(",", ".")
 

@@ -343,6 +343,8 @@ class TestSearchFusionAndQAGrounding(unittest.TestCase):
         # Adversarial numeric cases from commit 27ee466 audit:
         self.assertEqual(parse_numeric_values("1.234.567 đồng"), [1234567.0])
         self.assertEqual(parse_numeric_values("1.234.567,89"), [1234567.89])
+        self.assertEqual(parse_numeric_values("0,125"), [0.125])
+        self.assertEqual(parse_numeric_values("0.125"), [0.125])
         self.assertTrue(has_numeric_conflict("2024: 99 triệu; 2025: 17 triệu", ["2024: 17 triệu; 2025: 99 triệu"]))
         self.assertFalse(has_numeric_conflict("Tổng 30 triệu", ["10 triệu và 20 triệu"]))
         self.assertFalse(has_numeric_conflict("2024: 17 triệu; 2025: 99 triệu", ["2024: 17 triệu; 2025: 99 triệu"]))
@@ -568,13 +570,43 @@ class TestInvariantGuarantees(unittest.TestCase):
             TemporalEvidenceSpan("o_far", 30000, 35000, 1.0, "ocr", "v1", "OCR ngoài đoạn"),
             TemporalEvidenceSpan("o_other", 11000, 14000, 1.0, "ocr", "v2", "OCR video khác"),
         ]
+        asr_sp = [
+            TemporalEvidenceSpan(
+                "a_timed",
+                0,
+                60000,
+                1.0,
+                "asr",
+                "v1",
+                "full transcript leak",
+                timed_spans=((1000, 4000, "đầu"), (11000, 13000, "giữa đúng"), (40000, 45000, "cuối")),
+            ),
+            TemporalEvidenceSpan("a_untimed_wide", 0, 60000, 0.9, "asr", "v1", "untimed clip leak"),
+        ]
         with patch(
             "apps.api.services.search_pipeline.moment_localization.sample_video_segment_frames",
             return_value=[(object(), 12000)],
         ):
-            cands = _build_proposal_candidates(Path("x.mp4"), "v1", props, 1, aux_spans=(ocr_sp, [], []))
+            cands = _build_proposal_candidates(Path("x.mp4"), "v1", props, 1, aux_spans=(ocr_sp, asr_sp, []))
         self.assertEqual(cands[0].ocr_text, "OCR đúng đoạn")
-        self.assertEqual(cands[0].asr_text, "")
+        self.assertEqual(cands[0].asr_text, "giữa đúng")
+
+    def test_temporal_span_fusion_is_invariant_to_db_row_order(self) -> None:
+        from src.vietmedia.retrieval.temporal_fusion import _map_spans_to_proposals
+
+        props = [
+            TemporalProposal("v1", 0, 10000, 0.5, "p_a", "multiscale"),
+            TemporalProposal("v1", 10000, 20000, 0.5, "p_b", "multiscale"),
+        ]
+        sp_low = TemporalEvidenceSpan("s_low", 1000, 9000, 0.2, "asr", "v1")
+        sp_high = TemporalEvidenceSpan("s_high", 11000, 19000, 0.9, "asr", "v1")
+        mapped1, _ = _map_spans_to_proposals(props, [sp_low, sp_high])
+        mapped2, _ = _map_spans_to_proposals(props, [sp_high, sp_low])
+        self.assertEqual(mapped1, ["p_b", "p_a"])
+        self.assertEqual(mapped1, mapped2)
+        out1, _ = fuse_temporal_modalities(props, asr_spans=[sp_low, sp_high])
+        out2, _ = fuse_temporal_modalities(props, asr_spans=[sp_high, sp_low])
+        self.assertEqual([p.segment_id for p in out1], [p.segment_id for p in out2])
 
     def test_qa_temporal_join_keeps_overlapping_keyframe_when_audio_chunk_exists(self) -> None:
         db = _sqlite_session()

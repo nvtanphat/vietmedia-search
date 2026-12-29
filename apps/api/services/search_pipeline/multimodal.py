@@ -8,7 +8,6 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import numpy as np
-from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from apps.api.db import Artifact, Asset, Segment
@@ -19,7 +18,11 @@ from apps.api.services.search_pipeline.moment_localization import (
     format_canonical_moment,
     maybe_rerank_moments,
 )
-from apps.api.services.search_pipeline.provenance import filter_authorized_hits_by_vector, live_segments
+from apps.api.services.search_pipeline.provenance import (
+    filter_authorized_hits_by_vector,
+    live_segments,
+    load_video_evidence_spans,
+)
 from apps.api.storage import ObjectStore, QdrantStore
 from src.vietmedia.perception.audio_clap import CLAP_EMBEDDING_DIM, translate_acoustic_query_vi_to_en
 from src.vietmedia.retrieval import (
@@ -74,19 +77,16 @@ def run_clap_audio_branch(
     return auth_hits, False, None, query_en
 
 
-def _query_asr_rows(db: Session, workspace_id: str, generation: str, target_kind: str | None) -> list[Any]:
+def _query_asr_rows(db: Session, ws: str, gen: str, target_kind: str | None) -> list[Any]:
     stmt = (
-        live_segments(workspace_id, generation)
+        live_segments(ws, gen)
         .add_columns(Artifact.text_content)
         .join(Artifact, Artifact.segment_id == Segment.id)
-        .where(
-            Artifact.modality.in_(("asr", "transcript")),
-            Artifact.text_content.is_not(None),
-        )
+        .where(Artifact.modality.in_(("asr", "transcript")), Artifact.text_content.is_not(None))
     )
-    if target_kind in ("image", "video", "audio"):
-        stmt = stmt.where(Asset.kind == target_kind)
-    return list(db.execute(stmt).all())
+    return list(
+        db.execute(stmt.where(Asset.kind == target_kind) if target_kind in ("image", "video", "audio") else stmt).all()
+    )
 
 
 def run_asr_lexical_branch(
@@ -141,52 +141,7 @@ def _candidate_video_ids(
     return ordered
 
 
-def _valid_span(
-    sid: str, s: Any, e: Any, score: float, modality: str, video_id: str, text: str = ""
-) -> TemporalEvidenceSpan | None:
-    if s is None or e is None:
-        return None
-    return TemporalEvidenceSpan(sid, int(s), max(int(s) + 1, int(e)), score, modality, video_id, text)
-
-
-def _query_span_texts(db: Session, seg_ids: set[str], modality: str) -> dict[str, str]:
-    mods = ("ocr",) if modality == "ocr" else ("asr", "transcript")
-    q = select(Artifact.segment_id, Artifact.text_content).where(
-        Artifact.segment_id.in_(seg_ids), Artifact.modality.in_(mods), Artifact.text_content.is_not(None)
-    )
-    return {sid: str(txt).strip()[:400] for sid, txt in db.execute(q).all() if str(txt or "").strip()}
-
-
-def _query_span_rows(db: Session, ws: str, gen: str, vid: str, seg_ids: set[str], mod: str) -> list[Any]:
-    stmt = (
-        live_segments(ws, gen)
-        .with_only_columns(Segment.id, Segment.start_ms, Segment.end_ms)
-        .where(Asset.id == vid, Segment.id.in_(seg_ids))
-    )
-    if mod == "ocr":
-        stmt = stmt.where(~((Segment.kind == "clip") & (Segment.unit_key == "global")))
-    return list(db.execute(stmt).all())
-
-
-def _build_spans(
-    db: Session, rows: list[Any], score_map: dict[str, float], mod: str, vid: str
-) -> list[TemporalEvidenceSpan]:
-    texts = _query_span_texts(db, {r[0] for r in rows}, mod)
-    return [
-        sp
-        for sid, s, e in rows
-        if (sp := _valid_span(sid, s, e, score_map[sid], mod, vid, texts.get(sid, ""))) is not None
-    ]
-
-
-def _spans_for_video(
-    db: Session, ws: str, gen: str, vid: str, ranked: list[tuple[str, float]] | None, mod: str
-) -> list[TemporalEvidenceSpan]:
-    score_map = {sid: float(sc) for sid, sc in (ranked or ()) if sid}
-    if not (score_map and ws and gen):
-        return []
-    rows = _query_span_rows(db, ws, gen, vid, set(score_map), mod)
-    return _build_spans(db, rows, score_map, mod, vid) if rows else []
+_spans_for_video = load_video_evidence_spans
 
 
 def _clap_spans_for_video(clap_hits: list[dict[str, Any]] | None, video_id: str) -> list[TemporalEvidenceSpan]:
@@ -203,17 +158,17 @@ def _clap_spans_for_video(clap_hits: list[dict[str, Any]] | None, video_id: str)
 
 def _video_aux_spans(
     db: Session,
-    workspace_id: str,
-    generation: str,
-    video_id: str,
-    ocr_ranked: list[tuple[str, float]] | None,
-    asr_ranked: list[tuple[str, float]] | None,
-    clap_hits: list[dict[str, Any]] | None,
+    ws: str,
+    gen: str,
+    vid: str,
+    ocr_r: list[tuple[str, float]] | None,
+    asr_r: list[tuple[str, float]] | None,
+    clap_h: list[dict[str, Any]] | None,
 ) -> tuple[list[TemporalEvidenceSpan], list[TemporalEvidenceSpan], list[TemporalEvidenceSpan]]:
     return (
-        _spans_for_video(db, workspace_id, generation, video_id, ocr_ranked, "ocr"),
-        _spans_for_video(db, workspace_id, generation, video_id, asr_ranked, "asr"),
-        _clap_spans_for_video(clap_hits, video_id),
+        _spans_for_video(db, ws, gen, vid, ocr_r, "ocr"),
+        _spans_for_video(db, ws, gen, vid, asr_r, "asr"),
+        _clap_spans_for_video(clap_h, vid),
     )
 
 

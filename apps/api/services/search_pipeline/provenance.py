@@ -5,8 +5,10 @@ from typing import Any
 from sqlalchemy import Select, select
 from sqlalchemy.orm import Session
 
-from apps.api.db import Asset, EmbeddingRef, Segment
+from apps.api.db import Artifact, Asset, EmbeddingRef, Segment
 from apps.api.services.asset_views import latest_version_id
+from apps.api.services.qa_pipeline.media_loaders import extract_timed_chunks
+from src.vietmedia.retrieval import TemporalEvidenceSpan
 
 
 def live_segments(workspace_id: str, generation: str) -> Select[tuple[Asset, Segment]]:
@@ -71,3 +73,53 @@ EvidenceKey = tuple[str, str, int | None, int | None]
 def evidence_key(hit: dict[str, Any]) -> EvidenceKey:
     """A clip can supply several disjoint moments using the same covering segment."""
     return (str(hit.get("asset_id") or ""), str(hit.get("segment_id") or ""), hit.get("start_ms"), hit.get("end_ms"))
+
+
+def _query_span_texts(
+    db: Session, seg_ids: set[str], modality: str
+) -> tuple[dict[str, str], dict[str, tuple[tuple[int, int, str], ...]]]:
+    mods = ("ocr",) if modality == "ocr" else ("asr", "transcript")
+    q = select(Artifact.segment_id, Artifact.text_content, Artifact.spans_json).where(
+        Artifact.segment_id.in_(seg_ids), Artifact.modality.in_(mods), Artifact.text_content.is_not(None)
+    )
+    texts: dict[str, str] = {}
+    timed: dict[str, tuple[tuple[int, int, str], ...]] = {}
+    for sid, txt, raw_spans in db.execute(q).all():
+        if clean := str(txt or "").strip():
+            texts.setdefault(sid, clean[:400])
+        if chunks := extract_timed_chunks(raw_spans):
+            timed[sid] = chunks
+    return texts, timed
+
+
+def _build_sorted_spans(
+    db: Session, rows: list[Any], score_map: dict[str, float], mod: str, vid: str
+) -> list[TemporalEvidenceSpan]:
+    texts, timed = _query_span_texts(db, {r[0] for r in rows}, mod)
+    spans = [
+        TemporalEvidenceSpan(
+            sid, int(s), max(int(s) + 1, int(e)), score_map[sid], mod, vid, texts.get(sid, ""), timed.get(sid, ())
+        )
+        for sid, s, e in rows
+        if s is not None and e is not None
+    ]
+    spans.sort(key=lambda sp: (-sp.score, sp.segment_id))
+    return spans
+
+
+def load_video_evidence_spans(
+    db: Session, ws: str, gen: str, vid: str, ranked: list[tuple[str, float]] | None, mod: str
+) -> list[TemporalEvidenceSpan]:
+    """Load strictly version/asset-scoped evidence spans sorted by relevance score."""
+    score_map = {sid: float(sc) for sid, sc in (ranked or ()) if sid}
+    if not (score_map and ws and gen):
+        return []
+    stmt = (
+        live_segments(ws, gen)
+        .with_only_columns(Segment.id, Segment.start_ms, Segment.end_ms)
+        .where(Asset.id == vid, Segment.id.in_(score_map))
+    )
+    if mod == "ocr":
+        stmt = stmt.where(~((Segment.kind == "clip") & (Segment.unit_key == "global")))
+    rows = list(db.execute(stmt).all())
+    return _build_sorted_spans(db, rows, score_map, mod, vid) if rows else []

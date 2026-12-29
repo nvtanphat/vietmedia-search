@@ -32,6 +32,21 @@ def _span_overlaps(span: dict[str, Any], win_s: int, win_e: int) -> bool:
     return s < win_e and e > win_s
 
 
+def extract_timed_chunks(raw_spans: Any) -> tuple[tuple[int, int, str], ...]:
+    """Extract normalized (start_ms, end_ms, text) tuples from Artifact.spans_json."""
+    if not isinstance(raw_spans, list):
+        return ()
+    return tuple(
+        (
+            int(s["start_ms"]),
+            max(int(s["start_ms"]) + 1, int(s.get("end_ms") or int(s["start_ms"]) + 1)),
+            str(s["text"]).strip(),
+        )
+        for s in raw_spans
+        if isinstance(s, dict) and s.get("start_ms") is not None and str(s.get("text") or "").strip()
+    )
+
+
 def _has_timed_spans(spans: Any) -> bool:
     return isinstance(spans, list) and any(isinstance(s, dict) and s.get("start_ms") is not None for s in spans)
 
