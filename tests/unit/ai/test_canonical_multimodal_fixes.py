@@ -21,10 +21,10 @@ from apps.api.services.indexing_pipeline.audio_units import build_audio_track_un
 from apps.api.services.indexing_pipeline.unit_builders import encode_images_batched
 from apps.api.services.qa_evidence import load_evidence_entries
 from apps.api.services.qa_pipeline.media_loaders import resolve_hit_or_seg_bounds
-from apps.api.services.search import _encode_query_vector, _SearchQuery
+from apps.api.services.search import _SearchQuery
 from apps.api.services.search_lexical import fuse_rankings
 from apps.api.services.search_pipeline.multimodal import localize_video_moments
-from apps.api.services.search_pipeline.query_branches import run_search_branches
+from apps.api.services.search_pipeline.query_branches import encode_query_vector, run_search_branches
 from apps.api.storage import QdrantStore
 from src.vietmedia.config import ReleaseLock, RuntimePolicy, compute_active_generation
 from src.vietmedia.grounding import EvidenceItem
@@ -334,7 +334,7 @@ class TestCanonicalMultimodalFixes(unittest.TestCase):
         )
         self.assertEqual(replay["upload_url"], "")
         with self.assertRaisesRegex(ValueError, "invalid_query_image"):
-            _encode_query_vector(
+            encode_query_vector(
                 SimpleNamespace(), _SearchQuery("w1", "", None, 5, "dense", False, query_image_b64="!!!")
             )
 

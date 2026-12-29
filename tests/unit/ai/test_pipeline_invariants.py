@@ -21,7 +21,13 @@ from apps.api.services.indexing_batch import (
 from apps.api.services.indexing_pipeline.segment_commit import cleanup_stale_segments
 from apps.api.services.indexing_store import commit_indexed_batch
 from apps.api.services.search_lexical import cached_bm25_index, corpus_sig, fuse_rankings
-from src.vietmedia.grounding import assess_numeric_consistency, has_numeric_conflict, parse_quantities
+from apps.api.services.search_pipeline.provenance import filter_chunks_for_query
+from src.vietmedia.numeric_grounding import (
+    assess_numeric_consistency,
+    evaluate_numeric_claim,
+    has_numeric_conflict,
+    parse_quantities,
+)
 from src.vietmedia.retrieval import (
     TemporalEvidenceSpan,
     TemporalProposal,
@@ -123,7 +129,12 @@ class TestFusionAndTemporalInvariants(unittest.TestCase):
         self.assertIn("audio_clap", mixed_vid.branches)
         self.assertIn("visual_vi", mixed_vid.branches)
         self.assertIn("ocr_bm25", mixed_vid.branches)
+        self.assertTrue(mixed_vid.wants_temporal)
         self.assertIsNotNone(mixed_vid.uncertainty_note)
+
+        chunks = ((5_000, 9_000, "chào mọi người"), (50_000, 56_000, "bảng giá vàng hôm nay"))
+        kept = filter_chunks_for_query(chunks, "giá vàng")
+        self.assertEqual([c[2] for c in kept], ["bảng giá vàng hôm nay"])
 
         neg_aud = route_multimodal_query("không có tiếng mưa rơi")
         self.assertTrue(neg_aud.negated)
@@ -136,6 +147,24 @@ class TestFusionAndTemporalInvariants(unittest.TestCase):
 class TestNumericCacheAndMultiVectorInvariants(unittest.TestCase):
     def test_numeric_consistency_rejects_arbitrary_subset_sum_and_unit_mismatch(self) -> None:
         self.assertEqual(assess_numeric_consistency("Tổng là 40", ["10, 20 và 30"]), "numeric_mismatch")
+        # Must NEVER accept an operand merely because it appears in evidence!
+        tot20 = evaluate_numeric_claim("Tổng 20", ["10, 20 và 30"])
+        self.assertEqual(tot20.status, "numeric_mismatch")
+        self.assertEqual(tot20.operation, "sum")
+        self.assertEqual(tot20.expected_values, (60.0,))
+        # Entity-value swap detection without hardcoded entity names.
+        self.assertEqual(
+            assess_numeric_consistency(
+                "Công ty A: 200 triệu; Công ty B: 100 triệu",
+                ["Công ty A: 100 triệu; Công ty B: 200 triệu"],
+            ),
+            "numeric_mismatch",
+        )
+        # Ambiguous diff with 3 operands -> unverified (never fake consistent/mismatch).
+        self.assertEqual(
+            assess_numeric_consistency("Chênh lệch 10 triệu", ["10 triệu, 20 triệu và 30 triệu"]),
+            "unverified",
+        )
         self.assertEqual(assess_numeric_consistency("Tổng là 60", ["10, 20 và 30"]), "derived_exact")
         self.assertEqual(assess_numeric_consistency("Tổng 30 triệu", ["10 triệu và 20 triệu"]), "derived_exact")
         self.assertEqual(assess_numeric_consistency("Chênh lệch 25 triệu", ["15 triệu và 40 triệu"]), "derived_exact")

@@ -30,10 +30,11 @@ from apps.api.services.jobs import claim_job_atomic, renew_job_lease
 from apps.api.services.qa_pipeline.candidate_media import fetch_verified_blob
 from apps.api.services.qa_pipeline.media_loaders import load_segment_multimodal_texts
 from apps.api.services.qa_pipeline.rag_orchestrator import _resolve_modality_and_text
-from apps.api.services.search_lexical import _corpus_sig, fuse_rankings, run_lexical_branch
+from apps.api.services.search_lexical import corpus_sig, fuse_rankings, run_lexical_branch
 from apps.api.services.search_pipeline.hydration import _build_evidence_list
 from apps.api.services.search_pipeline.moment_localization import _build_proposal_candidates
-from apps.api.services.search_pipeline.multimodal import _candidate_video_ids, _spans_for_video
+from apps.api.services.search_pipeline.multimodal import _candidate_video_ids
+from apps.api.services.search_pipeline.provenance import load_video_evidence_spans
 from offline.evaluation.validation.common import build_connected_component_splits, compute_paired_bootstrap_ci
 from offline.training.joint.balanced_qa import build_balanced_train_split
 from src.vietmedia.grounding import EvidenceItem
@@ -115,8 +116,8 @@ class TestVideoFusionOcrAndClap(unittest.TestCase):
         db.add_all([ws, a_vid, b_vid, va, vb, s_a_kf, s_a_root])
         db.commit()
         ranked = [("s_a_kf", 2.5), ("s_a_root", 1.5)]
-        self.assertEqual(_spans_for_video(db, "w1", "g1", "B", ranked, "ocr"), [])
-        spans_a = _spans_for_video(db, "w1", "g1", "A", ranked, "ocr")
+        self.assertEqual(load_video_evidence_spans(db, "w1", "g1", "B", ranked, "ocr"), [])
+        spans_a = load_video_evidence_spans(db, "w1", "g1", "A", ranked, "ocr")
         self.assertEqual([sp.segment_id for sp in spans_a], ["s_a_kf"])
 
     def test_hierarchical_video_units_attach_ocr_source_path(self) -> None:
@@ -207,7 +208,7 @@ class TestSearchFusionAndQAGrounding(unittest.TestCase):
         self.assertAlmostEqual(res[0]["score"], 0.95, places=4)
         self.assertAlmostEqual(res[1]["score"], 0.12, places=4)
         # Same segment ID and same length text ("17 triệu" vs "99 triệu") must produce different BM25 cache keys.
-        self.assertNotEqual(_corpus_sig(["seg_1"], ["17 triệu"]), _corpus_sig(["seg_1"], ["99 triệu"]))
+        self.assertNotEqual(corpus_sig(["seg_1"], ["17 triệu"]), corpus_sig(["seg_1"], ["99 triệu"]))
 
     def test_lexical_branch_excludes_asr_when_dedicated_asr_runs(self) -> None:
         db = _sqlite_session()
