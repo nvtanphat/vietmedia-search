@@ -42,6 +42,8 @@ All final benchmark, candidate lock, and live single-T4 E2E runs share the exact
 | Live Docker CPU Stack + Edge Browser E2E | — | Healthy + UI flows | **Verified** | `0003` FK fixed (SQLite + PG16); `/`, `/library`, `/upload`, `/qa` `200`, auth/upload/mobile ok, AI `503` fail-closed, `icon.svg` favicon added | **`PASS`** *(CPU)* |
 | Claim-level `semantic_claim_support` | — | Annotated corpus | — | No human span annotations in `ViInfographicVQA` | **`NOT_EVALUATED`** |
 | Dynamic Multi-Shot Video-RAG / Full Audio-RAG | — | Annotated corpus | — | `MSVD-Vi` silent; `TACoS` static-camera | **`NOT_EVALUATED`** |
+| Post-refactor Reindex / E0–E7 Ablation / GPU E2E | — | Colab L4/T4 | — | Skipped by owner request (`Colab busy` with another project); prior numbers above predate latest fusion/grounding refactor | **`NOT_EVALUATED`** |
+| Multi-service PG + Qdrant + MinIO + Redis + Celery Integration | — | Live backing stack | — | Not executed in this local CPU pass (SQLite + unit/integration mocks only) | **`NOT_EVALUATED`** |
 | Live Docker Compose GPU E2E (`ai-service`) | — | Host `≥ 16 GB` GPU | — | Executed on Colab T4 Python runtime, not Docker GPU | **`NOT_EVALUATED`** |
 
 ## Open Gaps & Operational Guidance

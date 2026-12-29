@@ -18,6 +18,7 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from apps.api.db import Artifact, Asset, AssetVersion, Base, EmbeddingRef, Job, Segment, Workspace
+from apps.api.routes.auth import _LOGIN_ATTEMPTS, _LOGIN_MAX_KEYS, _check_login_rate_limit
 from apps.api.services.indexing_batch import (
     IndexedBatchCommit,
     PreparedSegmentUnit,
@@ -30,6 +31,8 @@ from apps.api.services.qa_pipeline.candidate_media import fetch_verified_blob
 from apps.api.services.qa_pipeline.media_loaders import load_segment_multimodal_texts
 from apps.api.services.qa_pipeline.rag_orchestrator import _resolve_modality_and_text
 from apps.api.services.search_lexical import _corpus_sig, fuse_rankings, run_lexical_branch
+from apps.api.services.search_pipeline.hydration import _build_evidence_list
+from apps.api.services.search_pipeline.moment_localization import _build_proposal_candidates
 from apps.api.services.search_pipeline.multimodal import _candidate_video_ids, _spans_for_video
 from offline.evaluation.validation.common import build_connected_component_splits, compute_paired_bootstrap_ci
 from offline.training.joint.balanced_qa import build_balanced_train_split
@@ -39,7 +42,12 @@ from src.vietmedia.perception.audio_clap import translate_acoustic_query_vi_to_e
 from src.vietmedia.qa.adaptive_rag import evaluate_claim_grounding
 from src.vietmedia.qa.context_selector import CandidateEvidence
 from src.vietmedia.qa.contracts import wrap_direct_answer_as_grounded_response
-from src.vietmedia.qa.grounding_context import has_numeric_conflict, parse_numeric_values, verify_citation_support
+from src.vietmedia.qa.grounding_context import (
+    has_numeric_conflict,
+    parse_numeric_values,
+    parse_quantities,
+    verify_citation_support,
+)
 from src.vietmedia.retrieval import TemporalEvidenceSpan, TemporalProposal, fuse_temporal_modalities
 
 
@@ -338,6 +346,12 @@ class TestSearchFusionAndQAGrounding(unittest.TestCase):
         self.assertTrue(has_numeric_conflict("2024: 99 triệu; 2025: 17 triệu", ["2024: 17 triệu; 2025: 99 triệu"]))
         self.assertFalse(has_numeric_conflict("Tổng 30 triệu", ["10 triệu và 20 triệu"]))
         self.assertFalse(has_numeric_conflict("2024: 17 triệu; 2025: 99 triệu", ["2024: 17 triệu; 2025: 99 triệu"]))
+        self.assertFalse(has_numeric_conflict("1 tỷ", ["1.000 triệu"]))
+        self.assertTrue(has_numeric_conflict("10 tỷ", ["10 triệu"]))
+        self.assertTrue(has_numeric_conflict("50%", ["50 triệu"]))
+        self.assertTrue(has_numeric_conflict("Tổng thống nói 30", ["10 và 20"]))
+        self.assertTrue(has_numeric_conflict("Tổng cộng 30 tỷ", ["10 triệu và 20 triệu"]))
+        self.assertEqual(parse_quantities("50%")[0][1], "percent")
 
     def test_qa_temporal_join_skips_wider_parent_untimed_ocr_and_asr(self) -> None:
         db = _sqlite_session()
@@ -506,6 +520,120 @@ class TestIntegrityLeakageAndBatchSafety(unittest.TestCase):
             rep = build_balanced_train_split(elig, [forb], Path(td) / "out.jsonl")
             self.assertEqual(rep["multi"], 0)
             self.assertEqual(rep["single"], 1)
+
+
+class TestInvariantGuarantees(unittest.TestCase):
+    def test_winning_segment_uses_rank_not_raw_score_and_preserves_provenance(self) -> None:
+        # Target asset A is rank 1 in visual (raw 0.8) and rank 5 in BM25 (raw 50.0).
+        dense = [{"score": 0.8, "payload": {"segment_id": "a_vis", "asset_id": "A"}}]
+        bm25 = [(f"x_{i}", 100.0 - i) for i in range(4)] + [("a_ocr", 50.0)]
+        s2a = {"a_vis": "A", "a_ocr": "A", **{f"x_{i}": f"X{i}" for i in range(4)}}
+        lex_meta = {"a_ocr": {"matched_modality": "ocr", "snippet": "slide"}}
+        res = fuse_rankings(dense, bm25, s2a, lex_meta, rrf_k=60, top_k=5)
+        hit_a = next(h for h in res if h["asset_id"] == "A")
+        self.assertEqual(hit_a["segment_id"], "a_vis")
+        self.assertEqual({c["segment_id"] for c in hit_a["contributing_segments"]}, {"a_vis", "a_ocr"})
+        # Hydration must drop contributing segments from another asset or version.
+        asset_a = Asset(
+            id="A", workspace_id="w1", kind="video", filename="a.mp4", status="READY", active_generation="g1"
+        )
+        seg_v1 = Segment(id="a_vis", asset_version_id="v1", generation="g1", kind="keyframe", start_ms=0, end_ms=1000)
+        seg_o1 = Segment(id="a_ocr", asset_version_id="v1", generation="g1", kind="shot", start_ms=0, end_ms=5000)
+        seg_bad = Segment(id="a_old", asset_version_id="v0", generation="g1", kind="shot", start_ms=0, end_ms=5000)
+        rows = {
+            ("A", "a_vis"): (asset_a, seg_v1),
+            ("A", "a_ocr"): (asset_a, seg_o1),
+            ("A", "a_old"): (asset_a, seg_bad),
+        }
+        hit_a["contributing_segments"].append({"modality": "asr", "segment_id": "a_old", "rank": 1})
+        ev = _build_evidence_list(asset_a, seg_v1, hit_a, "whole_clip", rows)
+        self.assertEqual({e["segment_id"] for e in ev}, {"a_vis", "a_ocr"})
+
+    def test_temporal_coverage_f1_prefers_tight_proposal_over_long_window(self) -> None:
+        props = [
+            TemporalProposal("v1", 0, 64000, 0.5, "long", "multiscale"),
+            TemporalProposal("v1", 10000, 14000, 0.5, "tight", "multiscale"),
+        ]
+        spans = [TemporalEvidenceSpan("s1", 10500, 13500, 1.0, "asr", "v1", "mốc thời gian")]
+        out, hits = fuse_temporal_modalities(props, asr_spans=spans)
+        self.assertEqual(hits["asr_hits"], 1)
+        self.assertEqual(out[0].segment_id, "tight")
+        self.assertEqual(out[0].modality, "hybrid_moment")
+        self.assertEqual(out[1].modality, "multiscale")
+
+    def test_moment_reranker_attaches_only_overlapping_same_video_spans(self) -> None:
+        props = [TemporalProposal("v1", 10000, 15000, 0.5, "p1", "multiscale")]
+        ocr_sp = [
+            TemporalEvidenceSpan("o_hit", 11000, 14000, 1.0, "ocr", "v1", "OCR đúng đoạn"),
+            TemporalEvidenceSpan("o_far", 30000, 35000, 1.0, "ocr", "v1", "OCR ngoài đoạn"),
+            TemporalEvidenceSpan("o_other", 11000, 14000, 1.0, "ocr", "v2", "OCR video khác"),
+        ]
+        with patch(
+            "apps.api.services.search_pipeline.moment_localization.sample_video_segment_frames",
+            return_value=[(object(), 12000)],
+        ):
+            cands = _build_proposal_candidates(Path("x.mp4"), "v1", props, 1, aux_spans=(ocr_sp, [], []))
+        self.assertEqual(cands[0].ocr_text, "OCR đúng đoạn")
+        self.assertEqual(cands[0].asr_text, "")
+
+    def test_qa_temporal_join_keeps_overlapping_keyframe_when_audio_chunk_exists(self) -> None:
+        db = _sqlite_session()
+        ws = Workspace(id="w1", name="WS")
+        a = Asset(id="a1", workspace_id="w1", kind="video", filename="v.mp4", status="READY", active_generation="g1")
+        v = AssetVersion(id="v1", asset_id="a1", sha256="4" * 64, blob_key="k", mime="video/mp4", bytes=10)
+        clip = Segment(
+            id="clip",
+            asset_version_id="v1",
+            generation="g1",
+            kind="clip",
+            unit_key="global",
+            start_ms=0,
+            end_ms=60000,
+        )
+        kf = Segment(
+            id="kf38",
+            asset_version_id="v1",
+            generation="g1",
+            kind="keyframe",
+            unit_key="kf_38",
+            start_ms=38000,
+            end_ms=42000,
+        )
+        aud = Segment(
+            id="aud41",
+            asset_version_id="v1",
+            generation="g1",
+            kind="audio_chunk",
+            unit_key="aud_41",
+            start_ms=41000,
+            end_ms=43000,
+        )
+        db.add_all(
+            [
+                ws,
+                a,
+                v,
+                clip,
+                kf,
+                aud,
+                Artifact(
+                    segment_id="clip", modality="ocr", text_content="thumb0", producer_version="o", source_hash="0"
+                ),
+                Artifact(
+                    segment_id="kf38", modality="ocr", text_content="slide38", producer_version="o", source_hash="1"
+                ),
+            ]
+        )
+        db.commit()
+        ocr, _asr, _ev = load_segment_multimodal_texts(db, clip, start_ms=40000, end_ms=50000)
+        self.assertEqual(ocr, "slide38")
+
+    def test_login_rate_limiter_stays_bounded(self) -> None:
+        _LOGIN_ATTEMPTS.clear()
+        for i in range(_LOGIN_MAX_KEYS + 10):
+            _check_login_rate_limit(f"10.0.0.1:u{i}@example.com")
+        self.assertLessEqual(len(_LOGIN_ATTEMPTS), _LOGIN_MAX_KEYS)
+        _LOGIN_ATTEMPTS.clear()
 
 
 if __name__ == "__main__":
