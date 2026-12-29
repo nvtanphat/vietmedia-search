@@ -53,10 +53,15 @@ def _seg_attrs(seg: Segment | None, hit: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _pick_snippet_text(ocr_txt: str | None, asr_txt: str | None, raw_mod: str, snippet: str) -> tuple[str, str]:
-    low = raw_mod.lower()
-    ocr_fb = snippet if "ocr" in low else ""
-    asr_fb = snippet if ("asr" in low or "transcript" in low) else ""
+def _pick_snippet_text(
+    ocr_txt: str | None, asr_txt: str | None, raw_mod: str, snippet: str, snippet_source: str | None = None
+) -> tuple[str, str]:
+    src = (snippet_source or "").strip().lower()
+    if not src:
+        low = raw_mod.strip().lower()
+        src = low if low in ("ocr", "asr", "transcript") else ""
+    ocr_fb = snippet if src == "ocr" else ""
+    asr_fb = snippet if src in ("asr", "transcript") else ""
     return ocr_txt or ocr_fb, asr_txt or asr_fb
 
 
@@ -67,8 +72,22 @@ def _resolve_modality_and_text(
     ocr_txt, asr_txt, audio_labels = load_segment_multimodal_texts(db, seg, start_ms=s_ms, end_ms=e_ms)
     raw_kind, raw_mod = str(hit.get("kind") or "").lower(), str(hit.get("matched_modality") or "")
     mod = raw_kind if raw_kind in ("video", "audio") else (raw_mod or raw_kind or "image")
-    f_ocr, f_asr = _pick_snippet_text(ocr_txt, asr_txt, raw_mod, str(hit.get("snippet") or ""))
+    f_ocr, f_asr = _pick_snippet_text(
+        ocr_txt, asr_txt, raw_mod, str(hit.get("snippet") or ""), hit.get("snippet_source")
+    )
     return mod, f_ocr, f_asr, audio_labels
+
+
+def _candidate_provenance(hit: dict[str, Any]) -> dict[str, Any]:
+    br_rank = hit.get("branch_rank") or hit.get("rank")
+    return {
+        "source_hash": str(hit.get("source_hash") or ""),
+        "producer_version": str(hit.get("producer_version") or ""),
+        "branch_rank": int(br_rank) if br_rank is not None else None,
+        "score_type": str(hit.get("score_type") or "raw"),
+        "contributing_segments": tuple(dict(c) for c in (hit.get("contributing_segments") or ())),
+        "base_score": float(hit.get("ranking_score") or hit.get("score") or 0.0),
+    }
 
 
 def _build_single_candidate(
@@ -95,10 +114,10 @@ def _build_single_candidate(
         modality=mod,
         generation=generation,
         provenance=mod,
-        base_score=float(hit.get("ranking_score") or hit.get("score") or 0.0),
         ocr_text=ocr_txt,
         asr_text=asr_txt,
         audio_events=audio_labels,
+        **_candidate_provenance(hit),
         **_seg_attrs(seg, hit),
     )
 
@@ -138,7 +157,8 @@ def _to_reranker_candidate(
         end_timestamp_ms=cand.end_ms,
         bbox=cand.bbox,
         base_score=cand.base_score,
-        base_rank=rank,
+        base_rank=int(cand.branch_rank or rank),
+        score_type=cand.score_type,
         image=img,
         video_frames=frames,
         frame_timestamps_ms=frame_ts,

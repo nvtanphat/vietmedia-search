@@ -40,6 +40,7 @@ class RerankerCandidate:
     image: Any = None
     video_frames: tuple[Any, ...] = ()
     frame_timestamps_ms: tuple[int, ...] = ()
+    score_type: str = "raw"
 
     def has_visual_evidence(self) -> bool:
         return self.image is not None or bool(self.video_frames)
@@ -122,8 +123,12 @@ def candidate_cache_key(revision: str, inst: str, query: str, cand: RerankerCand
 
 
 def normalize_base_scores(candidates: list[RerankerCandidate]) -> list[float]:
+    """Use scale-invariant reciprocal rank when candidates span incompatible score spaces."""
     if not candidates:
         return []
+    score_spaces = {(c.score_type if c.score_type != "raw" else c.modality) for c in candidates}
+    if len(score_spaces) > 1:
+        return [round(1.0 / max(1, int(c.base_rank)), 6) for c in candidates]
     vals = [float(c.base_score) for c in candidates]
     lo, hi = min(vals), max(vals)
     if hi - lo < 1e-9:
@@ -144,13 +149,14 @@ def _fuse_rerank_scores(
     rerank_weight: float,
     base_weight: float,
 ) -> list[tuple[RerankerCandidate, float, float | None]]:
+    """Keep reranked candidates strictly ahead of unscored candidates (never fake equivalence)."""
     w_tot = max(1e-6, rerank_weight + base_weight)
     ranked: list[tuple[RerankerCandidate, float, float | None]] = []
     for i, (cand, nb) in enumerate(zip(candidates, norm_base, strict=True)):
         rsc = rerank_map.get(i)
         fused = nb if rsc is None else (rerank_weight * rsc + base_weight * nb) / w_tot
         ranked.append((cand, round(fused, 6), rsc))
-    ranked.sort(key=lambda row: (-row[1], row[0].base_rank, row[0].evidence_id))
+    ranked.sort(key=lambda row: (0 if row[2] is not None else 1, -row[1], row[0].base_rank, row[0].evidence_id))
     return ranked
 
 
@@ -203,4 +209,5 @@ def rerank_modality_aware(
         return _fallback_rows(candidates, norm_base), err_reason, meta
     rerank_map = {i: sc for i, sc in zip(target_idx, scores, strict=True)}
     fused = _fuse_rerank_scores(candidates, norm_base, rerank_map, rerank_weight, base_weight)
-    return fused, None, {"rerank_used": True, **meta}
+    unscored = len(candidates) - len(target_idx)
+    return fused, None, {"rerank_used": True, "unscored_count": unscored, **meta}

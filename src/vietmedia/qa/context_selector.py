@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from typing import Any
 
 import numpy as np
 
@@ -31,6 +32,11 @@ class CandidateEvidence:
     caption: str = ""
     generation: str = ""
     provenance: str = ""
+    source_hash: str = ""
+    producer_version: str = ""
+    branch_rank: int | None = None
+    score_type: str = "raw"
+    contributing_segments: tuple[dict[str, Any], ...] = ()
     base_score: float = 0.0
     rerank_score: float | None = None
     fused_score: float = 0.0
