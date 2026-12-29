@@ -175,16 +175,22 @@ def _compute_op(op: str, ev_qs: list[Quantity]) -> tuple[list[Quantity], str | N
     return [(val, grp, val)], None
 
 
+def _qty_justified(a: Quantity, expected: Quantity, ev_qs: list[Quantity]) -> bool:
+    return _qty_matches(a, expected) or any(_qty_matches(a, r) for r in ev_qs)
+
+
 def _verify_operation_claim(op: str, ans_qs: list[Quantity], ev_qs: list[Quantity]) -> NumericVerdict:
     expected, err = _compute_op(op, ev_qs)
     if err is not None:
         return NumericVerdict("unverified", op, (), err)
     exp_raw = tuple(q[2] for q in expected)
-    # Never accept an operand merely because it appears literally in evidence.
-    if any(_qty_matches(a, expected[0]) for a in ans_qs):
-        return NumericVerdict("derived_exact", op, exp_raw, "matches_full_set_operation")
+    # Never accept an operand merely because it appears literally, and never let one right claim mask a wrong one.
     if any(_has_unit_mismatch(a, expected) for a in ans_qs):
         return NumericVerdict("unit_mismatch", op, exp_raw, "operation_result_unit_mismatch")
+    has_expected = any(_qty_matches(a, expected[0]) for a in ans_qs)
+    all_justified = all(_qty_justified(a, expected[0], ev_qs) for a in ans_qs)
+    if has_expected and all_justified:
+        return NumericVerdict("derived_exact", op, exp_raw, "matches_full_set_operation")
     return NumericVerdict("numeric_mismatch", op, exp_raw, "contradicts_full_set_operation")
 
 

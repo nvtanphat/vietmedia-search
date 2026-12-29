@@ -109,20 +109,25 @@ def _build_sorted_spans(
     db: Session, rows: list[Any], score_map: dict[str, float], mod: str, vid: str, query_vi: str = ""
 ) -> list[TemporalEvidenceSpan]:
     texts, timed = _query_span_texts(db, {r[0] for r in rows}, mod)
-    spans = [
-        TemporalEvidenceSpan(
-            sid,
-            int(s),
-            max(int(s) + 1, int(e)),
-            score_map[sid],
-            mod,
-            vid,
-            texts.get(sid, ""),
-            filter_chunks_for_query(timed.get(sid, ()), query_vi) if mod == "asr" else timed.get(sid, ()),
+    spans: list[TemporalEvidenceSpan] = []
+    for sid, s, e in rows:
+        if s is None or e is None:
+            continue
+        raw_chunks = timed.get(sid, ())
+        matched_chunks = filter_chunks_for_query(raw_chunks, query_vi) if mod == "asr" else raw_chunks
+        spans.append(
+            TemporalEvidenceSpan(
+                sid,
+                int(s),
+                max(int(s) + 1, int(e)),
+                score_map[sid],
+                mod,
+                vid,
+                texts.get(sid, ""),
+                matched_chunks,
+                bool(raw_chunks),
+            )
         )
-        for sid, s, e in rows
-        if s is not None and e is not None
-    ]
     spans.sort(key=lambda sp: (-sp.score, sp.segment_id))
     return spans
 

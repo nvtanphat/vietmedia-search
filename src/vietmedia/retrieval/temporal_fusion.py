@@ -24,6 +24,7 @@ class TemporalEvidenceSpan:
     video_id: str = ""
     text: str = ""
     timed_spans: tuple[tuple[int, int, str], ...] = ()
+    timed_spans_present: bool = False
 
 
 def normalize_branch_scores(scores: list[float] | np.ndarray) -> np.ndarray:
@@ -54,8 +55,8 @@ def _overlap_f1(p_start: int, p_end: int, s_start: int, s_end: int, *, min_prop_
 
 
 def _best_span_chunk_f1(prop: TemporalProposal, sp: TemporalEvidenceSpan) -> float:
-    """Use exact ASR timed_spans when present so a full-clip transcript never boosts unrelated windows."""
-    if sp.timed_spans:
+    """Use exact ASR timed_spans when present; never fall back to full clip if no chunk matched query."""
+    if sp.timed_spans_present or sp.timed_spans:
         return max(
             (_overlap_f1(prop.start_ms, prop.end_ms, cs, ce) for cs, ce, _txt in sp.timed_spans),
             default=0.0,
