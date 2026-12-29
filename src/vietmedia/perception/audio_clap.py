@@ -53,7 +53,7 @@ def slice_audio_windows(
     sample_rate: int = CLAP_SAMPLE_RATE,
     window_s: float = 10.0,
     stride_s: float = 5.0,
-    silence_rms: float = 0.002,
+    silence_rms: float = 0.0005,
 ) -> list[AudioWindow]:
     """Slice mono float waveform into overlapping windows, dropping pure silence."""
     arr = np.asarray(waveform, dtype=np.float32).reshape(-1)
