@@ -167,19 +167,40 @@ def format_canonical_moment(video: VideoTimeline, prop: TemporalProposal, *, rer
     }
 
 
+def _overlapping_texts(spans: list[Any], asset_id: str, start_ms: int, end_ms: int, *, max_chars: int = 400) -> str:
+    kept: list[str] = []
+    for sp in spans:
+        if sp.video_id and sp.video_id != asset_id:
+            continue
+        txt = str(getattr(sp, "text", "") or "").strip()
+        if txt and sp.start_ms < end_ms and sp.end_ms > start_ms and txt not in kept:
+            kept.append(txt)
+    return " | ".join(kept)[:max_chars]
+
+
 def _build_proposal_candidates(
-    local_path: Path, asset_id: str, props: list[TemporalProposal], n_frames: int
+    local_path: Path,
+    asset_id: str,
+    props: list[TemporalProposal],
+    n_frames: int,
+    aux_spans: tuple[list[Any], list[Any], list[Any]] | None = None,
 ) -> list[RerankerCandidate]:
+    ocr_sp, asr_sp, _clap_sp = aux_spans or ([], [], [])
     cands: list[RerankerCandidate] = []
     for rank, prop in enumerate(props, start=1):
-        sampled = sample_video_segment_frames(local_path, int(prop.start_ms), int(prop.end_ms), num_frames=n_frames)
+        ps, pe = int(prop.start_ms), int(prop.end_ms)
+        sampled = sample_video_segment_frames(local_path, ps, pe, num_frames=n_frames)
+        ocr_txt = _overlapping_texts(ocr_sp, asset_id, ps, pe)
+        asr_txt = _overlapping_texts(asr_sp, asset_id, ps, pe)
         cands.append(
             RerankerCandidate(
                 evidence_id=prop.segment_id,
                 asset_id=asset_id,
                 modality="video_shot",
-                timestamp_ms=int(prop.start_ms),
-                end_timestamp_ms=int(prop.end_ms),
+                timestamp_ms=ps,
+                end_timestamp_ms=pe,
+                ocr_text=ocr_txt,
+                asr_text=asr_txt,
                 base_score=float(prop.score),
                 base_rank=rank,
                 video_frames=tuple(f for f, _ts in sampled),
@@ -190,14 +211,20 @@ def _build_proposal_candidates(
 
 
 def _rerank_shortlist(
-    store: ObjectStore, runtime: Any, query_vi: str, asset_id: str, ver: AssetVersion, shortlist: list[TemporalProposal]
+    store: ObjectStore,
+    runtime: Any,
+    query_vi: str,
+    asset_id: str,
+    ver: AssetVersion,
+    shortlist: list[TemporalProposal],
+    aux_spans: tuple[list[Any], list[Any], list[Any]] | None = None,
 ) -> list[TemporalProposal] | None:
     cfg = CANONICAL_MOMENT_CONFIG
     with tempfile.TemporaryDirectory(prefix="vms_mrr_") as td:
         lp = Path(td) / f"vid{Path(ver.blob_key).suffix or '.mp4'}"
         if store.download_to_file(ver.blob_key, lp) != ver.sha256:
             raise MomentUnavailable("moment_media_mismatch")
-        cands = _build_proposal_candidates(lp, asset_id, shortlist, cfg.rerank_frames)
+        cands = _build_proposal_candidates(lp, asset_id, shortlist, cfg.rerank_frames, aux_spans=aux_spans)
     if any(not c.video_frames for c in cands):
         raise MomentUnavailable("moment_frames_undecodable")
     ranked, fallback, meta = runtime.rerank_candidates(
@@ -217,6 +244,8 @@ def maybe_rerank_moments(
     query_vi: str,
     video: VideoTimeline,
     props: list[TemporalProposal],
+    *,
+    aux_spans: tuple[list[Any], list[Any], list[Any]] | None = None,
 ) -> tuple[list[TemporalProposal], bool]:
     if not props or not query_vi.strip():
         return props, False
@@ -224,7 +253,13 @@ def maybe_rerank_moments(
     if store is None or policy is None or not policy.reranker.enabled:
         raise MomentUnavailable("moment_reranker_disabled")
     ranked = _rerank_shortlist(
-        store, runtime, query_vi, video.version.asset_id, video.version, props[: CANONICAL_MOMENT_CONFIG.rerank_top_n]
+        store,
+        runtime,
+        query_vi,
+        video.version.asset_id,
+        video.version,
+        props[: CANONICAL_MOMENT_CONFIG.rerank_top_n],
+        aux_spans=aux_spans,
     )
     if not ranked:
         raise MomentUnavailable("moment_reranker_unavailable")

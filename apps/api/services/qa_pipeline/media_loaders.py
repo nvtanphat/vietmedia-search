@@ -63,13 +63,15 @@ def _is_narrow_overlap(kind: str, ukey: str, ss: int | None, se: int | None, win
     return not (kind == "clip" and ukey == "global") and _overlaps_window(ss, se, win_s, win_e)
 
 
-def _is_strictly_wider(ss: int | None, se: int | None, win_s: int, win_e: int) -> bool:
-    return (ss is not None and ss < win_s) or (se is not None and se > win_e)
+def _is_wider_container(kind: str, ukey: str, ss: int | None, se: int | None, win_s: int, win_e: int) -> bool:
+    return (kind == "clip" and ukey == "global") and (
+        (ss is not None and ss < win_s) or (se is not None and se > win_e)
+    )
 
 
 def _partition_window_rows(rows: list[Any], seg_id: str, win_s: int, win_e: int) -> tuple[list[str], set[str]]:
     has_narrow = any(_is_narrow_overlap(k, u, ss, se, win_s, win_e) for _sid, k, u, ss, se in rows)
-    wider_ids = {sid for sid, _k, _u, ss, se in rows if has_narrow and _is_strictly_wider(ss, se, win_s, win_e)}
+    wider_ids = {sid for sid, k, u, ss, se in rows if has_narrow and _is_wider_container(k, u, ss, se, win_s, win_e)}
     target = [sid for sid, _k, _u, ss, se in rows if sid == seg_id or _overlaps_window(ss, se, win_s, win_e)]
     return target, wider_ids
 

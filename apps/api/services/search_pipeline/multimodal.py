@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import numpy as np
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from apps.api.db import Artifact, Asset, Segment
@@ -140,39 +141,52 @@ def _candidate_video_ids(
     return ordered
 
 
-def _valid_span(sid: str, s: Any, e: Any, score: float, modality: str, video_id: str) -> TemporalEvidenceSpan | None:
+def _valid_span(
+    sid: str, s: Any, e: Any, score: float, modality: str, video_id: str, text: str = ""
+) -> TemporalEvidenceSpan | None:
     if s is None or e is None:
         return None
-    return TemporalEvidenceSpan(sid, int(s), max(int(s) + 1, int(e)), score, modality, video_id)
+    return TemporalEvidenceSpan(sid, int(s), max(int(s) + 1, int(e)), score, modality, video_id, text)
 
 
-def _query_span_rows(
-    db: Session, workspace_id: str, generation: str, video_id: str, seg_ids: set[str], modality: str
-) -> list[Any]:
-    stmt = (
-        live_segments(workspace_id, generation)
-        .with_only_columns(Segment.id, Segment.start_ms, Segment.end_ms)
-        .where(Asset.id == video_id, Segment.id.in_(seg_ids))
+def _query_span_texts(db: Session, seg_ids: set[str], modality: str) -> dict[str, str]:
+    mods = ("ocr",) if modality == "ocr" else ("asr", "transcript")
+    q = select(Artifact.segment_id, Artifact.text_content).where(
+        Artifact.segment_id.in_(seg_ids), Artifact.modality.in_(mods), Artifact.text_content.is_not(None)
     )
-    if modality == "ocr":
+    return {sid: str(txt).strip()[:400] for sid, txt in db.execute(q).all() if str(txt or "").strip()}
+
+
+def _query_span_rows(db: Session, ws: str, gen: str, vid: str, seg_ids: set[str], mod: str) -> list[Any]:
+    stmt = (
+        live_segments(ws, gen)
+        .with_only_columns(Segment.id, Segment.start_ms, Segment.end_ms)
+        .where(Asset.id == vid, Segment.id.in_(seg_ids))
+    )
+    if mod == "ocr":
         stmt = stmt.where(~((Segment.kind == "clip") & (Segment.unit_key == "global")))
     return list(db.execute(stmt).all())
 
 
+def _build_spans(
+    db: Session, rows: list[Any], score_map: dict[str, float], mod: str, vid: str
+) -> list[TemporalEvidenceSpan]:
+    texts = _query_span_texts(db, {r[0] for r in rows}, mod)
+    return [
+        sp
+        for sid, s, e in rows
+        if (sp := _valid_span(sid, s, e, score_map[sid], mod, vid, texts.get(sid, ""))) is not None
+    ]
+
+
 def _spans_for_video(
-    db: Session,
-    workspace_id: str,
-    generation: str,
-    video_id: str,
-    ranked: list[tuple[str, float]] | None,
-    modality: str,
+    db: Session, ws: str, gen: str, vid: str, ranked: list[tuple[str, float]] | None, mod: str
 ) -> list[TemporalEvidenceSpan]:
     score_map = {sid: float(sc) for sid, sc in (ranked or ()) if sid}
-    if not (score_map and workspace_id and generation):
+    if not (score_map and ws and gen):
         return []
-    rows = _query_span_rows(db, workspace_id, generation, video_id, set(score_map), modality)
-    built = (_valid_span(sid, s, e, score_map[sid], modality, video_id) for sid, s, e in rows)
-    return [sp for sp in built if sp is not None]
+    rows = _query_span_rows(db, ws, gen, vid, set(score_map), mod)
+    return _build_spans(db, rows, score_map, mod, vid) if rows else []
 
 
 def _clap_spans_for_video(clap_hits: list[dict[str, Any]] | None, video_id: str) -> list[TemporalEvidenceSpan]:
@@ -239,7 +253,7 @@ def _moments_for_video(
     if rk_ctx[3]:
         started = time.perf_counter()
         try:
-            props, reranked = maybe_rerank_moments(rk_ctx[0], rk_ctx[1], rk_ctx[2], video, props)
+            props, reranked = maybe_rerank_moments(rk_ctx[0], rk_ctx[1], rk_ctx[2], video, props, aux_spans=aux_spans)
         finally:
             result.rerank_ms += (time.perf_counter() - started) * 1000
     unique: dict[tuple[int, int], TemporalProposal] = {}
