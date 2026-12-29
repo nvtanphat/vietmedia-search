@@ -16,8 +16,13 @@ from sqlalchemy.orm import Session, sessionmaker
 from apps.api.db import Artifact, Asset, AssetVersion, Base, Segment, Workspace
 from apps.api.services.qa import execute_grounded_qa
 from apps.api.services.qa_evidence import load_evidence_entries
-from apps.api.services.qa_pipeline.rag_orchestrator import hydrate_candidate_evidence
+from apps.api.services.qa_pipeline.rag_orchestrator import (
+    hydrate_candidate_evidence,
+    hydrate_expanded_candidates,
+    rerank_and_select_hits,
+)
 from apps.api.services.search_lexical import fuse_rankings
+from apps.api.services.search_pipeline.moment_localization import _span_text_in_window
 from apps.api.services.search_pipeline.query_branches import (
     BranchOutput,
     _merge_union_pool,
@@ -25,7 +30,16 @@ from apps.api.services.search_pipeline.query_branches import (
     run_union_candidate_branches,
 )
 from src.vietmedia.config import RetrievalPolicyConfig, SelectivePolicyConfig
+from src.vietmedia.grounding import EvidenceItem
 from src.vietmedia.numeric_grounding import evaluate_numeric_claim
+from src.vietmedia.qa.adaptive_rag import assess_evidence_sufficiency
+from src.vietmedia.qa.context_selector import (
+    CandidateEvidence,
+    select_budgeted_evidence,
+    select_strict_multimodal_evidence,
+)
+from src.vietmedia.qa.contracts import build_direct_multimodal_prompt
+from src.vietmedia.qa.query_planner import plan_vietnamese_query
 from src.vietmedia.retrieval.reranker_types import RerankerCandidate, rerank_modality_aware
 from src.vietmedia.retrieval.temporal_fusion import (
     TemporalEvidenceSpan,
@@ -314,6 +328,272 @@ class CrossModuleContractsTests(unittest.TestCase):
         bad = evaluate_numeric_claim("Tổng là 60 triệu và chi phí là 999 triệu", ev)
         self.assertEqual(bad.status, "numeric_mismatch")
         good = evaluate_numeric_claim("Tổng là 60 triệu (gồm 10 triệu, 20 triệu, 30 triệu)", ev)
+        self.assertEqual(good.status, "derived_exact")
+
+    def test_bug1_context_selector_preserves_reranked_over_unscored_even_when_fused_higher(self) -> None:
+        plan = plan_vietnamese_query("Giá vé bao nhiêu?")
+        cand_a = CandidateEvidence("A", "a1", rerank_score=0.90, fused_score=0.80, ocr_text="gia ve 50k")
+        cand_b = CandidateEvidence("B", "a2", rerank_score=None, fused_score=1.00, ocr_text="khong lien quan")
+        sel_strict = select_strict_multimodal_evidence(plan, [cand_b, cand_a], max_images=1)
+        self.assertEqual([c.evidence_id for c in sel_strict.selected], ["A"])
+        sel_budget = select_budgeted_evidence(plan, [cand_b, cand_a], max_images=1)
+        self.assertEqual([c.evidence_id for c in sel_budget.selected], ["A"])
+
+        # End-to-end handoff: real rerank_modality_aware output -> context_selector.
+        rc_a = RerankerCandidate("A", "a1", "ocr", ocr_text="gia ve 50k", base_score=0.2, base_rank=2)
+        rc_b = RerankerCandidate("B", "a2", "image", base_score=1.0, base_rank=1)
+        adapter = SimpleNamespace(score_candidates=lambda _q, t, instruction=None: ([0.90] * len(t), {"latency_ms": 1}))
+        ranked, _err, _meta = rerank_modality_aware("gia ve?", [rc_a, rc_b], adapter)
+        self.assertEqual([r[0].evidence_id for r in ranked], ["A", "B"])
+        by_id = {"A": CandidateEvidence("A", "a1", ocr_text="gia ve 50k"), "B": CandidateEvidence("B", "a2")}
+        from dataclasses import replace
+
+        enriched = [replace(by_id[rc.evidence_id], rerank_score=rsc, fused_score=fsc) for rc, fsc, rsc in ranked]
+        self.assertEqual(
+            [c.evidence_id for c in select_strict_multimodal_evidence(plan, enriched, max_images=1).selected], ["A"]
+        )
+
+    def test_bug2_contributing_segments_expand_into_independent_reranker_and_qa_units(self) -> None:
+        db = _sqlite_session()
+        ws = Workspace(id="w1", name="WS")
+        v1 = Asset(id="v1", workspace_id="w1", kind="video", filename="v.mp4", status="READY", active_generation="g1")
+        ver = AssetVersion(
+            id="vv1", asset_id="v1", sha256="a" * 64, blob_key="k", mime="video/mp4", bytes=10, duration_ms=40000
+        )
+        s_vis = Segment(
+            id="s10",
+            asset_version_id="vv1",
+            generation="g1",
+            kind="keyframe",
+            unit_key="kf_10",
+            start_ms=10000,
+            end_ms=12000,
+        )
+        s_ocr = Segment(
+            id="s20",
+            asset_version_id="vv1",
+            generation="g1",
+            kind="keyframe",
+            unit_key="kf_20",
+            start_ms=20000,
+            end_ms=22000,
+        )
+        s_asr = Segment(
+            id="s25",
+            asset_version_id="vv1",
+            generation="g1",
+            kind="audio_chunk",
+            unit_key="aud_25",
+            start_ms=25000,
+            end_ms=28000,
+        )
+        a_ocr = Artifact(
+            id="ao",
+            segment_id="s20",
+            modality="ocr",
+            text_content="Gia ve 500k",
+            producer_version="e@1",
+            source_hash="1" * 64,
+        )
+        a_asr = Artifact(
+            id="aa",
+            segment_id="s25",
+            modality="asr",
+            text_content="mo cua luc 8h",
+            producer_version="w@1",
+            source_hash="2" * 64,
+        )
+        db.add_all([ws, v1, ver, s_vis, s_ocr, s_asr, a_ocr, a_asr])
+        db.commit()
+
+        hits = [
+            {
+                "asset_id": "v1",
+                "segment_id": "s10",
+                "kind": "video",
+                "matched_modality": "hybrid:visual_vi+ocr+asr",
+                "score": 0.5,
+                "contributing_segments": [
+                    {"modality": "visual_vi", "segment_id": "s10", "rank": 1, "score_type": "siglip_cosine"},
+                    {"modality": "ocr", "segment_id": "s20", "rank": 1, "score_type": "bm25"},
+                    {"modality": "asr", "segment_id": "s25", "rank": 2, "score_type": "bm25"},
+                    {"modality": "ocr", "segment_id": "s_stale_missing", "rank": 3, "score_type": "bm25"},
+                ],
+            }
+        ]
+        cands, aligned = hydrate_expanded_candidates(db, "w1", "g1", hits)
+        self.assertEqual([c.segment_id for c in cands], ["s10", "s20", "s25"])
+        self.assertEqual(len(aligned), 3)
+        self.assertEqual(cands[1].ocr_text, "Gia ve 500k")
+        self.assertEqual(cands[2].asr_text, "mo cua luc 8h")
+
+        seen_rcands: list[RerankerCandidate] = []
+
+        def _fake_rk(*, query_vi, candidates, **_kw):
+            seen_rcands.extend(candidates)
+            return (
+                [(c, 0.9 if c.ocr_text else 0.7, 0.9 if c.ocr_text else 0.7) for c in candidates],
+                None,
+                {"rerank_used": True, "latency_ms": 1.0},
+            )
+
+        rt = SimpleNamespace(active_generation="g1", runtime_policy=None, rerank_candidates=_fake_rk)
+        chosen, meta = rerank_and_select_hits(
+            db, rt, workspace_id="w1", question_vi="Gia ve bao nhieu?", hits=hits, max_images=3
+        )
+        self.assertEqual(len(seen_rcands), 3)
+        self.assertEqual({h["segment_id"] for h in chosen}, {"s10", "s20", "s25"})
+        self.assertEqual(meta["candidate_pool_size"], 3)
+
+        # Primary stale segment must still fail closed.
+        with self.assertRaisesRegex(ValueError, "stale_evidence"):
+            hydrate_expanded_candidates(db, "w1", "g1", [{"asset_id": "v1", "segment_id": "missing_primary"}])
+
+    def test_bug3_production_qa_enables_ocr_context_while_q0_stays_locked(self) -> None:
+        ev = EvidenceItem("ev_0", "a1", "image", ocr_text="Gia ve 120000 dong")
+        q0_prompt = build_direct_multimodal_prompt("Gia ve?", [ev], include_evidence_context=False, has_images=True)
+        prod_prompt = build_direct_multimodal_prompt("Gia ve?", [ev], include_evidence_context=True, has_images=True)
+        self.assertNotIn("120000", q0_prompt)
+        self.assertIn("120000", prod_prompt)
+
+        db = _sqlite_session()
+        ws = Workspace(id="w1", name="WS")
+        asset = Asset(
+            id="a1", workspace_id="w1", kind="image", filename="i.png", status="READY", active_generation="g1"
+        )
+        ver = AssetVersion(id="av1", asset_id="a1", sha256="a" * 64, blob_key="k", mime="image/png", bytes=10)
+        seg = Segment(id="s1", asset_version_id="av1", generation="g1", kind="image", unit_key="global")
+        ocr = Artifact(
+            id="ao1",
+            segment_id="s1",
+            modality="ocr",
+            text_content="Gia ve 120000",
+            producer_version="e@1",
+            source_hash="a" * 64,
+        )
+        db.add_all([ws, asset, ver, seg, ocr])
+        db.commit()
+        seen_inc: list[bool] = []
+
+        def _capture_qa(**kw):
+            seen_inc.append(bool(kw.get("include_evidence_context", False)))
+            return SimpleNamespace(
+                status="answered",
+                answer_vi="120000",
+                cited_evidence_ids=["ev_0"],
+                validation_error=None,
+                mean_logprob=-0.1,
+                latency_ms=5.0,
+                numeric_consistency_status="consistent",
+            )
+
+        rp = SimpleNamespace(
+            retrieval=RetrievalPolicyConfig(mode="hybrid", selection_policy="fixed_top_k"),
+            selective=SelectivePolicyConfig(enabled=False),
+            reranker=SimpleNamespace(enabled=False),
+        )
+        qa_cfg = SimpleNamespace(model_id="qwen", model_revision="12345678abcd", adapter=None)
+        rt = SimpleNamespace(
+            runtime_policy=rp,
+            effective_qa_config=qa_cfg,
+            effective_retrieval_config=SimpleNamespace(num_video_frames=4),
+            active_generation="g1",
+            answer_qa=_capture_qa,
+        )
+        import io
+
+        buf = io.BytesIO()
+        Image.new("RGB", (8, 8)).save(buf, format="PNG")
+        png_bytes = buf.getvalue()
+        with patch(
+            "apps.api.services.qa.retrieve_workspace_entries_with_meta",
+            return_value=([(asset, {"segment_id": "s1"})], {}, {}),
+        ):
+            execute_grounded_qa(
+                db, _fake_store(png_bytes), SimpleNamespace(), rt, workspace_id="w1", question_vi="Gia ve?"
+            )
+        self.assertEqual(seen_inc, [True])
+
+    def test_bug4_sufficiency_rejects_single_source_for_multi_source_query(self) -> None:
+        plan = plan_vietnamese_query("So sánh doanh thu giữa ảnh A và ảnh B")
+        self.assertGreaterEqual(plan.expected_min_sources, 2)
+        c1 = CandidateEvidence("c1", "a1", rerank_score=0.90, fused_score=0.90, ocr_text="doanh thu anh A 10 ty")
+        sel = select_strict_multimodal_evidence(plan, [c1], max_images=4)
+        verdict = assess_evidence_sufficiency(plan, sel)
+        self.assertEqual(verdict.status, "missing_evidence")
+        self.assertEqual(verdict.reason, "missing_required_sources")
+
+        db = _sqlite_session()
+        ws = Workspace(id="w1", name="WS")
+        asset = Asset(
+            id="a1", workspace_id="w1", kind="image", filename="a.png", status="READY", active_generation="g1"
+        )
+        db.add_all([ws, asset])
+        db.commit()
+        vlm_calls = 0
+
+        def _no_vlm(**_kw):
+            nonlocal vlm_calls
+            vlm_calls += 1
+            raise AssertionError("VLM must not run when missing_required_sources")
+
+        rp = SimpleNamespace(
+            retrieval=RetrievalPolicyConfig(mode="hybrid", selection_policy="fixed_top_k"),
+            selective=SelectivePolicyConfig(enabled=False),
+            reranker=SimpleNamespace(enabled=False),
+        )
+        qa_cfg = SimpleNamespace(model_id="qwen", model_revision="12345678abcd", adapter=None)
+        rt = SimpleNamespace(runtime_policy=rp, effective_qa_config=qa_cfg, active_generation="g1", answer_qa=_no_vlm)
+        fake_ret = (
+            [(asset, {"segment_id": "s1"})],
+            {},
+            {"sufficiency_status": verdict.status, "sufficiency_reason": verdict.reason},
+        )
+        with patch("apps.api.services.qa.retrieve_workspace_entries_with_meta", return_value=fake_ret):
+            out = execute_grounded_qa(
+                db, _fake_store(), SimpleNamespace(), rt, workspace_id="w1", question_vi=plan.original_query
+            )
+        self.assertEqual(out["status"], "insufficient_evidence")
+        self.assertEqual(vlm_calls, 0)
+
+    def test_bug5_moment_reranker_respects_timed_spans_present_flag(self) -> None:
+        sp = TemporalEvidenceSpan(
+            "s_asr", 0, 60000, 0.9, "asr", "v1", "unrelated full transcript", timed_spans=(), timed_spans_present=True
+        )
+        self.assertEqual(_span_text_in_window(sp, 5000, 15000, require_timed_for_wider=True), "")
+
+    def test_bug6_multimodal_pool_keeps_all_distinct_modalities_per_video(self) -> None:
+        base = [{"asset_id": "v1", "segment_id": "s_ocr_0", "score": 1.0, "matched_modality": "ocr"}]
+        clap = [{"payload": {"asset_id": "v1", "segment_id": "s_clap"}, "score": 0.8}]
+        asr = [("s_asr", 7.0)]
+        asr_s2a = {"s_asr": "v1"}
+        asr_meta = {"s_asr": {"snippet": "loi thoai"}}
+        moms = [
+            {
+                "asset_id": "v1",
+                "segment_id": "s_mom",
+                "start_ms": 0,
+                "end_ms": 5000,
+                "score": 0.7,
+                "modality": "hybrid_moment",
+            }
+        ]
+        merged = merge_multimodal_union_pool(base, clap, asr, asr_s2a, asr_meta, moms, extra_cap=8)
+        self.assertEqual({m["matched_modality"] for m in merged}, {"ocr", "audio_clap", "asr", "hybrid_moment"})
+
+        # Repeated same-modality chunks remain bounded.
+        dup_asr = [(f"s_asr_{i}", 8.0 - i * 0.1) for i in range(6)]
+        dup_s2a = {f"s_asr_{i}": "v1" for i in range(6)}
+        dup_meta = {f"s_asr_{i}": {"snippet": f"t{i}"} for i in range(6)}
+        merged_dup = merge_multimodal_union_pool(base, [], dup_asr, dup_s2a, dup_meta, [], extra_cap=8)
+        self.assertEqual(sum(1 for m in merged_dup if m["matched_modality"] == "asr"), 2)
+
+    def test_bug7_question_level_operation_overrides_literal_operand_match(self) -> None:
+        ev = ["10 triệu", "20 triệu", "30 triệu"]
+        bad = evaluate_numeric_claim("20 triệu", ev, question_vi="Tổng là bao nhiêu?")
+        self.assertEqual(bad.status, "numeric_mismatch")
+        self.assertEqual(bad.expected_values, (60_000_000.0,))
+        good = evaluate_numeric_claim("60 triệu", ev, question_vi="Tổng là bao nhiêu?")
         self.assertEqual(good.status, "derived_exact")
 
 
