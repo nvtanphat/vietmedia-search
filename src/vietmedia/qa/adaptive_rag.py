@@ -51,6 +51,11 @@ class RAGTrace:
     vlm_calls: int = 0
 
 
+def _has_missing_required_sources(plan: QueryPlan, selection: SelectionResult) -> bool:
+    distinct_assets = {c.asset_id for c in selection.selected if c.asset_id}
+    return plan.expected_min_sources >= 2 and len(distinct_assets) < plan.expected_min_sources
+
+
 def assess_evidence_sufficiency(
     plan: QueryPlan,
     selection: SelectionResult,
@@ -60,6 +65,8 @@ def assess_evidence_sufficiency(
     """Classify retrieved evidence as sufficient, missing_evidence, or insufficient."""
     if not selection.selected:
         return SufficiencyVerdict("insufficient", "no_candidates", plan.facets)
+    if _has_missing_required_sources(plan, selection):
+        return SufficiencyVerdict("missing_evidence", "missing_required_sources", selection.missing_facets)
     if selection.missing_facets and len(selection.selected) < plan.expected_min_sources:
         return SufficiencyVerdict("missing_evidence", "missing_required_source_facet", selection.missing_facets)
     rerank_vals = [c.rerank_score for c in selection.selected if c.rerank_score is not None]

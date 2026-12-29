@@ -85,6 +85,11 @@ def _primary_score(cand: CandidateEvidence) -> float:
     return float(cand.base_score)
 
 
+def _rank_key(cand: CandidateEvidence) -> tuple[int, float, str]:
+    """Preserve upstream reranker contract: scored candidates always precede unscored ones."""
+    return (0 if cand.rerank_score is not None else 1, -_primary_score(cand), cand.evidence_id)
+
+
 def _is_cosine_redundant(cand: CandidateEvidence, chosen: list[CandidateEvidence], thr: float) -> bool:
     if cand.visual_embedding is None or not chosen:
         return False
@@ -136,6 +141,7 @@ def _pick_next(
     return max(
         remaining,
         key=lambda c: (
+            1 if c.rerank_score is not None else 0,
             _score_utility(c, facet_map[c.evidence_id] - covered, c.asset_id not in chosen_assets, cov_bonus),
             _primary_score(c),
         ),
@@ -153,7 +159,7 @@ def _run_selection_loop(
     use_rerank_pruning: bool,
     redundancy_cosine_thr: float,
 ) -> tuple[list[CandidateEvidence], list[str], list[str], set[str]]:
-    remaining = sorted(candidates, key=lambda c: (-_primary_score(c), c.evidence_id))
+    remaining = sorted(candidates, key=_rank_key)
     top_score = _primary_score(remaining[0])
     chosen: list[CandidateEvidence] = []
     chosen_assets: set[str] = set()
@@ -204,16 +210,22 @@ def _cand_rk_score(cand: CandidateEvidence) -> float:
 
 
 def _select_strict_multi(ranked: list[CandidateEvidence], cap: int, top_rk: float) -> list[CandidateEvidence]:
+    top_scored = ranked[0].rerank_score is not None
     chosen = list(ranked[: min(3, cap)])
-    if len(ranked) > 3 and cap > 3 and _cand_rk_score(ranked[3]) >= max(0.35, top_rk * 0.60):
-        chosen.append(ranked[3])
+    if len(ranked) > 3 and cap > 3:
+        cand = ranked[3]
+        if (not top_scored or cand.rerank_score is not None) and _cand_rk_score(cand) >= max(0.35, top_rk * 0.60):
+            chosen.append(cand)
     return chosen
 
 
 def _select_strict_single(ranked: list[CandidateEvidence], cap: int, top_rk: float) -> list[CandidateEvidence]:
+    top_scored = ranked[0].rerank_score is not None
     chosen = [ranked[0]]
     thr = max(0.35, top_rk * 0.65)
     for cand in ranked[1 : min(3, cap)]:
+        if top_scored and cand.rerank_score is None:
+            continue
         if _cand_rk_score(cand) >= thr:
             chosen.append(cand)
     return chosen
@@ -227,10 +239,10 @@ def select_strict_multimodal_evidence(
     total_pixel_budget: int = 1_200_000,
     per_image_min_pixels: int = 200_704,
 ) -> SelectionResult:
-    """Canonical strict_m3_s_prune selector shared by production RAG and offline evaluation."""
+    """Canonical strict_m3_s_prune selector preserving reranker order and reporting real facet coverage."""
     if not candidates:
         return SelectionResult(selected=[], missing_facets=plan.facets, fallback_used=True)
-    ranked = sorted(candidates, key=lambda c: (-_primary_score(c), c.evidence_id))
+    ranked = sorted(candidates, key=_rank_key)
     cap = _effective_image_cap(max_images, total_pixel_budget, per_image_min_pixels)
     top_rk = _cand_rk_score(ranked[0])
     chosen = (
@@ -240,8 +252,12 @@ def select_strict_multimodal_evidence(
     )
     chosen_ids = {c.evidence_id for c in chosen}
     dropped = [c.evidence_id for c in ranked if c.evidence_id not in chosen_ids]
+    covered: set[str] = set()
+    for c in chosen:
+        covered.update(_candidate_covered_facets(c, plan.facets))
+    miss = tuple(f for f in plan.facets if f not in covered)
     per_img_px = min(1_003_520, max(per_image_min_pixels, total_pixel_budget // max(1, len(chosen))))
-    return SelectionResult(chosen, [], dropped, (), (), per_img_px)
+    return SelectionResult(chosen, [], dropped, tuple(sorted(covered)), miss, per_img_px)
 
 
 def select_budgeted_evidence(
