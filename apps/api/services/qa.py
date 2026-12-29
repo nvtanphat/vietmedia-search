@@ -96,6 +96,7 @@ def _infer_and_finalize(
         qa_mode=kw["qa_mode"],
         annotated_relevant_sources=None,
         return_logprobs=need_sel,
+        include_evidence_context=True,
         use_selective_citations=True,
         allow_visual_fallback=False,
     )
@@ -234,7 +235,8 @@ def _resolve_and_run_qa(
         return build_insufficient_qa_payload(request_id, qa_mode, _MSG_NO_MEDIA, model_ver, adapter_sha, timings)
     suff_status = str(rag_meta.get("sufficiency_status") or "")
     suff_reason = str(rag_meta.get("sufficiency_reason") or "")
-    if suff_status == "insufficient" or (suff_status == "missing_evidence" and suff_reason == "low_rerank_confidence"):
+    blocking_reasons = {"low_rerank_confidence", "missing_required_sources", "missing_required_source_facet"}
+    if suff_status == "insufficient" or (suff_status == "missing_evidence" and suff_reason in blocking_reasons):
         return build_insufficient_qa_payload(request_id, qa_mode, _MSG_LOW_CONFIDENCE, model_ver, adapter_sha, timings)
     ctx = _make_qa_ctx(
         request_id, qa_mode, cand_kw["question_vi"], bool(sel_cfg.enabled), signals, model_ver, adapter_sha

@@ -89,6 +89,7 @@ class RuntimeProtocol(Protocol):
         offered_at: float | None = None,
         total_pixel_budget: int | None = None,
         return_logprobs: bool = False,
+        include_evidence_context: bool = False,
         use_selective_citations: bool = False,
         allow_visual_fallback: bool = False,
     ) -> QAResponse: ...
