@@ -5,10 +5,17 @@ from __future__ import annotations
 import re
 import unicodedata
 
-from src.vietmedia.grounding import EvidenceItem, has_numeric_conflict, parse_numeric_values, parse_quantities
+from src.vietmedia.grounding import (
+    EvidenceItem,
+    assess_numeric_consistency,
+    has_numeric_conflict,
+    parse_numeric_values,
+    parse_quantities,
+)
 from src.vietmedia.retrieval.hybrid import tokenize_vi
 
 __all__ = [
+    "assess_numeric_consistency",
     "build_multimodal_qa_context",
     "compute_question_aware_allocation_weights",
     "format_evidence_line",
@@ -157,7 +164,8 @@ def verify_citation_support(
     ans_toks = _norm_tokens(answer_vi)
     ref_valid = bool(cited_evidence_ids) and all(cid in ev_by_id for cid in cited_evidence_ids)
     blobs = [_evidence_text_blob(ev_by_id[c]) for c in cited_evidence_ids if c in ev_by_id]
-    conflict = ref_valid and has_numeric_conflict(answer_vi, blobs, question_vi=question_vi)
+    num_status = assess_numeric_consistency(answer_vi, blobs, question_vi=question_vi) if ref_valid else "not_evaluated"
+    conflict = num_status in ("numeric_mismatch", "unit_mismatch")
     supported_ids = (
         [] if conflict else [c for c in cited_evidence_ids if _is_supported_by_item(ans_toks, ev_by_id.get(c))]
     )
@@ -167,6 +175,7 @@ def verify_citation_support(
         "supported_evidence_ids": supported_ids,
         "support_status": status,
         "numeric_conflict": conflict,
+        "numeric_consistency_status": num_status,
     }
 
 

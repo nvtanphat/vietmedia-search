@@ -9,27 +9,26 @@ Explicitly separates:
 
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass, field
 
-_CLAUSE_SPLIT_RE = re.compile(r"[\n|;]+|(?<=\D)\.(?=\s)|(?<=\d)\.(?=\s)")
-_QTY_RE = re.compile(
-    r"(?<![\w])([-+]?\d{1,3}(?:\.\d{3})+(?:,\d+)?|[-+]?\d{1,3}(?:,\d{3})+(?:\.\d+)?|[-+]?\d+(?:[.,]\d+)?)"
-    r"(?:\s*(%|nghìn|ngàn|triệu|tỷ|tỉ))?(?![\w])",
-    re.IGNORECASE,
+from src.vietmedia.numeric_grounding import (
+    assess_numeric_consistency,
+    has_numeric_conflict,
+    parse_numeric_values,
+    parse_quantities,
 )
-_UNIT_SCALES = {
-    "%": ("percent", 1.0),
-    "nghìn": ("mag", 1e3),
-    "ngàn": ("mag", 1e3),
-    "triệu": ("mag", 1e6),
-    "tỷ": ("mag", 1e9),
-    "tỉ": ("mag", 1e9),
-}
-_ARITH_RE = re.compile(
-    r"\b(?:tổng\s+(?:cộng|số|là|mức|=|:|\d+)|cộng\s+lại|chênh\s+lệch|hiệu\s+số|trung\s+bình|tbc|sum|total|difference|average|mean)\b",
-    re.IGNORECASE,
-)
+
+__all__ = [
+    "EvidenceCandidate",
+    "EvidenceItem",
+    "GroundingAudit",
+    "QAClaim",
+    "assess_numeric_consistency",
+    "has_numeric_conflict",
+    "parse_numeric_values",
+    "parse_quantities",
+    "validate_claims",
+]
 
 
 @dataclass(frozen=True)
@@ -163,112 +162,4 @@ def validate_claims(
         quote_verified_claims=quote_verified,
         semantic_claim_support_status="unannotated_not_evaluated",
         issues=issues,
-    )
-
-
-def _is_thousands_grouped(raw: str, sep: str) -> bool:
-    if raw.count(sep) > 1:
-        return True
-    if raw.count(sep) != 1:
-        return False
-    int_part, frac_part = raw.split(sep, 1)
-    # Leading "0" (e.g. 0,125 or 0.125) is a decimal fraction, never a thousands group.
-    clean_int = int_part.lstrip("+-")
-    return len(frac_part) == 3 and 1 <= len(clean_int) <= 3 and clean_int != "0"
-
-
-def _normalize_numeric_raw(raw: str) -> str:
-    if "." in raw and "," in raw:
-        return raw.replace(".", "").replace(",", ".") if raw.rfind(",") > raw.rfind(".") else raw.replace(",", "")
-    if _is_thousands_grouped(raw, "."):
-        return raw.replace(".", "")
-    if _is_thousands_grouped(raw, ","):
-        return raw.replace(",", "")
-    return raw.replace(",", ".")
-
-
-def parse_quantities(text: str) -> list[tuple[float, str, float]]:
-    """Return (scaled_value, unit_group, raw_value) preserving thousands grouping and VI scales."""
-    out: list[tuple[float, str, float]] = []
-    for raw, unit in _QTY_RE.findall(str(text or "")):
-        try:
-            rv = float(_normalize_numeric_raw(raw))
-        except ValueError:
-            continue
-        grp, scale = _UNIT_SCALES.get(unit.lower(), ("scalar", 1.0))
-        out.append((rv * scale, grp, rv))
-    return out
-
-
-def parse_numeric_values(text: str) -> list[float]:
-    """Parse Vietnamese/English numeric literals preserving thousands grouping (e.g. 1.234.567)."""
-    return [rv for _sv, _grp, rv in parse_quantities(text)]
-
-
-def _is_year(q: tuple[float, str, float]) -> bool:
-    return q[1] == "scalar" and q[2].is_integer() and 1900 <= q[2] <= 2100
-
-
-def _clause_year_vals(clause: str) -> tuple[int, list[tuple[float, str, float]]] | None:
-    qs = parse_quantities(clause)
-    yrs = {int(q[2]) for q in qs if _is_year(q)}
-    vals = [q for q in qs if not _is_year(q)]
-    return (next(iter(yrs)), vals) if len(yrs) == 1 and vals else None
-
-
-def _year_value_map(texts: list[str]) -> dict[int, list[tuple[float, str, float]]]:
-    ymap: dict[int, list[tuple[float, str, float]]] = {}
-    for txt in texts:
-        for cl in _CLAUSE_SPLIT_RE.split(str(txt or "")):
-            if pair := _clause_year_vals(cl):
-                ymap.setdefault(pair[0], []).extend(pair[1])
-    return ymap
-
-
-def _qty_matches(cand: tuple[float, str, float], ref: tuple[float, str, float]) -> bool:
-    if cand[1] == ref[1]:
-        return abs(cand[0] - ref[0]) <= max(1e-6, abs(ref[0]) * 1e-6)
-    return cand[1] == "scalar" and abs(cand[2] - ref[2]) <= 1e-6
-
-
-def _derived_unit_pool(ev_qs: list[tuple[float, str, float]]) -> list[tuple[float, str, float]]:
-    by_grp: dict[str, list[float]] = {}
-    for sv, grp, _rv in ev_qs:
-        if not (grp == "scalar" and sv.is_integer() and 1900 <= sv <= 2100):
-            by_grp.setdefault(grp, []).append(sv)
-    out: list[tuple[float, str, float]] = []
-    for grp, vals in by_grp.items():
-        if len(vals) < 2:
-            continue
-        derived = {sum(vals), sum(vals) / len(vals)}
-        for i, a in enumerate(vals[:16]):
-            for b in vals[i + 1 : 16]:
-                derived.update((a + b, abs(a - b), (a + b) / 2.0))
-        out.extend((v, grp, v) for v in derived)
-    return out
-
-
-def _year_conflict(answer_vi: str, evidence_texts: list[str]) -> bool:
-    ev_ymap = _year_value_map(evidence_texts)
-    for y, qs in _year_value_map([answer_vi]).items():
-        if (refs := ev_ymap.get(y)) and any(not any(_qty_matches(q, r) for r in refs) for q in qs):
-            return True
-    return False
-
-
-def has_numeric_conflict(answer_vi: str, evidence_texts: list[str], *, question_vi: str = "") -> bool:
-    """Deterministic unit/year-aware numeric consistency check (NOT neural semantic entailment)."""
-    ev_qs = [q for t in evidence_texts for q in parse_quantities(t)]
-    if not ev_qs:
-        return False
-    if _year_conflict(answer_vi, evidence_texts):
-        return True
-    pool = list(ev_qs)
-    if _ARITH_RE.search(f"{question_vi} {answer_vi}"):
-        pool.extend(_derived_unit_pool(ev_qs))
-    q_qs = parse_quantities(question_vi)
-    return any(
-        not any(_qty_matches(a, r) for r in pool)
-        for a in parse_quantities(answer_vi)
-        if not any(_qty_matches(a, q) for q in q_qs)
     )

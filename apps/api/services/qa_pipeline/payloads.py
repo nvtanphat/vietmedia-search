@@ -57,6 +57,7 @@ def build_qa_payload(
     model_version: str,
     adapter_sha256: str | None,
     timings: QATimings,
+    numeric_consistency_status: str = "not_evaluated",
 ) -> dict[str, Any]:
     """Serialize a grounded QA response dictionary matching the API schema."""
     total_ms, breakdown = timings.as_breakdown()
@@ -68,6 +69,7 @@ def build_qa_payload(
         "citations": citations,
         "schema_valid": schema_valid,
         "validation_error": validation_error,
+        "numeric_consistency_status": numeric_consistency_status,
         "semantic_claim_support_status": UNANNOTATED_STATUS,
         "model_version": model_version,
         "adapter_sha256": adapter_sha256,
@@ -138,4 +140,5 @@ def finalize_qa_payload(
         model_version=model_version,
         adapter_sha256=adapter_sha,
         timings=timings,
+        numeric_consistency_status=str(getattr(resp, "numeric_consistency_status", "not_evaluated")),
     )

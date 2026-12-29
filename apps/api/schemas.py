@@ -172,6 +172,7 @@ class SearchResponse(BaseModel):
     search_run_id: str
     index_generation: str
     routed_intent: str
+    routing_uncertainty: str | None = None
     degraded: bool
     degraded_reason: str | None = None
     lexical_sources: list[str] = Field(default_factory=list)
@@ -234,6 +235,7 @@ class QAResponseOut(BaseModel):
     citations: list[CitationOut]
     schema_valid: bool | None = None
     validation_error: str | None = None
+    numeric_consistency_status: str = "not_evaluated"
     semantic_claim_support_status: str = "unannotated_not_evaluated"
     model_version: str
     adapter_sha256: str | None = None

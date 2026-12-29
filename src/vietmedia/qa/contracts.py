@@ -13,9 +13,15 @@ from dataclasses import dataclass, field
 from dataclasses import replace as dc_replace
 from typing import Any
 
-from src.vietmedia.grounding import EvidenceItem, GroundingAudit, QAClaim, validate_claims
+from src.vietmedia.grounding import (
+    EvidenceItem,
+    GroundingAudit,
+    QAClaim,
+    assess_numeric_consistency,
+    validate_claims,
+)
 
-from .grounding_context import build_multimodal_qa_context, has_numeric_conflict, select_grounded_citations
+from .grounding_context import build_multimodal_qa_context, select_grounded_citations
 
 VALID_QA_MODES = frozenset({"QA-S", "QA-C0", "QA-C1"})
 VALID_STATUSES = frozenset({"answered", "insufficient_evidence", "refused", "invalid_output", "generation_error"})
@@ -35,6 +41,7 @@ class QAResponse:
     raw_text: str = ""
     latency_ms: float = 0.0
     mean_logprob: float | None = None
+    numeric_consistency_status: str = "not_evaluated"
 
 
 def validate_citations(
@@ -223,16 +230,22 @@ def _is_abstention_text(cleaned: str) -> bool:
     return low.startswith("không đủ bằng chứng") or low.startswith("không đủ thông tin")
 
 
-def _direct_numeric_conflict(
+def _direct_numeric_status(
     cleaned: str, question_vi: str, supplied_evidence: list[EvidenceItem], valid_ids: list[str]
-) -> bool:
+) -> str:
     id_set = set(valid_ids)
     ev_texts = [
         " ".join(p for p in (e.ocr_text or "", e.asr_text or "", " ".join(e.audio_events)) if p.strip())
         for e in supplied_evidence
         if e.evidence_id in id_set
     ]
-    return bool(ev_texts) and has_numeric_conflict(cleaned, ev_texts, question_vi=question_vi)
+    return assess_numeric_consistency(cleaned, ev_texts, question_vi=question_vi) if ev_texts else "no_evidence_numbers"
+
+
+def _numeric_error_code(num_status: str) -> str | None:
+    if num_status == "unit_mismatch":
+        return "unit_mismatch_with_evidence"
+    return "numeric_conflict_with_evidence" if num_status == "numeric_mismatch" else None
 
 
 def wrap_direct_answer_as_grounded_response(
@@ -247,8 +260,7 @@ def wrap_direct_answer_as_grounded_response(
     allow_visual_fallback: bool = False,
 ) -> QAResponse:
     """Option C: separate answer generation from structured response assembly with numeric conflict check."""
-    raw = str(answer_text or "")
-    cleaned = raw.strip()
+    raw, cleaned = str(answer_text or ""), str(answer_text or "").strip()
     if not cleaned or not supplied_evidence or _is_abstention_text(cleaned):
         return _insufficient_direct_response(raw, supplied_evidence, qa_mode, latency_ms, annotated_relevant_sources)
     eids = (
@@ -258,16 +270,18 @@ def wrap_direct_answer_as_grounded_response(
     )
     claim = QAClaim(text_vi=cleaned, evidence_ids=eids, kind="answer_level_source_scope", quote=None)
     audit = validate_claims([claim], supplied_evidence, annotated_relevant_sources=annotated_relevant_sources)
-    conflict = _direct_numeric_conflict(cleaned, question_vi, supplied_evidence, audit.valid_evidence_ids)
+    num_status = _direct_numeric_status(cleaned, question_vi, supplied_evidence, audit.valid_evidence_ids)
+    val_err = _numeric_error_code(num_status)
     return QAResponse(
-        status="invalid_output" if conflict else "answered",
+        status="invalid_output" if val_err else "answered",
         answer_vi=cleaned,
         qa_mode=qa_mode,
         claims=[claim],
         cited_evidence_ids=audit.valid_evidence_ids,
         invalid_evidence_ids=audit.invalid_evidence_ids,
         grounding_audit=audit,
-        validation_error="numeric_conflict_with_evidence" if conflict else None,
+        validation_error=val_err,
         raw_text=raw,
         latency_ms=latency_ms,
+        numeric_consistency_status=num_status,
     )

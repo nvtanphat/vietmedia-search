@@ -97,7 +97,8 @@ function CardFrame(p: { title: string; kind: MediaKind; thumbnailUrl?: string | 
 }
 
 function CardCaption({ title, kind, status, subtitle, snippet, matchedModality }: Pick<MediaCardProps, "title" | "kind" | "status" | "subtitle" | "snippet" | "matchedModality">) {
-  const sub = subtitle ?? (snippet ? `${matchedModality ? `[${matchedModality}] ` : ""}${snippet}` : null);
+  const modLabel = matchedModality ? `[${matchedModality}]` : "";
+  const sub = subtitle ?? (snippet ? `${modLabel ? `${modLabel} ` : ""}${snippet}` : modLabel || null);
   return (
     <div className="space-y-0.5 min-w-0 px-0.5">
       <div className="flex items-center justify-between gap-2 min-w-0">

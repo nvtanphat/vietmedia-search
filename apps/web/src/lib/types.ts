@@ -99,6 +99,7 @@ export interface SearchResponse {
   search_run_id: string;
   index_generation: string;
   routed_intent: string;
+  routing_uncertainty?: string | null;
   degraded: boolean;
   degraded_reason: string | null;
   lexical_sources: string[];
@@ -170,6 +171,7 @@ export interface QAResponse {
   citations: CitationItem[];
   schema_valid: boolean | null;
   validation_error: string | null;
+  numeric_consistency_status?: string;
   semantic_claim_support_status: string;
   model_version: string;
   adapter_sha256: string | null;
