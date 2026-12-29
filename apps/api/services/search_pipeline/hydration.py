@@ -177,6 +177,7 @@ def finalize_search_run(
         timings[1],
         timings[0] - moments.rerank_ms,
         moments.rerank_ms,
+        routing_uncertainty=getattr(plan, "uncertainty_note", None),
     )
     out["moments"] = moments.moments
     logger.info("search_done gen=%s intent=%s deg=%s ms=%.1f", gen, plan.intent, out["degraded"], timings[1])

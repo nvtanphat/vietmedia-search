@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import base64
-import io
 import logging
 import time
 from dataclasses import dataclass
@@ -23,14 +21,14 @@ from apps.api.services.search_pipeline.multimodal import (
 from apps.api.services.search_pipeline.provenance import filter_authorized_hits_by_vector
 from apps.api.services.search_pipeline.query_branches import (
     BranchOutput,
+    encode_query_vector,
     merge_multimodal_union_pool,
     run_search_branches,
     run_union_candidate_branches,
 )
 from apps.api.storage import ObjectStore, QdrantStore
 from src.vietmedia.config import RetrievalPolicyConfig
-from src.vietmedia.perception import crop_normalized_bbox
-from src.vietmedia.retrieval import compose_multimodal_query_vector, route_multimodal_query
+from src.vietmedia.retrieval import route_multimodal_query
 from src.vietmedia.serving.runtime import RuntimeProtocol
 
 logger = logging.getLogger(__name__)
@@ -50,33 +48,7 @@ class _SearchQuery:
     rerank_moments: bool = False
 
 
-def _decode_and_crop_query_image(sq: _SearchQuery) -> Any:
-    from PIL import Image
-
-    try:
-        raw = base64.b64decode((sq.query_image_b64 or "").encode("ascii"), validate=True)
-        pil_img = Image.open(io.BytesIO(raw)).convert("RGB")
-    except Exception as exc:
-        raise ValueError("invalid_query_image") from exc
-    bbox = sq.query_bbox
-    if bbox is not None and len(bbox) == 4:
-        if any(v < 0.0 or v > 1.0 for v in bbox) or bbox[2] <= bbox[0] or bbox[3] <= bbox[1]:
-            raise ValueError("invalid_query_bbox")
-        pil_img = crop_normalized_bbox(pil_img, bbox)
-    return pil_img
-
-
-def _encode_query_vector(rt: RuntimeProtocol, sq: _SearchQuery) -> tuple[np.ndarray, bool]:
-    if not sq.query_image_b64:
-        return rt.encode_query_text(sq.query_vi)
-    pil_img = _decode_and_crop_query_image(sq)
-    img_vec = np.asarray(rt.encode_pil_images([pil_img])[0], dtype=np.float32)  # type: ignore[attr-defined]
-    if not sq.query_vi.strip():
-        return compose_multimodal_query_vector(img_vec, None), False
-    txt_vec, cache_hit = rt.encode_query_text(sq.query_vi)
-    return compose_multimodal_query_vector(
-        img_vec, txt_vec, image_weight=sq.image_weight, text_weight=1.0 - sq.image_weight
-    ), cache_hit
+_encode_query_vector = encode_query_vector
 
 
 def _search_dense_authorized(
@@ -181,6 +153,7 @@ def _localize_if_video(
         runtime=rt,
         query_vi=sq.query_vi,
         rerank_moments=sq.rerank_moments,
+        branch_weights=plan.branch_weights,
     )
 
 
@@ -216,6 +189,28 @@ def _execute_query_obj(
     return finalize_search_run(db, store, rt, sq, gen, plan, b, fused, moments, deg, timings)
 
 
+def _merge_union_extras(
+    db: Session,
+    qdrant: QdrantStore,
+    store: ObjectStore,
+    rt: RuntimeProtocol,
+    sq: _SearchQuery,
+    plan: Any,
+    gen: str,
+    pool: list[dict[str, Any]],
+    b: BranchOutput,
+) -> tuple[list[dict[str, Any]], bool, str | None, set[str]]:
+    clap_h, cd, cr, asr_r, asr_s2a, asr_m = _run_multimodal_extras(db, qdrant, rt, sq, plan, gen)
+    moments = _localize_if_video(db, qdrant, store, rt, gen, plan, sq, b, asr_r, asr_s2a, clap_h)
+    merged = merge_multimodal_union_pool(pool, clap_h, asr_r, asr_s2a, asr_m, moments.moments)
+    return (
+        merged,
+        b.degraded or cd or bool(moments.reason),
+        b.degraded_reason or cr or moments.reason,
+        set(b.lexical_sources) | ({"asr"} if asr_r else set()),
+    )
+
+
 def execute_union_search(
     db: Session,
     store: ObjectStore,
@@ -230,26 +225,31 @@ def execute_union_search(
     include_multimodal: bool = False,
 ) -> dict[str, Any]:
     """Build exact BM25(15) union SigLIP-2(5) pool, optionally extended with CLAP/ASR/moment segments."""
-    t0, gen = time.perf_counter(), runtime.active_generation
+    t0, gen, plan = time.perf_counter(), runtime.active_generation, route_multimodal_query(query_vi)
+    include_asr = not (include_multimodal and "asr_bm25" in plan.branches)
     sq = _SearchQuery(workspace_id, query_vi, None, bm25_top_k + siglip_top_k, "hybrid", lexical_only_ocr)
     pool, b = run_union_candidate_branches(
-        db, qdrant, runtime, sq, gen, bm25_top_k, siglip_top_k, _search_dense_authorized
+        db, qdrant, runtime, sq, gen, bm25_top_k, siglip_top_k, _search_dense_authorized, include_asr=include_asr
     )
-    plan, deg, deg_r, lex_src = route_multimodal_query(query_vi), b.degraded, b.degraded_reason, set(b.lexical_sources)
+    deg, deg_r, lex_src = b.degraded, b.degraded_reason, set(b.lexical_sources)
     if include_multimodal:
-        clap_h, cd, cr, asr_r, asr_s2a, asr_m = _run_multimodal_extras(db, qdrant, runtime, sq, plan, gen)
-        moments = _localize_if_video(db, qdrant, store, runtime, gen, plan, sq, b, asr_r, asr_s2a, clap_h)
-        pool = merge_multimodal_union_pool(pool, clap_h, asr_r, asr_s2a, asr_m, moments.moments)
-        deg, deg_r, lex_src = (
-            deg or cd or bool(moments.reason),
-            deg_r or cr or moments.reason,
-            lex_src | ({"asr"} if asr_r else set()),
-        )
+        pool, deg, deg_r, lex_src = _merge_union_extras(db, qdrant, store, runtime, sq, plan, gen, pool, b)
     res = hydrate_search_results(db, store, pool, workspace_id=workspace_id, generation=gen)
     ms = (time.perf_counter() - t0) * 1000.0
     run = record_search_run(db, workspace_id, gen, query_vi, runtime.lock_spec.config_hash(), res, ms, b.cache_hit)
     return build_search_response(
-        run.id, gen, plan.intent, deg, deg_r, lex_src, res, b.dense_hits, b.bm25_ranked, ms, ms
+        run.id,
+        gen,
+        plan.intent,
+        deg,
+        deg_r,
+        lex_src,
+        res,
+        b.dense_hits,
+        b.bm25_ranked,
+        ms,
+        ms,
+        routing_uncertainty=plan.uncertainty_note,
     )
 
 

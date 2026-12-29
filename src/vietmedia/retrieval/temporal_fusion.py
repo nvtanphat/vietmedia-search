@@ -53,12 +53,22 @@ def _overlap_f1(p_start: int, p_end: int, s_start: int, s_end: int, *, min_prop_
     return (2.0 * prec * rec) / (prec + rec)
 
 
+def _best_span_chunk_f1(prop: TemporalProposal, sp: TemporalEvidenceSpan) -> float:
+    """Use exact ASR timed_spans when present so a full-clip transcript never boosts unrelated windows."""
+    if sp.timed_spans:
+        return max(
+            (_overlap_f1(prop.start_ms, prop.end_ms, cs, ce) for cs, ce, _txt in sp.timed_spans),
+            default=0.0,
+        )
+    return _overlap_f1(prop.start_ms, prop.end_ms, sp.start_ms, sp.end_ms)
+
+
 def _proposal_span_score(prop: TemporalProposal, ordered_spans: list[TemporalEvidenceSpan]) -> float:
     best = 0.0
     for rank, sp in enumerate(ordered_spans):
         if sp.video_id and sp.video_id != prop.video_id:
             continue
-        ov = _overlap_f1(prop.start_ms, prop.end_ms, sp.start_ms, sp.end_ms)
+        ov = _best_span_chunk_f1(prop, sp)
         if ov > 0.0:
             # Rank-space branch weight scaled by harmonic F1 avoids raw BM25 vs cosine comparison.
             contrib = ov / (rank + 1.0)

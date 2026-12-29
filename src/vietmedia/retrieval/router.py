@@ -24,6 +24,7 @@ _ACOUSTIC_CUES = (
 _SPEECH_CUES = ("nói", "phát biểu", "phỏng vấn", "lời thoại", "transcript", "giải thích", "thuyết minh", "nghe thấy")
 _TEXT_IMAGE_CUES = ("bảng", "biểu đồ", "infographic", "giá", "số liệu", "phần trăm", "doanh thu", "tỷ lệ", "chữ")
 _VIDEO_MOMENT_CUES = ("đoạn", "cảnh", "lúc", "đang", "sau khi", "trước khi", "khoảnh khắc", "video", "clip")
+_NEGATION_CUES = ("không có ", "không phải ", "chưa có ", "chẳng có ", "without ", "no ")
 
 
 @dataclass(frozen=True)
@@ -34,6 +35,8 @@ class QueryRoutePlan:
     branches: tuple[str, ...]
     branch_weights: dict[str, float]
     reason: str
+    negated: bool = False
+    uncertainty_note: str | None = None
 
 
 def _has_any(text: str, cues: tuple[str, ...]) -> bool:
@@ -48,35 +51,67 @@ def _route_image_query(q: str) -> QueryRoutePlan:
     return QueryRoutePlan("image_to_media", ("visual_vi",), {"visual_vi": 1.0}, "image_only_query")
 
 
-def _route_text_query(q: str, target_kind: str | None) -> QueryRoutePlan:
-    if target_kind == "audio" or _has_any(q, _ACOUSTIC_CUES):
-        return QueryRoutePlan(
-            "acoustic_search",
-            ("audio_clap", "asr_bm25"),
-            {"audio_clap": 1.2, "asr_bm25": 0.8},
-            "audio_target_or_sound_cue",
-        )
-    if _has_any(q, _SPEECH_CUES):
-        return QueryRoutePlan(
-            "speech_search", ("asr_bm25", "visual_vi"), {"asr_bm25": 1.2, "visual_vi": 0.8}, "speech_content_cue"
-        )
-    if target_kind == "video" or _has_any(q, _VIDEO_MOMENT_CUES):
-        return QueryRoutePlan(
-            "video_moment",
-            ("visual_vi", "asr_bm25", "ocr_bm25"),
-            {"visual_vi": 1.2, "asr_bm25": 0.8, "ocr_bm25": 0.6},
-            "video_target_or_temporal_cue",
-        )
-    if _NUM_RE.search(q) or _has_any(q, _TEXT_IMAGE_CUES):
-        return QueryRoutePlan(
-            "text_heavy_image",
-            ("ocr_bm25", "visual_vi"),
-            {"ocr_bm25": 1.2, "visual_vi": 1.0},
-            "numeric_or_infographic_cue",
-        )
-    return QueryRoutePlan(
-        "general_visual", ("visual_vi", "ocr_bm25"), {"visual_vi": 1.1, "ocr_bm25": 0.6}, "default_visual_hybrid"
+def _active_text_cues(q: str, target_kind: str | None) -> tuple[bool, bool, bool, bool, bool]:
+    return (
+        target_kind == "audio" or _has_any(q, _ACOUSTIC_CUES),
+        _has_any(q, _SPEECH_CUES),
+        target_kind == "video" or _has_any(q, _VIDEO_MOMENT_CUES),
+        bool(_NUM_RE.search(q)) or _has_any(q, _TEXT_IMAGE_CUES),
+        _has_any(q, _NEGATION_CUES),
     )
+
+
+def _merge_weight(weights: dict[str, float], branch: str, val: float) -> None:
+    weights[branch] = max(weights.get(branch, 0.0), val)
+
+
+def _route_mixed_weights(
+    has_ac: bool, has_sp: bool, has_vid: bool, has_txt: bool, target_kind: str | None
+) -> dict[str, float]:
+    w: dict[str, float] = {}
+    if has_ac:
+        _merge_weight(w, "audio_clap", 1.2)
+        _merge_weight(w, "asr_bm25", 0.8)
+    if has_sp:
+        _merge_weight(w, "asr_bm25", 1.2)
+        _merge_weight(w, "visual_vi", 0.8)
+    if has_vid:
+        _merge_weight(w, "visual_vi", 1.2)
+        _merge_weight(w, "asr_bm25", 0.8)
+        _merge_weight(w, "ocr_bm25", 0.6)
+    if has_txt:
+        _merge_weight(w, "ocr_bm25", 1.2)
+        _merge_weight(w, "visual_vi", 1.0)
+    if not w:
+        w = {"visual_vi": 1.1, "ocr_bm25": 0.6}
+    if target_kind == "audio":
+        w.pop("visual_vi", None)
+    return w
+
+
+def _pick_route_intent(has_ac: bool, has_sp: bool, has_vid: bool, has_txt: bool) -> tuple[str, str]:
+    if has_ac:
+        return "acoustic_search", "audio_target_or_sound_cue"
+    if has_sp:
+        return "speech_search", "speech_content_cue"
+    if has_vid:
+        return "video_moment", "video_target_or_temporal_cue"
+    if has_txt:
+        return "text_heavy_image", "numeric_or_infographic_cue"
+    return "general_visual", "default_visual_hybrid"
+
+
+def _route_text_query(q: str, target_kind: str | None) -> QueryRoutePlan:
+    has_ac, has_sp, has_vid, has_txt, is_neg = _active_text_cues(q, target_kind)
+    intent, reason = _pick_route_intent(has_ac, has_sp, has_vid, has_txt)
+    weights = _route_mixed_weights(has_ac, has_sp, has_vid, has_txt, target_kind)
+    branches = tuple(sorted(weights, key=lambda b: (-weights[b], b)))
+    note: str | None = None
+    if is_neg and "audio_clap" in weights:
+        note = "clap_similarity_does_not_verify_negation"
+    elif "audio_clap" in weights:
+        note = "clap_similarity_is_unverified_acoustic_match"
+    return QueryRoutePlan(intent, branches, weights, reason, negated=is_neg, uncertainty_note=note)
 
 
 def route_multimodal_query(

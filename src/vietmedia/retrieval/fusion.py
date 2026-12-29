@@ -5,11 +5,12 @@ from __future__ import annotations
 from collections import defaultdict
 
 
-def _resolve_weights(
+def resolve_branch_weights(
     active_branches: list[str],
     method: str,
     branch_weights: dict[str, float] | None,
 ) -> dict[str, float]:
+    """Compute effective non-negative branch weights matching fuse_multimodal_rankings."""
     if method == "rrf" or not branch_weights:
         return {b: 1.0 for b in active_branches}
     if method == "weighted_rrf":
@@ -21,6 +22,9 @@ def _resolve_weights(
         return {b: 1.0 / max(1, len(active_branches)) for b in active_branches}
     n = float(len(active_branches))
     return {b: (w / total) * n for b, w in raw.items()}
+
+
+_resolve_weights = resolve_branch_weights
 
 
 def _accumulate_branch_scores(scores: dict[str, float], ranked: list[str], weight: float, rrf_k: int) -> None:

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import base64
+import io
 from dataclasses import dataclass
 from typing import Any
 
@@ -11,7 +13,38 @@ from sqlalchemy.orm import Session
 from apps.api.services.search_lexical import run_lexical_branch
 from apps.api.services.search_pipeline.provenance import EvidenceKey, evidence_key
 from apps.api.storage import QdrantStore
+from src.vietmedia.perception import crop_normalized_bbox
+from src.vietmedia.retrieval import compose_multimodal_query_vector
 from src.vietmedia.serving.runtime import RuntimeProtocol
+
+
+def decode_and_crop_query_image(query_image_b64: str | None, bbox: list[float] | None) -> Any:
+    from PIL import Image
+
+    try:
+        raw = base64.b64decode((query_image_b64 or "").encode("ascii"), validate=True)
+        pil_img = Image.open(io.BytesIO(raw)).convert("RGB")
+    except Exception as exc:
+        raise ValueError("invalid_query_image") from exc
+    if bbox is not None and len(bbox) == 4:
+        if any(v < 0.0 or v > 1.0 for v in bbox) or bbox[2] <= bbox[0] or bbox[3] <= bbox[1]:
+            raise ValueError("invalid_query_bbox")
+        pil_img = crop_normalized_bbox(pil_img, bbox)
+    return pil_img
+
+
+def encode_query_vector(rt: RuntimeProtocol, sq: Any) -> tuple[np.ndarray, bool]:
+    """Encode Vietnamese text and optional cropped query image into the locked visual vector space."""
+    if not sq.query_image_b64:
+        return rt.encode_query_text(sq.query_vi)
+    pil_img = decode_and_crop_query_image(sq.query_image_b64, sq.query_bbox)
+    img_vec = np.asarray(rt.encode_pil_images([pil_img])[0], dtype=np.float32)  # type: ignore[attr-defined]
+    if not sq.query_vi.strip():
+        return compose_multimodal_query_vector(img_vec, None), False
+    txt_vec, cache_hit = rt.encode_query_text(sq.query_vi)
+    return compose_multimodal_query_vector(
+        img_vec, txt_vec, image_weight=sq.image_weight, text_weight=1.0 - sq.image_weight
+    ), cache_hit
 
 
 @dataclass(frozen=True)
@@ -165,6 +198,8 @@ def run_union_candidate_branches(
     bm25_k: int,
     siglip_k: int,
     dense_fn: Any,
+    *,
+    include_asr: bool = True,
 ) -> tuple[list[dict[str, Any]], BranchOutput]:
     """Build exact BM25(bm25_k) union SigLIP-2(siglip_k) pool deduplicated by asset preserving winning segment."""
     lex = run_lexical_branch(
@@ -176,6 +211,7 @@ def run_union_candidate_branches(
         top_k=bm25_k,
         bm25_top_k_cfg=bm25_k,
         lexical_only_ocr=sq.lexical_only_ocr,
+        include_asr=include_asr,
     )
     dense = dense_fn(db, qdrant, rt, sq, limit=max(1, siglip_k))
     b = BranchOutput(dense[0], dense[1], dense[2], dense[3], lex[0], lex[1], lex[2], lex[3], dense[4])

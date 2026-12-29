@@ -13,6 +13,7 @@ from apps.api.db import Artifact, Asset, Segment
 from apps.api.services.search_pipeline.provenance import live_segments
 from src.vietmedia.qa import build_ocr_bm25_index
 from src.vietmedia.retrieval import VietnameseBM25Index, fuse_multimodal_rankings
+from src.vietmedia.retrieval.fusion import resolve_branch_weights
 
 LEXICAL_MODALITIES = ("ocr", "asr", "transcript", "caption")
 LEXICAL_MODALITIES_NO_ASR = ("ocr", "caption")
@@ -21,7 +22,7 @@ _BM25_CACHE_MAX = 16
 _BM25_CACHE: OrderedDict[tuple[Any, ...], Any] = OrderedDict()
 
 
-def _cached_bm25_index(cache_key: tuple[Any, ...], build_fn: Any) -> Any:
+def cached_bm25_index(cache_key: tuple[Any, ...], build_fn: Any) -> Any:
     if cache_key in _BM25_CACHE:
         _BM25_CACHE.move_to_end(cache_key)
         return _BM25_CACHE[cache_key]
@@ -32,17 +33,16 @@ def _cached_bm25_index(cache_key: tuple[Any, ...], build_fn: Any) -> Any:
     return idx
 
 
-def _corpus_sig(doc_ids: list[str], texts: list[str]) -> str:
+def corpus_sig(doc_ids: list[str], texts: list[str]) -> str:
     h = hashlib.blake2b(digest_size=16)
     for did, txt in zip(doc_ids, texts, strict=True):
-        db_bytes = did.encode("utf-8")
-        tb_bytes = txt.encode("utf-8")
-        h.update(f"{len(db_bytes)}:".encode("ascii"))
-        h.update(db_bytes)
-        h.update(f":{len(tb_bytes)}:".encode("ascii"))
-        h.update(tb_bytes)
-        h.update(b"\x00")
+        db_b, tb_b = did.encode("utf-8"), txt.encode("utf-8")
+        h.update(f"{len(db_b)}:".encode("ascii") + db_b + f":{len(tb_b)}:".encode("ascii") + tb_b + b"\x00")
     return h.hexdigest()
+
+
+_cached_bm25_index = cached_bm25_index
+_corpus_sig = corpus_sig
 
 
 def _load_lexical_rows(
@@ -194,18 +194,20 @@ def _collect_provenance(
 def _format_asset_hit(
     aid: str,
     score: float,
-    branch_best: dict[str, dict[str, str]],
-    rank_maps: dict[str, dict[str, int]],
+    b_best: dict[str, dict[str, str]],
+    ranks: dict[str, dict[str, int]],
+    eff_w: dict[str, float],
     lex_meta: dict[str, dict[str, str]],
     rrf_k: int,
 ) -> dict[str, Any]:
-    """Select winning segment by rank contribution (never raw BM25 vs cosine) and keep all provenance."""
-    matched = [b for b in ("visual_vi", "audio_clap", "ocr_bm25", "asr_bm25") if aid in branch_best[b]]
-    top_b = max(matched, key=lambda b: (1.0 / (rrf_k + rank_maps[b][aid]), -rank_maps[b][aid]))
-    mod, snippet, contrib = _collect_provenance(matched, aid, branch_best, rank_maps, lex_meta)
+    """Select winning segment using exact effective weighted-RRF contribution; ignore zero-weight branches."""
+    present = [b for b in ("visual_vi", "audio_clap", "ocr_bm25", "asr_bm25") if aid in b_best[b]]
+    matched = [b for b in present if eff_w.get(b, 0.0) > 0.0] or present
+    top_b = max(matched, key=lambda b: (eff_w.get(b, 1.0) / (rrf_k + ranks[b][aid]), -ranks[b][aid]))
+    mod, snippet, contrib = _collect_provenance(matched, aid, b_best, ranks, lex_meta)
     return {
         "asset_id": aid,
-        "segment_id": branch_best[top_b][aid],
+        "segment_id": b_best[top_b][aid],
         "score": round(float(score), 6),
         "matched_modality": mod,
         "snippet": snippet or None,
@@ -215,20 +217,18 @@ def _format_asset_hit(
 
 def _single_branch_assets(
     active: dict[str, list[str]],
-    branch_best: dict[str, dict[str, str]],
-    branch_scores: dict[str, dict[str, float]],
-    rank_maps: dict[str, dict[str, int]],
+    b_best: dict[str, dict[str, str]],
+    b_sc: dict[str, dict[str, float]],
+    ranks: dict[str, dict[str, int]],
+    eff_w: dict[str, float],
     lex_meta: dict[str, dict[str, str]],
     rrf_k: int,
     top_k: int,
 ) -> list[dict[str, Any]]:
     if not active:
         return []
-    bname = next(iter(active))
-    return [
-        _format_asset_hit(aid, branch_scores[bname][aid], branch_best, rank_maps, lex_meta, rrf_k)
-        for aid in active[bname][:top_k]
-    ]
+    bn = next(iter(active))
+    return [_format_asset_hit(a, b_sc[bn][a], b_best, ranks, eff_w, lex_meta, rrf_k) for a in active[bn][:top_k]]
 
 
 def fuse_rankings(
@@ -244,21 +244,20 @@ def fuse_rankings(
     branch_weights: dict[str, float] | None = None,
 ) -> list[dict[str, Any]]:
     """Aggregate each branch to best-segment-per-asset first, then fuse across distinct modalities."""
-    d_ord, d_seg, d_sc = _collapse_dense_to_assets(dense_hits, seg_to_asset)
-    c_ord, c_seg, c_sc = _collapse_dense_to_assets(clap_hits or [], seg_to_asset)
-    o_ord, o_seg, o_sc = _collapse_ranked_to_assets(bm25_ranked, seg_to_asset)
-    a_ord, a_seg, a_sc = _collapse_ranked_to_assets(asr_ranked or [], seg_to_asset)
-    b_best = {"visual_vi": d_seg, "audio_clap": c_seg, "ocr_bm25": o_seg, "asr_bm25": a_seg}
-    b_scores = {"visual_vi": d_sc, "audio_clap": c_sc, "ocr_bm25": o_sc, "asr_bm25": a_sc}
-    active = {
-        k: v for k, v in (("visual_vi", d_ord), ("audio_clap", c_ord), ("ocr_bm25", o_ord), ("asr_bm25", a_ord)) if v
-    }
-    rank_maps = {k: {aid: idx + 1 for idx, aid in enumerate(v)} for k, v in active.items()}
-    if len(active) < 2:
-        return _single_branch_assets(active, b_best, b_scores, rank_maps, lex_meta, rrf_k, top_k)
+    d_o, d_s, d_v = _collapse_dense_to_assets(dense_hits, seg_to_asset)
+    c_o, c_s, c_v = _collapse_dense_to_assets(clap_hits or [], seg_to_asset)
+    o_o, o_s, o_v = _collapse_ranked_to_assets(bm25_ranked, seg_to_asset)
+    a_o, a_s, a_v = _collapse_ranked_to_assets(asr_ranked or [], seg_to_asset)
+    b_best = {"visual_vi": d_s, "audio_clap": c_s, "ocr_bm25": o_s, "asr_bm25": a_s}
+    b_sc = {"visual_vi": d_v, "audio_clap": c_v, "ocr_bm25": o_v, "asr_bm25": a_v}
+    active = {k: v for k, v in (("visual_vi", d_o), ("audio_clap", c_o), ("ocr_bm25", o_o), ("asr_bm25", a_o)) if v}
+    ranks = {k: {aid: i + 1 for i, aid in enumerate(v)} for k, v in active.items()}
     method = "weighted_rrf" if branch_weights else "rrf"
+    eff_w = resolve_branch_weights(list(active), method, branch_weights)
+    if len(active) < 2:
+        return _single_branch_assets(active, b_best, b_sc, ranks, eff_w, lex_meta, rrf_k, top_k)
     fused = fuse_multimodal_rankings(active, method=method, branch_weights=branch_weights, rrf_k=rrf_k, top_k=top_k)
-    return [_format_asset_hit(aid, sc, b_best, rank_maps, lex_meta, rrf_k) for aid, sc in fused]
+    return [_format_asset_hit(aid, sc, b_best, ranks, eff_w, lex_meta, rrf_k) for aid, sc in fused]
 
 
 def summarize_visual_signals(dense_hits: list[dict[str, Any]]) -> dict[str, float]:
@@ -281,6 +280,7 @@ def build_search_response(
     total_ms: float,
     retrieval_ms: float,
     rerank_ms: float = 0.0,
+    routing_uncertainty: str | None = None,
 ) -> dict[str, Any]:
     """Assemble final search API response payload."""
     bm25_top1 = round(float(bm25_ranked[0][1]), 4) if bm25_ranked else 0.0
@@ -288,6 +288,7 @@ def build_search_response(
         "search_run_id": run_id,
         "index_generation": generation,
         "routed_intent": routed,
+        "routing_uncertainty": routing_uncertainty,
         "degraded": degraded,
         "degraded_reason": degraded_reason,
         "lexical_sources": sorted(lexical_sources),

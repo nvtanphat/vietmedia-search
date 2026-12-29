@@ -11,6 +11,7 @@ import numpy as np
 from sqlalchemy.orm import Session
 
 from apps.api.db import Artifact, Asset, Segment
+from apps.api.services.search_lexical import cached_bm25_index, corpus_sig
 from apps.api.services.search_pipeline.moment_localization import (
     MomentUnavailable,
     VideoTimeline,
@@ -92,7 +93,7 @@ def _query_asr_rows(db: Session, ws: str, gen: str, target_kind: str | None) -> 
 def run_asr_lexical_branch(
     db: Session, *, workspace_id: str, generation: str, query_vi: str, target_kind: str | None, top_k: int
 ) -> tuple[list[tuple[str, float]], dict[str, str], dict[str, dict[str, str]]]:
-    """Run Vietnamese BM25 strictly over ASR/transcript artifacts in the active generation."""
+    """Run cached Vietnamese BM25 strictly over ASR/transcript artifacts in the active generation."""
     if not query_vi.strip():
         return [], {}, {}
     doc_ids, texts, seg_to_asset, meta = [], [], {}, {}
@@ -102,8 +103,11 @@ def run_asr_lexical_branch(
             texts.append(clean)
             seg_to_asset[seg.id] = asset.id
             meta[seg.id] = {"matched_modality": "asr", "snippet": clean[:240]}
-    ranked = VietnameseBM25Index(doc_ids, texts).search(query_vi, top_k=min(100, max(top_k * 5, 20))) if doc_ids else []
-    return ranked, seg_to_asset, meta
+    if not doc_ids:
+        return [], seg_to_asset, meta
+    ck = ("asr_only", workspace_id, generation, target_kind, corpus_sig(doc_ids, texts))
+    idx = cached_bm25_index(ck, lambda: VietnameseBM25Index(doc_ids, texts))
+    return idx.search(query_vi, top_k=min(100, max(top_k * 5, 20))), seg_to_asset, meta
 
 
 def _add_video_id(aid: str, seen: set[str], ordered: list[str], cap: int) -> None:
@@ -185,6 +189,7 @@ def _moments_for_video(
     per_video_k: int,
     rk_ctx: tuple[ObjectStore | None, Any, str, bool],
     result: MomentResult,
+    branch_weights: dict[str, float] | None = None,
 ) -> list[dict[str, Any]]:
     pts, sc_arr = [r[0] for r in video.rows], np.array([r[1] for r in video.rows], dtype=np.float32)
     cfg = CANONICAL_MOMENT_CONFIG
@@ -203,6 +208,7 @@ def _moments_for_video(
         ocr_spans=aux_spans[0] or None,
         asr_spans=aux_spans[1] or None,
         clap_spans=aux_spans[2] or None,
+        branch_weights=branch_weights,
     )
     reranked = False
     if rk_ctx[3]:
@@ -234,6 +240,7 @@ def localize_video_moments(
     runtime: Any = None,
     query_vi: str = "",
     rerank_moments: bool = False,
+    branch_weights: dict[str, float] | None = None,
 ) -> MomentResult:
     """Only complete, version-pinned timelines participate; audio/OCR video hits are included."""
     rk_ctx = (store, runtime, query_vi, rerank_moments)
@@ -244,7 +251,7 @@ def localize_video_moments(
                 db, qdrant, workspace_id=workspace_id, generation=generation, asset_id=aid, query_vector=query_vector
             )
             aux_spans = _video_aux_spans(db, workspace_id or "", generation, aid, ocr_ranked, asr_ranked, clap_hits)
-            result.moments.extend(_moments_for_video(video, aux_spans, min(3, top_k), rk_ctx, result))
+            result.moments.extend(_moments_for_video(video, aux_spans, min(3, top_k), rk_ctx, result, branch_weights))
         except MomentUnavailable as exc:
             result.reason = result.reason or str(exc)
     result.moments.sort(key=lambda m: -float(m["score"]))
