@@ -943,6 +943,42 @@ class CrossModuleContractsTests(unittest.TestCase):
             assert arr is not None
             self.assertEqual(arr.shape, (480,))
 
+    def test_wrapper_warns_unmatched_ocr_number_but_blocks_explicit_contradictions(self) -> None:
+        from src.vietmedia.qa.contracts import wrap_direct_answer_as_grounded_response
+
+        # Visual count / OCR-absent number -> answered + unverified (no false invalid_output).
+        ev_cnt = [EvidenceItem("ev_0", "a1", "image", ocr_text="10 người giàu nhất thế giới năm 2023")]
+        cnt = wrap_direct_answer_as_grounded_response(
+            "3", ev_cnt, question_vi="Có bao nhiêu người không phải người Mỹ?"
+        )
+        self.assertEqual(cnt.status, "answered")
+        self.assertIsNone(cnt.validation_error)
+        self.assertEqual(cnt.numeric_consistency_status, "unverified")
+
+        # Hard contradictions must stay invalid_output.
+        ev_unit = [EvidenceItem("ev_0", "a1", "image", ocr_text="Doanh thu 17 triệu đồng")]
+        bad_unit = wrap_direct_answer_as_grounded_response("17 tỷ", ev_unit, question_vi="Doanh thu là bao nhiêu?")
+        self.assertEqual(bad_unit.status, "invalid_output")
+        self.assertEqual(bad_unit.validation_error, "unit_mismatch_with_evidence")
+
+        ev_yr = [EvidenceItem("ev_0", "a1", "image", ocr_text="Doanh thu năm 2024 là 17 triệu đồng.")]
+        bad_yr = wrap_direct_answer_as_grounded_response(
+            "Doanh thu năm 2024 là 99 triệu đồng.", ev_yr, question_vi="Doanh thu năm 2024 là bao nhiêu?"
+        )
+        self.assertEqual(bad_yr.status, "invalid_output")
+        self.assertEqual(bad_yr.validation_error, "numeric_conflict_with_evidence")
+
+        ev_sum = [EvidenceItem("ev_0", "a1", "image", ocr_text="10 triệu, 20 triệu và 30 triệu")]
+        bad_sum = wrap_direct_answer_as_grounded_response("Tổng là 40 triệu", ev_sum, question_vi="Tổng là bao nhiêu?")
+        self.assertEqual(bad_sum.status, "invalid_output")
+        self.assertEqual(bad_sum.validation_error, "numeric_conflict_with_evidence")
+
+        bad_op = wrap_direct_answer_as_grounded_response(
+            "Trung bình là 20 triệu", ev_sum, question_vi="Tổng là bao nhiêu?"
+        )
+        self.assertEqual(bad_op.status, "invalid_output")
+        self.assertEqual(bad_op.validation_error, "numeric_conflict_with_evidence")
+
 
 if __name__ == "__main__":
     unittest.main()

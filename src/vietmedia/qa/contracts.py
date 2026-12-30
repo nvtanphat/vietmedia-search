@@ -17,9 +17,9 @@ from src.vietmedia.grounding import (
     EvidenceItem,
     GroundingAudit,
     QAClaim,
-    assess_numeric_consistency,
     validate_claims,
 )
+from src.vietmedia.numeric_grounding import NumericVerdict, evaluate_numeric_claim
 
 from .grounding_context import build_multimodal_qa_context, select_grounded_citations
 
@@ -230,22 +230,29 @@ def _is_abstention_text(cleaned: str) -> bool:
     return low.startswith("không đủ bằng chứng") or low.startswith("không đủ thông tin")
 
 
-def _direct_numeric_status(
+def _direct_numeric_verdict(
     cleaned: str, question_vi: str, supplied_evidence: list[EvidenceItem], valid_ids: list[str]
-) -> str:
+) -> NumericVerdict:
     id_set = set(valid_ids)
     ev_texts = [
         " ".join(p for p in (e.ocr_text or "", e.asr_text or "", " ".join(e.audio_events)) if p.strip())
         for e in supplied_evidence
         if e.evidence_id in id_set
     ]
-    return assess_numeric_consistency(cleaned, ev_texts, question_vi=question_vi) if ev_texts else "no_evidence_numbers"
+    if not ev_texts:
+        return NumericVerdict("no_evidence_numbers", "none")
+    return evaluate_numeric_claim(cleaned, ev_texts, question_vi=question_vi)
 
 
-def _numeric_error_code(num_status: str) -> str | None:
-    if num_status == "unit_mismatch":
-        return "unit_mismatch_with_evidence"
-    return "numeric_conflict_with_evidence" if num_status == "numeric_mismatch" else None
+def _numeric_gate(verdict: NumericVerdict) -> tuple[str, str | None]:
+    """Hard-reject explicit contradictions; surface OCR-absent unmatched numbers as unverified."""
+    if verdict.status == "unit_mismatch":
+        return "unit_mismatch", "unit_mismatch_with_evidence"
+    if verdict.status == "numeric_mismatch":
+        if verdict.reason == "unmatched_numeric_value":
+            return "unverified", None
+        return "numeric_mismatch", "numeric_conflict_with_evidence"
+    return verdict.status, None
 
 
 def wrap_direct_answer_as_grounded_response(
@@ -270,8 +277,9 @@ def wrap_direct_answer_as_grounded_response(
     )
     claim = QAClaim(text_vi=cleaned, evidence_ids=eids, kind="answer_level_source_scope", quote=None)
     audit = validate_claims([claim], supplied_evidence, annotated_relevant_sources=annotated_relevant_sources)
-    num_status = _direct_numeric_status(cleaned, question_vi, supplied_evidence, audit.valid_evidence_ids)
-    val_err = _numeric_error_code(num_status)
+    num_status, val_err = _numeric_gate(
+        _direct_numeric_verdict(cleaned, question_vi, supplied_evidence, audit.valid_evidence_ids)
+    )
     return QAResponse(
         status="invalid_output" if val_err else "answered",
         answer_vi=cleaned,
