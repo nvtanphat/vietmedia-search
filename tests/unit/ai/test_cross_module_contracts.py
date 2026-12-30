@@ -890,16 +890,16 @@ class CrossModuleContractsTests(unittest.TestCase):
         from src.vietmedia.numeric_grounding import parse_quantities
         from src.vietmedia.perception.audio_clap import _load_wav_48k_mono
 
-        # Attached metric units must not backtrack '1.300kg' -> 1.0.
-        self.assertEqual(parse_quantities("1.300kg"), [(1300.0, "scalar", 1300.0)])
-        self.assertEqual(parse_quantities("32,25m"), [(32.25, "scalar", 32.25)])
+        # Attached metric units must not backtrack '1.300kg' -> 1.0 and must preserve canonical unit families.
+        self.assertEqual(parse_quantities("1.300kg"), [(1300.0, "mass", 1300.0)])
+        self.assertEqual(parse_quantities("32,25m"), [(32.25, "length", 32.25)])
         # Range hyphens must not be consumed as unary minus signs; genuine unary minus stays negative.
         self.assertEqual(parse_quantities("0,5%-1%"), [(0.5, "percent", 0.5), (1.0, "percent", 1.0)])
         self.assertEqual(
             [q[2] for q in parse_quantities("26/7 -11/8/2024")],
             [26.0, 7.0, 11.0, 8.0, 2024.0],
         )
-        self.assertEqual(parse_quantities("Nhiệt độ -5°C"), [(-5.0, "scalar", -5.0)])
+        self.assertEqual(parse_quantities("Nhiệt độ -5°C"), [(-5.0, "unsupported:°c", -5.0)])
         self.assertEqual(
             evaluate_numeric_claim("26/7 - 11/8/2024, Pháp", ["26/7 -11/8/2024, PHÁP"]).status,
             "consistent",
