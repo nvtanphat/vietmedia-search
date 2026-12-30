@@ -7,6 +7,7 @@ import { ArrowRight, Trash2 } from "lucide-react";
 import { BrandHeader } from "@/components/BrandHeader";
 import { MediaPreviewModal } from "@/components/MediaPreviewModal";
 import { clearQaHistory, formatShortDateVi, loadQaHistory, removeQaSession, type SavedQaSession } from "@/lib/qa-history";
+import { resolveQaDisplay, type QaDisplayState } from "@/lib/qa-status";
 import { useSession } from "@/lib/session-context";
 import { useMediaPreviewModal } from "@/lib/use-citation-preview";
 import type { CitationItem } from "@/lib/types";
@@ -49,30 +50,53 @@ function SessionActions({ onContinue, onDelete }: { onContinue: () => void; onDe
   );
 }
 
-function SessionDetailPanel({ session, onOpenCitation, onContinue, onDelete }: { session: SavedQaSession | null; onOpenCitation: (c: CitationItem) => void; onContinue: (s: SavedQaSession) => void; onDelete: (id: string) => void }) {
-  const answerText = session?.response.answer_vi ?? "";
-  const isShort = answerText.trim().length <= 28 && !answerText.includes("\n");
-  const answerCls = isShort ? "font-headline text-[2.5rem] leading-[2.875rem] font-bold text-on-background tabular-nums break-words" : "font-body text-[0.9375rem] leading-[1.5rem] text-on-background whitespace-pre-wrap";
+function answerClass(display: QaDisplayState): string {
+  if (!display.isAnswer) return "font-body text-[0.9375rem] leading-[1.5rem] text-on-surface-variant";
+  const isShort = display.bodyText.trim().length <= 28 && !display.bodyText.includes("\n");
+  return isShort
+    ? "font-headline text-[2.5rem] leading-[2.875rem] font-bold text-on-background tabular-nums break-words"
+    : "font-body text-[0.9375rem] leading-[1.5rem] text-on-background whitespace-pre-wrap";
+}
 
+function SessionDetailBody({ session, display, onOpenCitation }: { session: SavedQaSession; display: QaDisplayState; onOpenCitation: (c: CitationItem) => void }) {
+  const citations = display.isAnswer ? session.response.citations : [];
+  return (
+    <>
+      <section className="space-y-3">
+        <p className="font-body text-[14px] text-on-surface">{session.question}</p>
+        {display.badgeLabel && (
+          <span className="inline-block font-mono text-[11px] px-2 py-0.5 rounded-sm border border-outline-variant bg-surface-container-low text-on-surface-variant">
+            {display.badgeLabel}
+          </span>
+        )}
+        <p className={answerClass(display)}>{display.bodyText}</p>
+        {display.warningText && (
+          <p role="note" className="rounded-sm border border-outline-variant bg-surface-container-low px-2.5 py-1.5 font-body text-[12px] text-on-surface-variant">
+            {display.warningText}
+          </p>
+        )}
+        <p className="font-mono text-[11px] text-on-surface-variant">{session.response.latency_ms.toFixed(0)} ms</p>
+      </section>
+      <SessionCitations citations={citations} onOpen={onOpenCitation} />
+    </>
+  );
+}
+
+function SessionDetailPanel({ session, onOpenCitation, onContinue, onDelete }: { session: SavedQaSession | null; onOpenCitation: (c: CitationItem) => void; onContinue: (s: SavedQaSession) => void; onDelete: (id: string) => void }) {
+  const subtitle = session ? `${formatShortDateVi(session.created_at)} · ${session.workspace_name}` : "Chưa chọn phiên";
+  const body = session ? (
+    <SessionDetailBody session={session} display={resolveQaDisplay(session.response)} onOpenCitation={onOpenCitation} />
+  ) : (
+    <p className="font-body text-[14px] text-on-surface-variant">Khi bạn đặt câu hỏi tại Evidence Studio, câu trả lời và nguồn trích dẫn sẽ được lưu lại tại đây.</p>
+  );
   return (
     <aside aria-label="Kết quả đối chiếu" className="border-t lg:border-t-0 lg:border-l border-outline-variant bg-background px-6 py-6 flex flex-col justify-between gap-8 lg:sticky lg:top-0 lg:h-screen">
       <div className="flex flex-col gap-6 min-h-0 overflow-y-auto">
         <div className="border-b border-outline-variant pb-4 space-y-1">
           <h2 className="font-headline text-[1.75rem] leading-[2.125rem] font-bold text-on-background">Kết quả đối chiếu</h2>
-          <span className="font-body text-[13px] text-on-surface-variant">{session ? `${formatShortDateVi(session.created_at)} · ${session.workspace_name}` : "Chưa chọn phiên"}</span>
+          <span className="font-body text-[13px] text-on-surface-variant">{subtitle}</span>
         </div>
-        {!session ? (
-          <p className="font-body text-[14px] text-on-surface-variant">Khi bạn đặt câu hỏi tại Evidence Studio, câu trả lời và nguồn trích dẫn sẽ được lưu lại tại đây.</p>
-        ) : (
-          <>
-            <section className="space-y-3">
-              <p className="font-body text-[14px] text-on-surface">{session.question}</p>
-              <p className={answerCls}>{answerText}</p>
-              <p className="font-mono text-[11px] text-on-surface-variant">{session.response.status} · {session.response.latency_ms.toFixed(0)} ms</p>
-            </section>
-            <SessionCitations citations={session.response.citations} onOpen={onOpenCitation} />
-          </>
-        )}
+        {body}
       </div>
       {session && <SessionActions onContinue={() => onContinue(session)} onDelete={() => onDelete(session.id)} />}
     </aside>
@@ -92,6 +116,8 @@ function SessionListBody({ sessions, activeId, onSelect }: { sessions: SavedQaSe
     <ul className="flex flex-col gap-3">
       {sessions.map((s) => {
         const cls = activeId === s.id ? "border-2 border-selection-accent bg-surface-container-lowest" : "border border-outline-variant bg-surface-container-lowest hover:border-primary";
+        const display = resolveQaDisplay(s.response);
+        const summary = display.isAnswer ? display.bodyText : (display.badgeLabel ?? display.bodyText);
         return (
           <li key={s.id}>
             <button type="button" onClick={() => onSelect(s.id)} className={`w-full rounded-lg p-5 flex items-center justify-between gap-6 text-left transition-colors duration-state-change ${cls}`}>
@@ -99,7 +125,7 @@ function SessionListBody({ sessions, activeId, onSelect }: { sessions: SavedQaSe
                 <div className="font-body text-[14.5px] font-medium text-on-surface truncate">{s.question}</div>
                 <div className="font-label text-[12px] text-on-surface-variant">{formatShortDateVi(s.created_at)} · {s.workspace_name}</div>
               </div>
-              <span className="font-headline text-[19px] font-bold text-on-background tabular-nums max-w-[40%] truncate shrink-0">{s.response.answer_vi}</span>
+              <span className={display.isAnswer ? "font-headline text-[19px] font-bold text-on-background tabular-nums max-w-[40%] truncate shrink-0" : "font-mono text-[11px] px-2 py-0.5 rounded-sm border border-outline-variant bg-surface-container-low text-on-surface-variant shrink-0"}>{summary}</span>
             </button>
           </li>
         );

@@ -1,4 +1,5 @@
 import type { QAResponse } from "@/lib/types";
+import { isHistoryEligible } from "@/lib/qa-status";
 
 export interface SavedQaSession {
   id: string;
@@ -24,7 +25,14 @@ export function loadQaHistory(userId: string, workspaceId: string): SavedQaSessi
     if (!raw) return [];
     const parsed = JSON.parse(raw) as unknown;
     if (!Array.isArray(parsed)) return [];
-    return (parsed as SavedQaSession[]).filter((s) => s.user_id === userId && s.workspace_id === workspaceId);
+    return (parsed as SavedQaSession[]).filter(
+      (s) =>
+        s != null &&
+        s.user_id === userId &&
+        s.workspace_id === workspaceId &&
+        s.response != null &&
+        isHistoryEligible(s.response),
+    );
   } catch {
     return [];
   }
@@ -40,7 +48,7 @@ function writeQaHistory(userId: string, workspaceId: string, sessions: SavedQaSe
 }
 
 export function saveQaSession(entry: SavedQaSession): SavedQaSession[] {
-  if (!entry.user_id || !entry.workspace_id) return [];
+  if (!entry.user_id || !entry.workspace_id || !entry.response || !isHistoryEligible(entry.response)) return [];
   const prev = loadQaHistory(entry.user_id, entry.workspace_id).filter((s) => s.id !== entry.id);
   const next = [entry, ...prev].slice(0, MAX_SAVED_SESSIONS);
   writeQaHistory(entry.user_id, entry.workspace_id, next);

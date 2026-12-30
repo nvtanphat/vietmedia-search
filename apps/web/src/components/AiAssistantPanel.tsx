@@ -5,6 +5,7 @@ import { ArrowUp, Loader2, Trash2 } from "lucide-react";
 import { CitationChip } from "@/components/CitationChip";
 import { api, inferenceError } from "@/lib/api";
 import { saveQaSession } from "@/lib/qa-history";
+import { resolveQaDisplay } from "@/lib/qa-status";
 import { evidenceKey, MAX_EVIDENCE, toEvidenceRef } from "@/lib/evidence";
 import { useSession } from "@/lib/session-context";
 import type { CitationItem, QAResponse, EvidenceRef } from "@/lib/types";
@@ -115,16 +116,26 @@ function ResponseTiming({ response }: { response: QAResponse }) {
 }
 
 function TurnResponseBlock({ response, thumbMap, onSelectCitation }: { response: QAResponse; thumbMap: Record<string, string | null>; onSelectCitation: (c: CitationItem) => void }) {
+  const display = resolveQaDisplay(response);
   return (
     <div className="space-y-3">
-      {response.status !== "answered" && (
+      {display.badgeLabel && (
         <span className="inline-block font-mono text-[11px] px-2 py-0.5 rounded-sm border border-outline-variant bg-surface-container-low text-on-surface-variant">
-          {response.status} · {response.qa_mode}
+          {display.badgeLabel}
         </span>
       )}
-      <AnswerBody answer={response.answer_vi} citations={response.citations} onSelectCitation={onSelectCitation} />
+      {display.isAnswer ? (
+        <AnswerBody answer={display.bodyText} citations={response.citations} onSelectCitation={onSelectCitation} />
+      ) : (
+        <p className="font-body text-[0.875rem] leading-[1.375rem] text-on-surface-variant">{display.bodyText}</p>
+      )}
+      {display.warningText && (
+        <p role="note" className="rounded-sm border border-outline-variant bg-surface-container-low px-2.5 py-1.5 font-body text-[12px] text-on-surface-variant">
+          {display.warningText}
+        </p>
+      )}
       <ResponseTiming response={response} />
-      <TurnCitations citations={response.citations} thumbMap={thumbMap} onSelectCitation={onSelectCitation} />
+      {display.isAnswer && <TurnCitations citations={response.citations} thumbMap={thumbMap} onSelectCitation={onSelectCitation} />}
     </div>
   );
 }

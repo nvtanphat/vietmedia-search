@@ -110,6 +110,17 @@ def build_insufficient_qa_payload(
     )
 
 
+def _enforce_status_contract(
+    out_status: str, out_answer: str, citations: list[dict[str, Any]], val_err: str | None
+) -> tuple[str, str, list[dict[str, Any]], bool, str | None]:
+    if out_status == "answered" and not citations:
+        return "invalid_output", "", [], False, val_err or "missing_valid_citations"
+    if out_status in ("invalid_output", "generation_error"):
+        # Never expose rejected model output or raw runtime exception text as answer_vi.
+        return out_status, "", [], (val_err is None and out_status != "invalid_output"), val_err
+    return out_status, out_answer, citations, val_err is None, val_err
+
+
 def finalize_qa_payload(
     request_id: str,
     qa_mode: str,
@@ -121,22 +132,16 @@ def finalize_qa_payload(
     adapter_sha: str | None,
     timings: QATimings,
 ) -> dict[str, Any]:
-    """Validate citations on answered output and build final QA response payload."""
-    val_err = resp.validation_error
-    citations = filter_valid_citations(resp.cited_evidence_ids, citation_meta) if out_status == "answered" else []
-    schema_valid = val_err is None
-    if out_status == "answered" and not citations:
-        out_status, out_answer, schema_valid, val_err = (
-            "invalid_output",
-            "",
-            False,
-            val_err or "missing_valid_citations",
-        )
+    """Validate citations on answered output and prevent non-answer statuses from leaking answer text."""
+    raw_cites = filter_valid_citations(resp.cited_evidence_ids, citation_meta) if out_status == "answered" else []
+    status, answer, citations, schema_valid, val_err = _enforce_status_contract(
+        out_status, out_answer, raw_cites, resp.validation_error
+    )
     return build_qa_payload(
         request_id=request_id,
-        out_status=out_status,
+        out_status=status,
         qa_mode=qa_mode,
-        answer_vi=out_answer,
+        answer_vi=answer,
         citations=citations,
         schema_valid=schema_valid,
         validation_error=val_err,

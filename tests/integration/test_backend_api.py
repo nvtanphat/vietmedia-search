@@ -386,9 +386,63 @@ class TestBackendAPI(unittest.TestCase):
         )
         self.assertEqual(qa_no_cite.status_code, 200)
         self.assertEqual(qa_no_cite.json()["status"], "invalid_output")
+        self.assertEqual(qa_no_cite.json()["answer_vi"], "")
         self.assertEqual(qa_no_cite.json()["citations"], [])
         self.assertFalse(qa_no_cite.json()["schema_valid"])
         self.assertEqual(qa_no_cite.json()["validation_error"], "missing_valid_citations")
+
+        # Wire contract: answered + consistent / unverified, invalid_output + numeric_mismatch, generation_error.
+        self.runtime.qa_response = QAResponse(
+            status="answered", answer_vi="17,6", cited_evidence_ids=["ev_0"], numeric_consistency_status="consistent"
+        )
+        r_con = self.client.post(
+            "/v1/qa", json={"workspace_id": ws, "question": "Bao nhiêu?", "asset_ids": [a1_id]}, headers=self.alice
+        ).json()
+        self.assertEqual(
+            (r_con["status"], r_con["answer_vi"], r_con["numeric_consistency_status"]),
+            ("answered", "17,6", "consistent"),
+        )
+
+        self.runtime.qa_response = QAResponse(
+            status="answered",
+            answer_vi="100 thùng",
+            cited_evidence_ids=["ev_0"],
+            numeric_consistency_status="unverified",
+        )
+        r_unv = self.client.post(
+            "/v1/qa", json={"workspace_id": ws, "question": "Số thùng?", "asset_ids": [a1_id]}, headers=self.alice
+        ).json()
+        self.assertEqual(
+            (r_unv["status"], r_unv["answer_vi"], r_unv["numeric_consistency_status"]),
+            ("answered", "100 thùng", "unverified"),
+        )
+
+        self.runtime.qa_response = QAResponse(
+            status="invalid_output",
+            answer_vi="999 tấn",
+            cited_evidence_ids=["ev_0"],
+            validation_error="numeric_conflict_with_evidence",
+            numeric_consistency_status="numeric_mismatch",
+        )
+        r_inv = self.client.post(
+            "/v1/qa", json={"workspace_id": ws, "question": "Bao nhiêu?", "asset_ids": [a1_id]}, headers=self.alice
+        ).json()
+        self.assertEqual(r_inv["status"], "invalid_output")
+        self.assertEqual(r_inv["answer_vi"], "")
+        self.assertEqual(r_inv["citations"], [])
+        self.assertFalse(r_inv["schema_valid"])
+        self.assertEqual(r_inv["validation_error"], "numeric_conflict_with_evidence")
+        self.assertEqual(r_inv["numeric_consistency_status"], "numeric_mismatch")
+
+        self.runtime.qa_response = QAResponse(
+            status="generation_error", answer_vi="raw traceback", validation_error="vlm_crash"
+        )
+        r_err = self.client.post(
+            "/v1/qa", json={"workspace_id": ws, "question": "Lỗi?", "asset_ids": [a1_id]}, headers=self.alice
+        ).json()
+        self.assertEqual(r_err["status"], "generation_error")
+        self.assertEqual(r_err["answer_vi"], "")
+        self.assertEqual(r_err["citations"], [])
 
 
 if __name__ == "__main__":
